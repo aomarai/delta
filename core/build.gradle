@@ -1,0 +1,53 @@
+// Core: pure kernel. No Minecraft or mod-loader imports — enforced below.
+
+plugins {
+    id 'java-library'
+}
+
+// Core owns separate test and benchmark source sets (§2.1).
+sourceSets {
+    benchmark {
+        java { srcDir 'src/benchmark/java' }
+        resources { srcDir 'src/benchmark/resources' }
+    }
+}
+
+dependencies {
+    testImplementation libs.junit
+    testRuntimeOnly libs.junitLauncher
+    benchmarkImplementation libs.junit
+}
+
+// Gradle discovers Jupiter tests only through the JUnit Platform.
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
+
+// Import-boundary rule (§hard rule 1): core must never import Minecraft
+// game types or mod-loader API packages. CI runs this on every PR; this
+// task is the local mirror.
+tasks.register('boundaryCheck') {
+    description = 'Import-boundary rule: core contains no Minecraft/mod-loader imports.'
+    // Resolve the source tree at configuration time: a List<File> is
+    // configuration-cache safe, Project.fileTree at execution time is not.
+    def javaSources = fileTree('src').matching { include '**/*.java' }.files
+    inputs.files(javaSources)
+    doLast {
+        def pattern = java.util.regex.Pattern.compile('^import\\s+net\\.(minecraft|neoforged)\\.')
+        def hits = []
+        javaSources.each { f ->
+            f.text.eachLine { line ->
+                if (pattern.matcher(line).find()) {
+                    hits.add("${f.path}:${line}")
+                }
+            }
+        }
+        if (!hits.isEmpty()) {
+            throw new RuntimeException("Import-boundary violations in core:\n${hits.join('\n')}")
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}

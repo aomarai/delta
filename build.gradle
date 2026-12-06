@@ -1,0 +1,53 @@
+// Root aggregator project: no game code here. Holds the checked-in wrapper
+// and aggregate tasks that mirror the PR checks locally (§17.1/§17.12).
+
+plugins {
+    // Catalog-pinned Spotless; applied to every subproject below (the root
+    // has no sources of its own).
+    alias(libs.plugins.spotless) apply false
+}
+
+tasks.named('wrapper', Wrapper).configure {
+    distributionType = Wrapper.DistributionType.BIN
+}
+
+// Code hygiene behind the CI formatter-linter check (§27). Deliberately
+// boring and deterministic: whitespace trimming, unused-import removal,
+// trailing newline.
+subprojects {
+    // Spotless resolves its formatter tools (google-java-format behind
+    // removeUnusedImports) through a detached configuration, which needs at
+    // least one repository. Harmless alongside userdev's own repos.
+    repositories {
+        mavenCentral()
+    }
+
+    // NeoGradle requires an explicitly configured Java toolchain; the
+    // MC 1.21.x line floors at Java 21 (§12).
+    plugins.withType(JavaPlugin).configureEach {
+        java {
+            toolchain.languageVersion = JavaLanguageVersion.of(21)
+        }
+    }
+
+    apply plugin: 'com.diffplug.spotless'
+
+    spotless {
+        java {
+            target 'src/**/*.java'
+            trimTrailingWhitespace()
+            removeUnusedImports()
+            endWithNewline()
+        }
+    }
+}
+
+// Local mirror of the CI PR checks: compile everything, check formatting,
+// enforce the import-boundary rule on core, and run core tests. See
+// .github/workflows/pr-checks.yml for the canonical list; this task is the
+// developer-facing equivalent.
+tasks.register('prChecks') {
+    group = 'Delta'
+    description = 'Mirrors the CI PR checks locally: compile, format, boundary rule, core tests.'
+    dependsOn ':core:spotlessCheck', ':adapter:spotlessCheck', ':server:spotlessCheck', ':client:spotlessCheck', ':network:spotlessCheck', ':core:assemble', ':adapter:assemble', ':server:assemble', ':client:assemble', ':network:assemble', ':core:boundaryCheck', ':core:test'
+}

@@ -1,0 +1,69 @@
+// Adapter: thin bridge to the game. Applies the NeoGradle userdev plugin
+// so Minecraft/NeoForge artifacts resolve for 1.21.11 <-> 21.11.48.
+
+plugins {
+    id 'java-library'
+    id 'net.neoforged.gradle.userdev' version '7.1.39'
+}
+
+base {
+    archivesName = mod_id
+}
+
+version = mod_version
+
+dependencies {
+    implementation project(':core')
+    implementation libs.neoforge
+}
+
+// Dev run configurations: dedicated server (--nogui), client, gametest
+// server, and datagen. The mod entry lives in this module (§issue #7).
+runs {
+    configureEach {
+        systemProperty 'forge.logging.markers', 'REGISTRIES'
+        systemProperty 'forge.logging.console.level', 'debug'
+        workingDirectory project.layout.projectDirectory.dir('run').dir(name)
+        modSource project.sourceSets.main
+    }
+
+    server {
+        systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+        argument '--nogui'
+    }
+
+    client {
+        systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+    }
+
+    gameTestServer {
+        systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+    }
+
+    clientData {
+        arguments.addAll '--mod', mod_id, '--all', '--output',
+            file('src/generated/resources/').getAbsolutePath(),
+            '--existing', file('src/main/resources/').getAbsolutePath()
+    }
+}
+
+// Expand mod metadata placeholders into META-INF/neoforge.mods.toml.
+tasks.withType(ProcessResources).configureEach {
+    def replaceProperties = [
+        minecraft_version      : minecraft_version,
+        minecraft_version_range: minecraft_version_range,
+        neo_version            : neo_version,
+        mod_id                 : mod_id,
+        mod_name               : mod_name,
+        mod_license            : mod_license,
+        mod_version            : mod_version,
+    ]
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/neoforge.mods.toml']) {
+        expand replaceProperties
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
