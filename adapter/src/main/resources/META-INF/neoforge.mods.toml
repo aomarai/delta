@@ -1,0 +1,34 @@
+# Delta mod metadata (NeoForge neoforge.mods.toml).
+# Placeholders are expanded by ProcessResources in adapter/build.gradle.
+
+# The license for the mod. Mandatory metadata.
+license="${mod_license}"
+
+# A list of mods - the [[mods]] block is mandatory.
+[[mods]]
+# The modid of the mod.
+modId="${mod_id}"
+# The version number of the mod.
+version="${mod_version}"
+# A display name for the mod.
+displayName="${mod_name}"
+# The description text for the mod (multi line!)
+description='''
+In-world creative editing toolkit - fast, server-safe edits.
+'''
+
+# Dependencies - use the . to indicate dependency for a specific modid.
+[[dependencies.${mod_id}]]
+    modId="neoforge"
+    type="required"
+    versionRange="[${neo_version},)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="minecraft"
+    type="required"
+    # Minimum supported Minecraft is 1.21.1 (AGENTS.md hard rules).
+    versionRange="${minecraft_version_range}"
+    ordering="NONE"
+    side="BOTH"
