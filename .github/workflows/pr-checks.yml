@@ -1,0 +1,148 @@
+# PR checks for Delta (AGENTS.md §27). Workflows only orchestrate Gradle
+# tasks — every build/lint/test decision lives in the Gradle scripts, never
+# here. The seven job names below are part of the branch-protection contract
+# (issue #5): renaming one requires updating branch protection in the same PR.
+name: PR Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - '**.java'
+      - '**.gradle'
+      - '**.toml'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/pr-checks.yml'
+
+# Supersede in-flight runs for the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compile-all-modules:
+    name: compile-all-modules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Assemble all modules
+        run: ./gradlew assemble --no-daemon
+
+  formatter-linter:
+    name: formatter-linter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Spotless check
+        run: ./gradlew spotlessCheck --no-daemon
+
+  boundary-rule:
+    name: boundary-rule
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Core import-boundary check
+        run: ./gradlew :core:boundaryCheck --no-daemon
+
+  core-tests:
+    name: core-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Core tests
+        run: ./gradlew :core:test --no-daemon
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-test-reports
+          path: |
+            core/build/reports/tests/test
+            core/build/test-results/test
+          if-no-files-found: warn
+
+  golden-hash-tests:
+    name: golden-hash-tests
+    runs-on: ubuntu-latest
+    # Deferred until the golden-file hash harness lands (design doc §12,
+    # later milestone). The job name is required by branch protection, so it
+    # stays green with an explicit deferral notice until the harness exists.
+    steps:
+      - name: Deferred to a later milestone
+        run: |
+          echo "golden-hash-tests: harness not yet implemented (design doc §12, later milestone)."
+
+  protocol-schema-snapshot:
+    name: protocol-schema-snapshot
+    runs-on: ubuntu-latest
+    # Deferred until protocol schema tooling lands (design doc §12, later
+    # milestone). Job name is required by branch protection.
+    steps:
+      - name: Deferred to a later milestone
+        run: |
+          echo "protocol-schema-snapshot: schema snapshot tooling not yet implemented (design doc §12, later milestone)."
+
+  dependency-review:
+    name: dependency-review
+    runs-on: ubuntu-latest
+    # github/dependency-review-action is no longer published (repo 404s), so
+    # this job is a placeholder. A lockfile-based dependency review arrives
+    # with the release pipeline (design doc §17.11).
+    steps:
+      - name: Deferred to the release pipeline
+        run: |
+          echo "dependency-review: lockfile-based review lands with the release pipeline (design doc §17.11)."
