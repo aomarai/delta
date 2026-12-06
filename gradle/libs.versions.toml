@@ -7,6 +7,8 @@ errorprone = "2.53.0"
 errorpronePlugin = "5.2.0"
 jspecify = "1.0.1"
 nullaway = "0.14.4"
+jmh = "1.37"
+jmhPlugin = "0.7.4"
 
 [libraries]
 neoforge = { group = "net.neoforged", name = "neoforge", version.ref = "neoforge" }
@@ -15,7 +17,10 @@ junitLauncher = { group = "org.junit.platform", name = "junit-platform-launcher"
 errorproneCore = { group = "com.google.errorprone", name = "error_prone_core", version.ref = "errorprone" }
 jspecify = { group = "org.jspecify", name = "jspecify", version.ref = "jspecify" }
 nullaway = { group = "com.uber.nullaway", name = "nullaway", version.ref = "nullaway" }
+jmhCore = { group = "org.openjdk.jmh", name = "jmh-core", version.ref = "jmh" }
+jmhGenerator = { group = "org.openjdk.jmh", name = "jmh-generator-annprocess", version.ref = "jmh" }
 
 [plugins]
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
 errorprone = { id = "net.ltgt.errorprone", version.ref = "errorpronePlugin" }
+jmh = { id = "me.champeau.jmh", version.ref = "jmhPlugin" }
