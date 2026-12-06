@@ -1,0 +1,5 @@
+# §17.4: changes to core operations or the apply path require a reviewer
+# from the owning group. Until teams/groups exist, the repo owner stands in;
+# replace with team slugs (e.g. "@aomarai/delta-core-team") as they are
+# created. Branch protection (issue #5) enforces ≥1 approving review.
+/core/ @aomarai
