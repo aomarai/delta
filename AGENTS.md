@@ -152,6 +152,8 @@ Record new decisions as short ADRs in the repository. Current register:
 ## Commits, branches and releases (§17.2, §17.10)
 
 - Trunk-based development with short-lived branches. Long-lived branches exist only per supported Minecraft version (`mc/<version>`) for backports.
+- Commit small and often on the working branch and push work-in-progress commits — a lost or wiped machine must never destroy uncommitted work.
+- Squash feature branches into a single commit when merging into the trunk.
 - Conventional commit messages (or labeled PRs) feed an auto-generated changelog.
 - Semantic versioning for the mod, with the Minecraft version included in artifact names.
 - Release flow: tag → full build and test (including cross-platform determinism and a benchmark compare) → signed jars plus a software bill of materials → GitHub release with changelog and checksums → publish to mod hosting sites via their APIs → post-release smoke test. Beta channel tags (`-beta.N`) publish to a beta channel.
