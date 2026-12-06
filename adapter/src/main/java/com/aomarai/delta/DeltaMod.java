@@ -3,6 +3,7 @@ package com.aomarai.delta;
 import org.slf4j.Logger;
 
 import com.mojang.logging.LogUtils;
+import com.aomarai.delta.spike.ApplyPathSpike;
 
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -39,6 +40,13 @@ public class DeltaMod {
         // Register for server/game events we respond to directly (this class
         // has @SubscribeEvent methods below).
         NeoForge.EVENT_BUS.register(this);
+
+        // Spike B (#19): property-gated dev harness; removed after the spike.
+        String spikeB = System.getProperty("delta.spike.b", System.getenv("DELTA_SPIKE_B"));
+        if (spikeB != null) {
+            NeoForge.EVENT_BUS.register(new ApplyPathSpike(
+                ApplyPathSpike.Variant.valueOf(spikeB.toUpperCase(java.util.Locale.ROOT))));
+        }
     }
 
     private void commonSetup(FMLCommonSetupEvent event) {
