@@ -136,7 +136,7 @@ Record new decisions as short ADRs in the repository. Current register:
 | ADR-07 | Tools require **creative mode** unless a survival permission is granted | Proposed |
 | ADR-08 | History persistence default and retention | Open |
 | ADR-09 | Compression codec | Open |
-| ADR-10 | Use of Kotlin in non-core modules | Open |
+| ADR-10 | Use of Kotlin in non-core modules | **Deferred** — Java-only v1, leaf modules only if ever needed ([ADR-010](docs/adr/ADR-010-kotlin-in-non-core-modules.md)) |
 | ADR-11 | Crash-recovery journal in v1 or v1.1 | Open |
 | ADR-12 | Extensibility staged: data-driven brushes → public API → scripting | Proposed |
 | ADR-13 | **Clean-room** relative to closed-source editors | Proposed (policy) |
