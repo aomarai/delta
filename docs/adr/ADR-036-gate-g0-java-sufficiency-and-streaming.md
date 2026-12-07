@@ -1,4 +1,4 @@
-# ADR-022: Gate G0 — Java sufficiency and per-section streaming soundness
+# ADR-036: Gate G0 — Java sufficiency and per-section streaming soundness
 
 - **Status:** Decided — proceed as designed (2026-12-07)
 - **Related:** design doc §31.20 (G0 gate), §18.5, §20, ADR-01, ADR-02, ADR-16,

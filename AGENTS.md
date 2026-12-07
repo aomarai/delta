@@ -127,7 +127,7 @@ Record new decisions as short ADRs in the repository. Current register:
 
 | ID | Decision | Status |
 | --- | --- | --- |
-| ADR-01 | Engine in **Java** with a narrow array-based core boundary; native kernels only per §18.5 | **Validated** — spikes A/B/C evidence ([ADR-022](docs/adr/ADR-022-gate-g0-java-sufficiency-and-streaming.md)); native kernels still excluded |
+| ADR-01 | Engine in **Java** with a narrow array-based core boundary; native kernels only per §18.5 | **Validated** — spikes A/B/C evidence ([ADR-036](docs/adr/ADR-036-gate-g0-java-sufficiency-and-streaming.md)); native kernels still excluded |
 | ADR-02 | Canonical patch form: **per-section sparse deltas with a palette** | Proposed — §20 field layout consistent with spike A kernel costs and spike C streaming evidence; "revisit when benchmarks show a better layout" stands |
 | ADR-03 | **Hybrid networking**: client sends operations, server computes its own patch | Proposed |
 | ADR-04 | Preview uses a separate **overlay render pass** | Proposed |
