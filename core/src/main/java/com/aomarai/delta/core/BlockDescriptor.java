@@ -140,9 +140,9 @@ public final class BlockDescriptor {
                 bytes += 1;
             } else if (c < 0x800) {
                 bytes += 2;
-            } else if (Character.isSurrogate(c)) {
-                bytes += 3; // counted per surrogate; pairs stay consistent
             } else {
+                // Surrogates and supplementary chars count 3 bytes each; a
+                // surrogate pair sums consistently across the two chars.
                 bytes += 3;
             }
         }
