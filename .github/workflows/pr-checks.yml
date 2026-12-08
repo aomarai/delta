@@ -119,14 +119,39 @@ jobs:
 
   golden-hash-tests:
     name: golden-hash-tests
-    runs-on: ubuntu-latest
-    # Deferred until the golden-file hash harness lands (design doc §12,
-    # later milestone). The job name is required by branch protection, so it
-    # stays green with an explicit deferral notice until the harness exists.
+    # Issue #26 / design doc §21.9: golden hash fixtures for every operation
+    # and shape (fill outputs, delta composition outputs), run on all OSes —
+    # identical seed + input must produce identical bytes on every platform.
+    # All matrix legs report under the exact branch-protection context name;
+    # a failing leg blocks the merge. Fixture format and hash algorithm are
+    # versioned per §20.1 in the fixture header.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Deferred to a later milestone
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Golden hash tests (cross-platform determinism)
+        shell: bash
         run: |
-          echo "golden-hash-tests: harness not yet implemented (design doc §12, later milestone)."
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./gradlew.bat :core:test --tests "*GoldenHashTest*" --no-daemon
+          else
+            ./gradlew :core:test --tests "*GoldenHashTest*" --no-daemon
+          fi
 
   protocol-schema-snapshot:
     name: protocol-schema-snapshot
