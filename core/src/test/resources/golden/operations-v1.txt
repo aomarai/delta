@@ -1,0 +1,30 @@
+# Delta golden hash fixtures (issue #26; design doc §21.9, §20.1).
+# format: 1
+# algorithm: sha-256
+#
+# format 1: bump when the fixture format changes.
+# sha-256: lowercase hex digests of serialized artifact bytes.
+#
+# Entries: name=digest, one per line (split on the LAST '=' — names may
+# contain '=' themselves, e.g. seed=1). Names encode operation × shape ×
+# parameters × seed. The GoldenHashTest harness mirrors this file
+# one-to-one and fails in both directions: a fixture without a generator
+# or a generator without a fixture is a hard failure, so coverage of every
+# operation and shape stays honest.
+#
+# A digest change is a deliberate, reviewed event: the diff of this file
+# is the review surface. The CI golden-hash-tests job runs these fixtures
+# on ubuntu/windows/macos — identical seed + input must produce identical
+# bytes on every platform (cross-platform determinism, §17.13).
+fill/box/single-section/seed=1=7a60e4370145b131caab3efb8454eba540cc559f16c1c74ee9a084b8eeb4a83a
+fill/box/straddling-negative/seed=2=dee1a63b8a7d22436ae0a825db7b178d58a566c71378bd6256fbe97f25b04f26
+fill/box/single-block/seed=3=378ce806753d94d0add7e3c174e17d1dec40256366a64cbf0f361804e9e6e899
+fill/box/wide-flat/seed=4=ab22007d2a6cf4dd4f2f828d7235923f0fac24bbbd67f271070f4a933ed3b20b
+fill/sphere/radius-zero/seed=5=0cd7bf247d0c14b7910d5fe346f99ae8d6e63fe4c35de7f1c14ce42cad155992
+fill/sphere/straddling/seed=6=a9713c9c3d9e1e7a83702610d4285ba46010abe39f8d3e681efa40adcadf13dd
+fill/sphere/large/seed=7=57b29b70cc4d9ce45c17bfe27736cc6dafb864ad7cbb3539512ffceef406cb3c
+compose/disjoint-boxes/seed=8=e49cc9cea91550fa0126c37a6d701efe4a932619b89c915e11eb45ccd20b9d74
+compose/overlapping-boxes/seed=9=bd11dfee0297098abfc139cb302dd77aa547cc4f82c9e3e363d7bba30f5bceef
+compose/box-and-sphere/seed=10=64edc15690b0d5487af550763d11931f6d75e9b48e074d94b137b2990e01bd83
+compose/with-empty/seed=11=7a60e4370145b131caab3efb8454eba540cc559f16c1c74ee9a084b8eeb4a83a
+compose/repeated/seed=12=7a60e4370145b131caab3efb8454eba540cc559f16c1c74ee9a084b8eeb4a83a
