@@ -45,6 +45,8 @@ jobs:
             ${{ runner.os }}-gradle-
       - name: Assemble all modules
         run: ./gradlew assemble --no-daemon
+      - name: Core nullness static analysis (ErrorProne + NullAway)
+        run: ./gradlew :core:compileJava :core:compileTestJava --no-daemon
 
   formatter-linter:
     name: formatter-linter

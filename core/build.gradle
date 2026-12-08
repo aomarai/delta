@@ -2,6 +2,9 @@
 
 plugins {
     id 'java-library'
+    // Nullness static analysis (§28.2): ErrorProne + NullAway over JSpecify
+    // annotations, applied to every JavaCompile task in this project.
+    id 'net.ltgt.errorprone'
 }
 
 // Core owns separate test and benchmark source sets (§2.1).
@@ -13,6 +16,10 @@ sourceSets {
 }
 
 dependencies {
+    compileOnly libs.jspecify
+    testCompileOnly libs.jspecify
+    errorprone libs.errorproneCore
+    errorprone libs.nullaway
     testImplementation libs.junit
     testRuntimeOnly libs.junitLauncher
     benchmarkImplementation libs.junit
@@ -50,4 +57,10 @@ tasks.register('boundaryCheck') {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    // Nullness enforcement (§28.2, issue #17): core packages are @NullMarked
+    // (JSpecify); NullAway fails compilation at ERROR severity on violations.
+    options.errorprone {
+        check('NullAway', net.ltgt.gradle.errorprone.CheckSeverity.ERROR)
+        option('NullAway:AnnotatedPackages', 'com.aomarai.delta')
+    }
 }
