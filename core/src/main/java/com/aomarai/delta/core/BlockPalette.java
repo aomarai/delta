@@ -161,27 +161,27 @@ public final class BlockPalette {
     /** Serializes the palette (magic, version, entries, CRC32 footer). */
     public byte[] serialize() {
         ByteArrayOutputStream out = new ByteArrayOutputStream(64 + entries.size() * 16);
-        writeInt(out, MAGIC);
-        writeInt(out, FORMAT_VERSION);
-        writeInt(out, entries.size());
+        FormatIO.writeInt(out, MAGIC);
+        FormatIO.writeInt(out, FORMAT_VERSION);
+        FormatIO.writeInt(out, entries.size());
         for (int i = 0; i < entries.size(); i++) {
             BlockDescriptor d = entries.get(i);
             byte[] name = d.name().getBytes(StandardCharsets.UTF_8);
-            writeInt(out, name.length);
+            FormatIO.writeVarint(out, name.length);
             out.write(name, 0, name.length);
-            writeInt(out, d.propertyCount());
+            FormatIO.writeVarint(out, d.propertyCount());
             for (int p = 0; p < d.propertyCount(); p++) {
                 byte[] k = d.rawPropertyKeys()[p].getBytes(StandardCharsets.UTF_8);
                 byte[] v = d.rawPropertyValues()[p].getBytes(StandardCharsets.UTF_8);
-                writeInt(out, k.length);
+                FormatIO.writeVarint(out, k.length);
                 out.write(k, 0, k.length);
-                writeInt(out, v.length);
+                FormatIO.writeVarint(out, v.length);
                 out.write(v, 0, v.length);
             }
         }
         CRC32 crc = new CRC32();
         crc.update(out.toByteArray());
-        writeInt(out, (int) crc.getValue());
+        FormatIO.writeInt(out, (int) crc.getValue());
         return out.toByteArray();
     }
 
@@ -194,7 +194,7 @@ public final class BlockPalette {
      *     corruption or truncation; E_TOO_LARGE for cap violations
      */
     public static BlockPalette deserialize(byte[] data) {
-        Cursor c = new Cursor(data);
+        FormatIO.Cursor c = new FormatIO.Cursor(data);
         if (c.readInt() != MAGIC) {
             throw new DeltaException(ErrorCode.E_MALFORMED, "unknown palette magic");
         }
@@ -214,7 +214,7 @@ public final class BlockPalette {
         BlockPalette palette = new BlockPalette();
         for (int i = 0; i < count; i++) {
             String name = c.readString(BlockDescriptor.MAX_NAME_BYTES);
-            int propCount = c.readInt();
+            int propCount = c.readVarint();
             if (propCount < 0 || propCount > BlockDescriptor.MAX_PROPERTIES) {
                 throw new DeltaException(ErrorCode.E_TOO_LARGE,
                         "declared property count out of range: " + propCount);
@@ -248,58 +248,5 @@ public final class BlockPalette {
         return palette;
     }
 
-    private static void writeInt(ByteArrayOutputStream out, int value) {
-        out.write(value >>> 24);
-        out.write(value >>> 16);
-        out.write(value >>> 8);
-        out.write(value);
-    }
-
-    /** Bounds-checked reader: every declared length is validated before use. */
-    private static final class Cursor {
-        private final byte[] data;
-        private int position;
-
-        Cursor(byte[] data) {
-            this.data = data;
-        }
-
-        boolean atEnd() {
-            return position == data.length;
-        }
-
-        int readInt() {
-            require(4);
-            int value = ((data[position] & 0xFF) << 24)
-                    | ((data[position + 1] & 0xFF) << 16)
-                    | ((data[position + 2] & 0xFF) << 8)
-                    | (data[position + 3] & 0xFF);
-            position += 4;
-            return value;
-        }
-
-        String readString(int maxBytes) {
-            int length = readInt();
-            if (length < 0) {
-                throw new DeltaException(ErrorCode.E_MALFORMED, "negative string length: " + length);
-            }
-            if (length > maxBytes) {
-                throw new DeltaException(ErrorCode.E_TOO_LARGE,
-                        "declared string length exceeds cap: " + length);
-            }
-            if (length > data.length - position) {
-                throw new DeltaException(ErrorCode.E_MALFORMED, "string exceeds remaining input");
-            }
-            String s = new String(data, position, length, StandardCharsets.UTF_8);
-            position += length;
-            return s;
-        }
-
-        private void require(int bytes) {
-            if (bytes > data.length - position) {
-                throw new DeltaException(ErrorCode.E_MALFORMED, "truncated palette input");
-            }
-        }
-    }
 
 }
