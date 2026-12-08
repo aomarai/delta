@@ -1,0 +1,17 @@
+// Spike/benchmark module (§18.7, §31.9, issue #18). Pure JVM, standalone:
+// prototype kernels only — NOT production core types and NOT a dependency of
+// any shipped artifact (adapter/client/server never reference this module).
+// Decision recorded in docs/spikes/spike-a-core-compute.md.
+//
+// Nightly/non-blocking per §17.13: never part of the PR checks. Run with
+//   ./gradlew :benchmarks:jmh --args "..."   (or jmhClasses to just compile).
+
+plugins {
+    id 'java'
+    id 'me.champeau.jmh'
+}
+
+dependencies {
+    jmh libs.jmhCore
+    jmhAnnotationProcessor libs.jmhGenerator
+}

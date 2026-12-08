@@ -8,6 +8,8 @@ plugins {
     // Applied per-module (core only for now): ErrorProne + NullAway nullness
     // static analysis (§28.2, issue #17).
     alias(libs.plugins.errorprone) apply false
+    // Benchmark/spike module only (§18.7): JMH harness, never shipped.
+    alias(libs.plugins.jmh) apply false
 }
 
 tasks.named('wrapper', Wrapper).configure {
