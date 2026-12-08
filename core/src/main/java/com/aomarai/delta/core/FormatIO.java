@@ -15,6 +15,9 @@ final class FormatIO {
     /** Hard cap on varint encoding: 5 bytes covers int32. */
     static final int MAX_VARINT_BYTES = 5;
 
+    /** Hard cap on long varint encoding: 10 bytes covers int64. */
+    static final int MAX_LONG_VARINT_BYTES = 10;
+
     static void writeInt(ByteArrayOutputStream out, int value) {
         out.write(value >>> 24);
         out.write(value >>> 16);
@@ -36,6 +39,25 @@ final class FormatIO {
             out.write((v & 0x7F) | 0x80);
             v >>>= 7;
         }
+    }
+
+    /** Unsigned LEB128 over 64 bits; at most 10 bytes. */
+    static void writeLongVarint(ByteArrayOutputStream out, long value) {
+        long v = value;
+        while (true) {
+            if ((v & ~0x7FL) == 0) {
+                out.write((int) v);
+                return;
+            }
+            out.write((int) ((v & 0x7F) | 0x80));
+            v >>>= 7;
+        }
+    }
+
+    /** Zigzag-encoded signed long: small-magnitude coordinates stay compact. */
+    static void writeSignedLongVarint(ByteArrayOutputStream out, long value) {
+        long zigzag = (value << 1) ^ (value >> 63);
+        writeLongVarint(out, zigzag);
     }
 
     static final class Cursor {
@@ -73,6 +95,26 @@ final class FormatIO {
                 shift += 7;
             }
             throw new DeltaException(ErrorCode.E_MALFORMED, "varint exceeds 5 bytes");
+        }
+
+        long readLongVarint() {
+            long value = 0;
+            int shift = 0;
+            for (int i = 0; i < MAX_LONG_VARINT_BYTES; i++) {
+                require(1);
+                int b = data[position++];
+                value |= (long) (b & 0x7F) << shift;
+                if ((b & 0x80) == 0) {
+                    return value;
+                }
+                shift += 7;
+            }
+            throw new DeltaException(ErrorCode.E_MALFORMED, "long varint exceeds 10 bytes");
+        }
+
+        long readSignedLongVarint() {
+            long v = readLongVarint();
+            return (v >>> 1) ^ -(v & 1);
         }
 
         String readString(int maxBytes) {
