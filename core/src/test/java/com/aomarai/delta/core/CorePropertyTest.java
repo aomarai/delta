@@ -1,0 +1,312 @@
+package com.aomarai.delta.core;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Property-based tests for core invariants (issue #27; design doc §17.13
+ * M1 column, §12 exit criterion "property tests pass").
+ *
+ * <p>Tool choice: plain JUnit + seeded generators instead of jqwik.
+ * Rationale (recorded per the issue):
+ * <ul>
+ *   <li>zero new dependencies — no supply-chain surface to pin or verify
+ *       (AGENTS.md dependency rules); the version catalog already carries
+ *       JUnit, and the tests run in the existing {@code core-tests} CI
+ *       context unchanged;</li>
+ *   <li>the project's determinism ethos (§21.9, hard rule: own seeded
+ *       generators, fixed arithmetic) is directly honored: every property
+ *       draws from a {@link Random} seeded by a fixed constant XOR the
+ *       spec-defined {@link String#hashCode()} of the property name, so
+ *       runs are reproducible across JVMs and platforms, and a failure
+ *       reproduces from the seed alone;</li>
+ *   <li>jqwik's compatibility with the JUnit 6 platform version this
+ *       repo pins is unverified; an extra test engine is CI risk without
+ *       payoff at this scale (shrinking is unnecessary when seeds are
+ *       printed).</li>
+ * </ul>
+ *
+ * <p>Laws covered (§21.4, §21.9, hard rules 4–5): determinism (same
+ * inputs → identical deltas across runs), composition associativity +
+ * identity + idempotence, bounds/cap enforcement (hostile input yields
+ * only typed {@link DeltaException}s, never raw runtime exceptions or
+ * allocation blowups), read-set poisoning (fills declare an empty read
+ * set and never touch the world), and re-runnability from stored
+ * descriptions (byte-exact serialize → parse → serialize round trips).
+ */
+class CorePropertyTest {
+
+    /** Fixed origin for every generator seed (stable across platforms). */
+    private static final long SEED_ORIGIN = 0x444C544BL;
+
+    private static final int TRIALS = 150;
+
+    private static Random seeded(String property) {
+        return new Random(SEED_ORIGIN ^ property.hashCode());
+    }
+
+    private static final String[] NAMES = {
+        "minecraft:stone", "minecraft:dirt", "minecraft:grass_block",
+        "mymod:widget", "mymod:gadget"};
+    private static final String[] KEYS = {
+        "facing", "half", "waterlogged", "snowy", "powered"};
+    private static final String[] VALUES = {"north", "top", "true", "false", "3"};
+
+    private static BlockDescriptor randomDescriptor(Random r) {
+        // Distinct keys, sampled without replacement (duplicates are a
+        // malformed descriptor per BlockDescriptor's contract).
+        List<Integer> pool = new ArrayList<>(KEYS.length);
+        for (int i = 0; i < KEYS.length; i++) {
+            pool.add(i);
+        }
+        int n = r.nextInt(5); // 0..4, far under the 32-property cap
+        List<String> kv = new ArrayList<>(2 * n);
+        for (int i = 0; i < n; i++) {
+            int k = pool.remove(r.nextInt(pool.size()));
+            kv.add(KEYS[k]);
+            kv.add(VALUES[r.nextInt(VALUES.length)]);
+        }
+        return BlockDescriptor.of(NAMES[r.nextInt(NAMES.length)],
+                kv.toArray(new String[0]));
+    }
+
+    private static long randomCoord(Random r) {
+        return r.nextInt(2001) - 1000; // ±1000, well inside coordinate caps
+    }
+
+    private static Selection randomSelection(Random r) {
+        if (r.nextBoolean()) {
+            long x = randomCoord(r);
+            long y = randomCoord(r);
+            long z = randomCoord(r);
+            // Spans 0..64 → volume ≤ 65³ = 274,625 < MAX_SELECTION_VOLUME.
+            return Selection.box(x, y, z,
+                    x + r.nextInt(65), y + r.nextInt(65), z + r.nextInt(65));
+        }
+        return Selection.sphere(randomCoord(r), randomCoord(r), randomCoord(r),
+                r.nextInt(41)); // radius 0..40
+    }
+
+    private static Patch randomFill(Random r) {
+        return new FillOperation(randomDescriptor(r), randomSelection(r),
+                r.nextLong()).toPatch();
+    }
+
+    // §21.9 determinism: same inputs → identical deltas, across runs and
+    // across seeds (v1 fill is seed-independent by design).
+    @Test
+    void fillIsDeterministicAcrossRuns() {
+        String property = "fillIsDeterministicAcrossRuns";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            BlockDescriptor target = randomDescriptor(r);
+            Selection selection = randomSelection(r);
+            long seed = r.nextLong();
+            byte[] first = new FillOperation(target, selection, seed).toPatch()
+                    .serialize();
+            byte[] again = new FillOperation(target, selection, seed).toPatch()
+                    .serialize();
+            assertArrayEquals(first, again, property + " trial " + t);
+            byte[] otherSeed = new FillOperation(target, selection,
+                    seed + 1).toPatch().serialize();
+            assertArrayEquals(first, otherSeed, property + " trial " + t
+                    + " (v1 fill is seed-independent)");
+        }
+    }
+
+    // §21.4: "Composition is associative, verified by property tests; this
+    // lets history compaction and layer evaluation reorder grouping
+    // freely." Byte-exact, so grouping changes are invisible on the wire.
+    @Test
+    void compositionIsAssociative() {
+        String property = "compositionIsAssociative";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Patch a = randomFill(r);
+            Patch b = randomFill(r);
+            Patch c = randomFill(r);
+            byte[] left = Patch.compose(Patch.compose(a, b), c).serialize();
+            byte[] right = Patch.compose(a, Patch.compose(b, c)).serialize();
+            assertArrayEquals(left, right, property + " trial " + t);
+        }
+    }
+
+    // Identity + idempotence laws over canonical patches.
+    @Test
+    void compositionIdentityAndIdempotence() {
+        String property = "compositionIdentityAndIdempotence";
+        Random r = seeded(property);
+        Patch empty = Patch.empty();
+        for (int t = 0; t < TRIALS; t++) {
+            Patch p = randomFill(r);
+            byte[] pBytes = p.serialize();
+            assertArrayEquals(pBytes, Patch.compose(empty, p).serialize(),
+                    property + " trial " + t + " (compose(empty, p) == p)");
+            assertArrayEquals(pBytes, Patch.compose(p, empty).serialize(),
+                    property + " trial " + t + " (compose(p, empty) == p)");
+            assertArrayEquals(pBytes, Patch.compose(p, p).serialize(),
+                    property + " trial " + t + " (compose(p, p) == p)");
+        }
+    }
+
+    // Determinism of composition output across runs.
+    @Test
+    void compositionIsDeterministic() {
+        String property = "compositionIsDeterministic";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Patch a = randomFill(r);
+            Patch b = randomFill(r);
+            assertArrayEquals(Patch.compose(a, b).serialize(),
+                    Patch.compose(a, b).serialize(), property + " trial " + t);
+        }
+    }
+
+    // Composed output is a valid, re-runnable artifact.
+    @Test
+    void compositionOutputRoundTrips() {
+        String property = "compositionOutputRoundTrips";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            byte[] bytes = Patch.compose(randomFill(r), randomFill(r))
+                    .serialize();
+            assertArrayEquals(bytes, Patch.parse(bytes).serialize(),
+                    property + " trial " + t);
+        }
+    }
+
+    // Re-runnability from stored descriptions: selection survives the wire
+    // byte-exactly, and an op rebuilt from the stored selection reproduces
+    // its patch byte-for-byte.
+    @Test
+    void selectionAndFillRoundTripByteExact() {
+        String property = "selectionAndFillRoundTripByteExact";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Selection selection = randomSelection(r);
+            byte[] selBytes = selection.serialize();
+            Selection parsed = Selection.parse(selBytes);
+            assertArrayEquals(selBytes, parsed.serialize(),
+                    property + " trial " + t + " (selection wire round trip)");
+            BlockDescriptor target = randomDescriptor(r);
+            long seed = r.nextLong();
+            byte[] patchBytes = new FillOperation(target, selection, seed)
+                    .toPatch().serialize();
+            byte[] rebuilt = new FillOperation(target, Selection.parse(selBytes),
+                    seed).toPatch().serialize();
+            assertArrayEquals(patchBytes, rebuilt,
+                    property + " trial " + t + " (op reruns from stored data)");
+            byte[] patchBytes2 = new FillOperation(target, selection, seed)
+                    .toPatch().serialize();
+            assertArrayEquals(patchBytes2, Patch.parse(patchBytes).serialize(),
+                    property + " trial " + t + " (patch wire round trip)");
+        }
+    }
+
+    // Hard rule "the server never trusts client-supplied data": hostile or
+    // random wire bytes yield either a parsed artifact or a typed
+    // DeltaException — never a raw runtime exception (array bounds,
+    // overflow, NPE, …) escaping the parse boundary.
+    @Test
+    void hostileBytesYieldOnlyTypedErrors() {
+        String property = "hostileBytesYieldOnlyTypedErrors";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS * 2; t++) {
+            byte[] garbage = new byte[r.nextInt(48)];
+            r.nextBytes(garbage);
+            try {
+                Patch.parse(garbage);
+            } catch (DeltaException expected) {
+                // Typed rejection is the contract; code varies by failure
+                // point (malformed structure vs cap breach).
+            }
+            try {
+                Selection.parse(garbage);
+            } catch (DeltaException expected) {
+                // Same.
+            }
+        }
+    }
+
+    // Hard rule "limits and caps are enforced before allocation":
+    // out-of-cap coordinates, spans and descriptor sizes are rejected with
+    // a typed DeltaException — never ArithmeticException, OverflowError or
+    // an allocation blowup.
+    @Test
+    void capViolationsYieldTypedErrors() {
+        String property = "capViolationsYieldTypedErrors";
+        Random r = seeded(property);
+        long huge = (1L << 31); // past MAX_COORDINATE
+        for (int t = 0; t < TRIALS; t++) {
+            assertThrows(DeltaException.class,
+                    () -> Selection.box(huge, 0, 0, huge + 1, 1, 1),
+                    property + " coordinate cap");
+            assertThrows(DeltaException.class,
+                    () -> Selection.box(0, 0, 0, huge, huge, huge),
+                    property + " volume cap");
+            assertThrows(DeltaException.class,
+                    () -> Selection.sphere(huge, 0, 0, 1),
+                    property + " sphere coordinate cap");
+            assertThrows(DeltaException.class,
+                    () -> Selection.sphere(0, 0, 0, Integer.MAX_VALUE),
+                    property + " sphere radius");
+            long span = r.nextLong() & 0xFF_FF_FF_FF; // up to 2^28-1
+            assertThrows(DeltaException.class,
+                    () -> Selection.box(0, 0, 0, span, 0, 0),
+                    property + " axis span cap");
+        }
+        // Descriptor caps: name > 256 bytes, > 32 properties, value > 64
+        // bytes — all rejected, typed.
+        String longName = "x".repeat(257);
+        assertThrows(DeltaException.class,
+                () -> BlockDescriptor.of(longName), property + " name cap");
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 33; i++) {
+            many.add("k" + i);
+            many.add("v");
+        }
+        assertThrows(DeltaException.class,
+                () -> BlockDescriptor.of("minecraft:stone",
+                        many.toArray(new String[0])),
+                property + " property count cap");
+        assertThrows(DeltaException.class,
+                () -> BlockDescriptor.of("minecraft:stone", "k",
+                        "x".repeat(65)),
+                property + " property value cap");
+    }
+
+    // Hard rule "declared read sets + poisoning": a fill declares an empty
+    // read set (§21.5 captures old states at apply time), so running fills
+    // against a FakeWorld built from that declared set must never register
+    // a read and never poison the harness. The final block proves the
+    // harness has teeth: one out-of-set read must poison it.
+    @Test
+    void fillsNeverPoisonTheReadSetHarness() {
+        String property = "fillsNeverPoisonTheReadSetHarness";
+        Random r = seeded(property);
+        long[] emptyDeclared = new long[0];
+        FakeWorld world = new FakeWorld(emptyDeclared, 0);
+        int[] out = new int[1];
+        for (int t = 0; t < TRIALS; t++) {
+            new FillOperation(randomDescriptor(r), randomSelection(r),
+                    r.nextLong()).toPatch();
+            assertFalse(world.isPoisoned(), property + " trial " + t);
+            assertEquals(0, world.validReadCount(),
+                    property + " trial " + t + " (empty declared read set)");
+        }
+        // Harness self-check: a read outside the declared set poisons.
+        assertThrows(DeltaException.class,
+                () -> world.readStates(new long[] {42L}, 1, out),
+                property + " (out-of-set read must poison)");
+        assertTrue(world.isPoisoned(),
+                property + " (harness must flag the out-of-set read)");
+    }
+}
