@@ -6,6 +6,8 @@ Guidance for agents and contributors working in this repository.
 
 **Delta** — a NeoForge mod: an in-world creative editing toolkit (selections, brushes, copy/paste, symmetry, transforms, live previews), server-authoritative and self-contained. Headline claim: **fast, server-safe edits** — a million-block edit must not freeze a server tick.
 
+**Reference implementation — Axiom:** Delta is the NeoForge counterpart to [Axiom](https://axiom.moulberry.com/) (Fabric, by Moulberry; [docs](https://axiomdocs.moulberry.com/)), the all-in-one Minecraft world editor. Stay as close to Axiom as possible — heavily inspired by its tools, UX and behavior — wherever the design document leaves room. Axiom's client is closed-source, so ADR-13 applies to it: design inputs are its public documentation, observed behavior, and its MIT-licensed components ([AxiomClientAPI](https://github.com/Moulberry/AxiomClientAPI), [AxiomPaperPlugin](https://github.com/Moulberry/AxiomPaperPlugin)) — never its code.
+
 ## Source of truth
 
 Architecture and decisions come from the technical design document (`NeoForge Build Editor Technical Design.docx`). It is not yet committed to this repo; treat it as authoritative and keep the section references below in sync with it. Version-specific class, event and API names are intentionally not pinned here — verify them against the NeoForge docs and mappings for the Minecraft version you target.
