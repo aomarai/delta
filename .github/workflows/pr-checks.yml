@@ -117,14 +117,16 @@ jobs:
             core/build/test-results/test
           if-no-files-found: warn
 
-  golden-hash-tests:
-    name: golden-hash-tests
+  golden-hash-matrix:
+    name: golden-hash-tests (${{ matrix.os }})
     # Issue #26 / design doc §21.9: golden hash fixtures for every operation
     # and shape (fill outputs, delta composition outputs), run on all OSes —
     # identical seed + input must produce identical bytes on every platform.
-    # All matrix legs report under the exact branch-protection context name;
-    # a failing leg blocks the merge. Fixture format and hash algorithm are
-    # versioned per §20.1 in the fixture header.
+    # Legs report with an OS suffix; the golden-hash-tests wrapper job below
+    # aggregates them under the exact branch-protection context name (issue
+    # #5 contract). A failing leg skips the wrapper → context unmet → merge
+    # blocked. Fixture format and hash algorithm are versioned per §20.1 in
+    # the fixture header.
     strategy:
       fail-fast: false
       matrix:
@@ -152,6 +154,17 @@ jobs:
           else
             ./gradlew :core:test --tests "*GoldenHashTest*" --no-daemon
           fi
+
+  golden-hash-tests:
+    name: golden-hash-tests
+    # Exact branch-protection context (issue #5 contract): aggregates the
+    # OS matrix legs. Skipped when any leg fails, which leaves the required
+    # context unmet and blocks the merge.
+    needs: golden-hash-matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Golden hash matrix summary
+        run: echo "All golden-hash-tests matrix legs passed."
 
   protocol-schema-snapshot:
     name: protocol-schema-snapshot
