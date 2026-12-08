@@ -155,6 +155,7 @@ Record new decisions as short ADRs in the repository. Current register:
 ## Commits, branches and releases (§17.2, §17.10)
 
 - Trunk-based development with short-lived branches. Long-lived branches exist only per supported Minecraft version (`mc/<version>`) for backports.
+- **Never push directly to `main`** — every change lands through a pull request. CI must never be skipped or bypassed (no admin merge bypass); a PR is merged only after its required status checks pass.
 - Commit small and often on the working branch and push work-in-progress commits — a lost or wiped machine must never destroy uncommitted work.
 - Squash feature branches into a single commit when merging into the trunk.
 - One PR per issue — never bundle multiple issues into a single PR. For dependent changes use stacked branches and merge them in stack order.
