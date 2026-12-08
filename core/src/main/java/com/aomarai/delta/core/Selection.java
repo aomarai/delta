@@ -1,0 +1,289 @@
+package com.aomarai.delta.core;
+
+import java.io.ByteArrayOutputStream;
+import java.util.Arrays;
+import java.util.zip.CRC32;
+import org.jspecify.annotations.NullMarked;
+
+/**
+ * A region selection: a bounding box plus a membership predicate — never an
+ * explicit position set (§3.3). Iteration walks section by section and tests
+ * the predicate; large selections stay cheap in memory.
+ *
+ * <p>Implementations are immutable value types with versioned serialization
+ * (§20.1) so operations can be re-run from their stored descriptions.
+ * Determinism rules apply: integer math only, documented stable order (§21.9).
+ *
+ * <p>Stable orders (§21.1):
+ * <ul>
+ *   <li>sections iterate by increasing y, then z, then x;</li>
+ *   <li>positions within a section linearize y-major, x-minor
+ *       ({@code (ly << 8) | (lz << 4) | lx}), matching the game's storage
+ *       order so loops are sequential in memory.</li>
+ * </ul>
+ *
+ * <p>Geometry caps are enforced at construction and on parse, before any
+ * allocation or iteration: coordinates must be int-representable (world
+ * coordinates are ints), per-axis spans and volume are capped, and sphere
+ * radii are bounded so squared-distance sums never overflow (§21.9 fixed
+ * arithmetic).
+ */
+@NullMarked
+public abstract class Selection {
+
+    /** Wire magic: {@code "DLSE"} (Delta SELection). */
+    public static final int MAGIC = 0x444C5345;
+
+    /** Wire format version (§20.11: never change a field's meaning). */
+    public static final int FORMAT_VERSION = 1;
+
+    static final int TYPE_BOX = 0;
+    static final int TYPE_SPHERE = 1;
+
+    /** Inclusive coordinate bounds: world coordinates are ints. */
+    static final long MIN_COORDINATE = -(1L << 31);
+    static final long MAX_COORDINATE = (1L << 31) - 1;
+
+    /** Per-axis span cap; keeps squared distances within long range. */
+    static final int MAX_AXIS_SPAN = 1 << 24;
+
+    /** Selection volume cap (§20.12: "a few million blocks"). */
+    static final int MAX_SELECTION_VOLUME = 4_000_000;
+
+    /** Section-coordinate bounds of the int-representable coordinate space. */
+    static final long MIN_SECTION = Math.floorDiv(MIN_COORDINATE, 16);
+    static final long MAX_SECTION = Math.floorDiv(MAX_COORDINATE, 16);
+
+    /** Per-section classification before per-block work (§21.1). */
+    public enum SectionClass {
+        /** No block of the section is a member. */
+        OUTSIDE,
+        /** Some but not all blocks are members. */
+        PARTIAL,
+        /** Every block of the section is a member (bulk path). */
+        INSIDE
+    }
+
+    /** Callback for deterministic section iteration (§21.1 order). */
+    public interface SectionVisitor {
+        void visitSection(long sectionX, long sectionY, long sectionZ,
+                SectionClass classification);
+    }
+
+    /** Callback for per-block iteration inside one section. */
+    public interface PositionVisitor {
+        void visitPosition(long x, long y, long z);
+    }
+
+    /** Axis-aligned box selection: membership is the inclusive bbox. */
+    public static Selection box(long minX, long minY, long minZ,
+            long maxX, long maxY, long maxZ) {
+        return new BoxSelection(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /**
+     * Sphere (solid ball) selection: membership is
+     * {@code dx*dx + dy*dy + dz*dz <= radius*radius} about the center —
+     * integer-exact, no floating point (§21.9).
+     */
+    public static Selection sphere(long centerX, long centerY, long centerZ,
+            int radius) {
+        return new SphereSelection(centerX, centerY, centerZ, radius);
+    }
+
+    // --- geometry accessors (inclusive block coordinates) ---
+
+    public abstract long minX();
+
+    public abstract long minY();
+
+    public abstract long minZ();
+
+    public abstract long maxX();
+
+    public abstract long maxY();
+
+    public abstract long maxZ();
+
+    /** Membership test for a block position. */
+    public abstract boolean contains(long x, long y, long z);
+
+    /** Cheap conservative test from the section's corner points (§21.1). */
+    public abstract SectionClass classifySection(long sectionX, long sectionY,
+            long sectionZ);
+
+    /** Inclusive section-coordinate bounds (§21.1: floorDiv by 16). */
+    public long sectionMinX() {
+        return Math.floorDiv(minX(), 16);
+    }
+
+    public long sectionMinY() {
+        return Math.floorDiv(minY(), 16);
+    }
+
+    public long sectionMinZ() {
+        return Math.floorDiv(minZ(), 16);
+    }
+
+    public long sectionMaxX() {
+        return Math.floorDiv(maxX(), 16);
+    }
+
+    public long sectionMaxY() {
+        return Math.floorDiv(maxY(), 16);
+    }
+
+    public long sectionMaxZ() {
+        return Math.floorDiv(maxZ(), 16);
+    }
+
+    // --- shared validation and iteration ---
+
+    /** Rejects coordinates outside the int-representable world space. */
+    static void validateCoordinate(long value, String what) {
+        if (value < MIN_COORDINATE || value > MAX_COORDINATE) {
+            throw new DeltaException(ErrorCode.E_TOO_LARGE,
+                    what + " outside world coordinate space: " + value);
+        }
+    }
+
+    /**
+     * Overflow-safe volume cap check (§20.12): each factor is positive, and
+     * no intermediate product exceeds the cap before multiplying.
+     */
+    static void validateVolume(long spanX, long spanY, long spanZ) {
+        if (spanX > MAX_SELECTION_VOLUME || spanY > MAX_SELECTION_VOLUME
+                || spanZ > MAX_SELECTION_VOLUME) {
+            throwSelectionVolumeExceeded();
+        }
+        if (spanX > MAX_SELECTION_VOLUME / spanY) {
+            throwSelectionVolumeExceeded();
+        }
+        long xz = spanX * spanY;
+        if (xz > MAX_SELECTION_VOLUME / spanZ) {
+            throwSelectionVolumeExceeded();
+        }
+        if (xz * spanZ > MAX_SELECTION_VOLUME) {
+            throwSelectionVolumeExceeded();
+        }
+    }
+
+    private static void throwSelectionVolumeExceeded() {
+        throw new DeltaException(ErrorCode.E_TOO_LARGE,
+                "selection volume exceeds cap " + MAX_SELECTION_VOLUME);
+    }
+
+    /**
+     * Iterates every section overlapping the selection's bounding box in the
+     * stable order (increasing y, then z, then x — §21.1), classifying each.
+     * Lazy: no section list is materialized; the touched-section count is
+     * bounded by the volume cap.
+     */
+    public final void forEachSection(SectionVisitor visitor) {
+        long minY = sectionMinY();
+        long maxY = sectionMaxY();
+        long minZ = sectionMinZ();
+        long maxZ = sectionMaxZ();
+        long minX = sectionMinX();
+        long maxX = sectionMaxX();
+        for (long sy = minY; sy <= maxY; sy++) {
+            for (long sz = minZ; sz <= maxZ; sz++) {
+                for (long sx = minX; sx <= maxX; sx++) {
+                    visitor.visitSection(sx, sy, sz, classifySection(sx, sy, sz));
+                }
+            }
+        }
+    }
+
+    /**
+     * Walks the 4096 positions of one section in storage order (y-major,
+     * x-minor — §21.1) and visits each block that the predicate accepts.
+     * Callers skip classification OUTSIDE sections and may bulk-handle
+     * INSIDE sections without this walk.
+     */
+    public final void forEachPositionInSection(long sectionX, long sectionY,
+            long sectionZ, PositionVisitor visitor) {
+        long baseX = sectionX << 4;
+        long baseY = sectionY << 4;
+        long baseZ = sectionZ << 4;
+        for (int ly = 0; ly < 16; ly++) {
+            long y = baseY + ly;
+            for (int lz = 0; lz < 16; lz++) {
+                long z = baseZ + lz;
+                for (int lx = 0; lx < 16; lx++) {
+                    long x = baseX + lx;
+                    if (contains(x, y, z)) {
+                        visitor.visitPosition(x, y, z);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Writes the shape-specific body; the header and CRC are shared. */
+    abstract void writeBody(ByteArrayOutputStream out);
+
+    /** Serializes with magic, version and a CRC32 footer (§20.1). */
+    public final byte[] serialize() {
+        ByteArrayOutputStream body = new ByteArrayOutputStream(64);
+        FormatIO.writeInt(body, MAGIC);
+        FormatIO.writeInt(body, FORMAT_VERSION);
+        writeBody(body);
+        byte[] payload = body.toByteArray();
+        CRC32 crc = new CRC32();
+        crc.update(payload);
+        int checksum = (int) crc.getValue();
+        byte[] result = new byte[payload.length + 4];
+        System.arraycopy(payload, 0, result, 0, payload.length);
+        result[payload.length] = (byte) (checksum >>> 24);
+        result[payload.length + 1] = (byte) (checksum >>> 16);
+        result[payload.length + 2] = (byte) (checksum >>> 8);
+        result[payload.length + 3] = (byte) checksum;
+        return result;
+    }
+
+    /**
+     * Parses a serialized selection. Hostile input is rejected before
+     * allocation (§20.1); geometry caps are re-validated on read so a stored
+     * description can never smuggle an oversized region past the server.
+     *
+     * @throws DeltaException E_MALFORMED on structural problems, E_TOO_LARGE
+     *     on declared geometry beyond caps
+     */
+    public static Selection parse(byte[] data) {
+        FormatIO.Cursor c = new FormatIO.Cursor(data);
+        if (c.readInt() != MAGIC) {
+            throw new DeltaException(ErrorCode.E_MALFORMED, "unknown magic");
+        }
+        int version = c.readInt();
+        if (version != FORMAT_VERSION) {
+            throw new DeltaException(ErrorCode.E_MALFORMED,
+                    "unsupported format version " + version);
+        }
+        int type = c.readVarint();
+        Selection selection;
+        if (type == TYPE_BOX) {
+            selection = BoxSelection.readBody(c);
+        } else if (type == TYPE_SPHERE) {
+            selection = SphereSelection.readBody(c);
+        } else {
+            throw new DeltaException(ErrorCode.E_MALFORMED,
+                    "unknown selection type: " + type);
+        }
+        // The CRC footer is the last 4 bytes; the payload is everything
+        // before it. Minimum artifact: magic + version + 1-byte type + CRC.
+        if (data.length < 13) {
+            throw new DeltaException(ErrorCode.E_MALFORMED, "truncated input");
+        }
+        byte[] payload = Arrays.copyOf(data, data.length - 4);
+        CRC32 crc = new CRC32();
+        crc.update(payload);
+        if ((int) crc.getValue() != c.readInt()) {
+            throw new DeltaException(ErrorCode.E_MALFORMED, "checksum mismatch");
+        }
+        if (!c.atEnd()) {
+            throw new DeltaException(ErrorCode.E_MALFORMED, "trailing bytes");
+        }
+        return selection;
+    }
+}
