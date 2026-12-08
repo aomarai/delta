@@ -12,7 +12,7 @@ Architecture and decisions come from the technical design document (`NeoForge Bu
 
 ## Repository layout
 
-This repo currently has `README.md` and `.gitignore` only; the module skeleton (M0) is pending. Planned layout per the design doc:
+M0 skeleton landed. Layout per the design doc (`:benchmarks` added for JMH spikes/benchmarks — in-repo, but not a dependency of any shipped artifact):
 
 - Multi-project Gradle build; wrapper checked in, wrapper validation in CI; build and configuration cache enabled.
 - Modules: `core` (no Minecraft dependency), `adapter` (thin bridge to the game), `server`, `client`, `network`. Dependencies point inward: client/server/network may depend on core and adapter; core depends on nothing from the game.
@@ -21,7 +21,7 @@ This repo currently has `README.md` and `.gitignore` only; the module skeleton (
 
 ## Build and test
 
-No build files exist yet. When the skeleton lands (M0):
+Build and CI landed (root `build.gradle` with a `prChecks` aggregate task; `.github/workflows/pr-checks.yml` orchestrates only):
 
 - One documented Gradle task mirrors the PR checks locally; CI workflows only orchestrate and never contain build logic.
 - **PR checks** (<10 min, blocking): compile all modules, formatter/linter, import-boundary rule on core, core unit and property tests, golden hash tests, protocol schema snapshot check, dependency review.
@@ -127,8 +127,8 @@ Record new decisions as short ADRs in the repository. Current register:
 
 | ID | Decision | Status |
 | --- | --- | --- |
-| ADR-01 | Engine in **Java** with a narrow array-based core boundary; native kernels only per §18.5 | Proposed |
-| ADR-02 | Canonical patch form: **per-section sparse deltas with a palette** | Proposed |
+| ADR-01 | Engine in **Java** with a narrow array-based core boundary; native kernels only per §18.5 | **Validated** — spikes A/B/C evidence ([ADR-036](docs/adr/ADR-036-gate-g0-java-sufficiency-and-streaming.md)); native kernels still excluded |
+| ADR-02 | Canonical patch form: **per-section sparse deltas with a palette** | Proposed — §20 field layout consistent with spike A kernel costs and spike C streaming evidence; "revisit when benchmarks show a better layout" stands |
 | ADR-03 | **Hybrid networking**: client sends operations, server computes its own patch | Proposed |
 | ADR-04 | Preview uses a separate **overlay render pass** | Proposed |
 | ADR-05 | **Region-level permission check** then fast apply, optional strict mode | Proposed |
