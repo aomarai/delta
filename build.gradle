@@ -10,6 +10,9 @@ plugins {
     alias(libs.plugins.errorprone) apply false
     // Benchmark/spike module only (§18.7): JMH harness, never shipped.
     alias(libs.plugins.jmh) apply false
+    // Mutation testing (PIT), applied in core only — local quality gate,
+    // intentionally not wired into CI (full runs are too slow for PR checks).
+    alias(libs.plugins.pitest) apply false
 }
 
 tasks.named('wrapper', Wrapper).configure {

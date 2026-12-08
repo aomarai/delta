@@ -9,6 +9,8 @@ jspecify = "1.0.1"
 nullaway = "0.14.4"
 jmh = "1.37"
 jmhPlugin = "0.7.4"
+pitestPlugin = "1.19.0"
+pitestJunit5 = "1.2.3"
 
 [libraries]
 neoforge = { group = "net.neoforged", name = "neoforge", version.ref = "neoforge" }
@@ -24,3 +26,4 @@ jmhGenerator = { group = "org.openjdk.jmh", name = "jmh-generator-annprocess", v
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
 errorprone = { id = "net.ltgt.errorprone", version.ref = "errorpronePlugin" }
 jmh = { id = "me.champeau.jmh", version.ref = "jmhPlugin" }
+pitest = { id = "info.solidsoft.pitest", version.ref = "pitestPlugin" }

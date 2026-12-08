@@ -5,6 +5,10 @@ plugins {
     // Nullness static analysis (§28.2): ErrorProne + NullAway over JSpecify
     // annotations, applied to every JavaCompile task in this project.
     id 'net.ltgt.errorprone'
+    // Mutation testing (PIT) + coverage gate (JaCoCo): local quality
+    // gates over the core suite; neither runs in CI (see AGENTS.md).
+    alias(libs.plugins.pitest)
+    id 'jacoco'
 }
 
 // Core owns separate test and benchmark source sets (§2.1).
@@ -28,6 +32,52 @@ dependencies {
 // Gradle discovers Jupiter tests only through the JUnit Platform.
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
+}
+
+// PIT mutation testing — local gate, intentionally NOT in CI (runs are too
+// slow for PR checks; see AGENTS.md). Injects bytecode mutants into core
+// and reports the kill rate. Measured, not gated: the gated number is line
+// coverage (JaCoCo below). HTML/XML reports land in core/build/reports/pitest.
+// Single local command enforcing both gates:
+//   ./gradlew :core:pitest --no-daemon
+pitest {
+    targetClasses = ['com.aomarai.delta.core.*']
+    targetTests = ['com.aomarai.delta.core.*Test']
+    junit5PluginVersion = libs.versions.pitestJunit5.get()
+    outputFormats = ['HTML', 'XML']
+    timestampedReports = false
+}
+
+// Coverage gate: JaCoCo line coverage >= 80% over core (project target is
+// ~80%, deliberately not 100%). The HTML/XML report is produced on every
+// test run; the gate itself is jacocoTestCoverageVerification, which
+// :core:pitest depends on so one local command enforces both.
+tasks.named('test') {
+    finalizedBy 'jacocoTestReport'
+}
+jacoco {
+    toolVersion = '0.8.13'
+}
+tasks.named('jacocoTestReport') {
+    dependsOn 'test'
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+tasks.named('jacocoTestCoverageVerification') {
+    dependsOn 'test'
+    violationRules {
+        rule {
+            limit {
+                counter = 'LINE'
+                minimum = 0.80.toBigDecimal()
+            }
+        }
+    }
+}
+tasks.named('pitest') {
+    dependsOn 'jacocoTestCoverageVerification'
 }
 
 // Import-boundary rule (§hard rule 1): core must never import Minecraft
