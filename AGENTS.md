@@ -25,6 +25,7 @@ Build and CI landed (root `build.gradle` with a `prChecks` aggregate task; `.git
 
 - One documented Gradle task mirrors the PR checks locally; CI workflows only orchestrate and never contain build logic.
 - **PR checks** (<10 min, blocking): compile all modules, formatter/linter, import-boundary rule on core, core unit and property tests, golden hash tests, protocol schema snapshot check, dependency review.
+- **Mutation testing + coverage gate** (local only — deliberately not in CI, mutation runs are too slow for PR checks): PIT mutation analysis over the `core` suite (kill rate reported, not gated) plus a JaCoCo line-coverage gate ≥ 80% (`core/build.gradle`); one command enforces both: `./gradlew :core:pitest --no-daemon`.
 - **Integration** (headless dev server, path-filtered on PR, blocking on merge): dedicated-server side test (no client class loading), apply-path correctness vs. vanilla writes, undo round trips.
 - **Nightly** (non-blocking): benchmark scenarios, fuzzing, modpack compatibility matrix, client smoke test, builds against upcoming Minecraft/NeoForge versions.
 
