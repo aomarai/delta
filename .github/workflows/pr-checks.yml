@@ -117,16 +117,54 @@ jobs:
             core/build/test-results/test
           if-no-files-found: warn
 
+  golden-hash-matrix:
+    name: golden-hash-tests (${{ matrix.os }})
+    # Issue #26 / design doc §21.9: golden hash fixtures for every operation
+    # and shape (fill outputs, delta composition outputs), run on all OSes —
+    # identical seed + input must produce identical bytes on every platform.
+    # Legs report with an OS suffix; the golden-hash-tests wrapper job below
+    # aggregates them under the exact branch-protection context name (issue
+    # #5 contract). A failing leg skips the wrapper → context unmet → merge
+    # blocked. Fixture format and hash algorithm are versioned per §20.1 in
+    # the fixture header.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Golden hash tests (cross-platform determinism)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./gradlew.bat :core:test --tests "*GoldenHashTest*" --no-daemon
+          else
+            ./gradlew :core:test --tests "*GoldenHashTest*" --no-daemon
+          fi
+
   golden-hash-tests:
     name: golden-hash-tests
+    # Exact branch-protection context (issue #5 contract): aggregates the
+    # OS matrix legs. Skipped when any leg fails, which leaves the required
+    # context unmet and blocks the merge.
+    needs: golden-hash-matrix
     runs-on: ubuntu-latest
-    # Deferred until the golden-file hash harness lands (design doc §12,
-    # later milestone). The job name is required by branch protection, so it
-    # stays green with an explicit deferral notice until the harness exists.
     steps:
-      - name: Deferred to a later milestone
-        run: |
-          echo "golden-hash-tests: harness not yet implemented (design doc §12, later milestone)."
+      - name: Golden hash matrix summary
+        run: echo "All golden-hash-tests matrix legs passed."
 
   protocol-schema-snapshot:
     name: protocol-schema-snapshot
