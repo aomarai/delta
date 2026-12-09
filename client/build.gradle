@@ -1,4 +1,5 @@
-// Client: game-facing client module. Depends inward on core and adapter.
+// Client: game-facing client module (client-only classes, Dist.CLIENT).
+// Depends inward on core, network and adapter.
 
 plugins {
     id 'java-library'
@@ -9,6 +10,7 @@ dependencies {
     implementation project(':core')
     implementation project(':adapter')
     implementation libs.neoforge
+    implementation project(':network')
 }
 
 tasks.withType(JavaCompile).configureEach {

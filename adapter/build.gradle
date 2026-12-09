@@ -6,15 +6,35 @@ plugins {
     id 'net.neoforged.gradle.userdev' version '7.1.39'
 }
 
+// The afterEvaluate block below reads sibling modules' source sets, so they
+// must be configured first (#43).
+evaluationDependsOn(':network')
+evaluationDependsOn(':client')
+
 base {
     archivesName = mod_id
 }
 
 version = mod_version
 
+// Dev-run-only classpath additions (#43). Gradle 9 forbids resolving another
+// project's configurations outside its own evaluation ("... attempted
+// without an exclusive lock"), so sibling classes must enter dev runs through
+// project dependencies — never through cross-project source sets or direct
+// configuration resolution.
+configurations {
+    // Client-only payload sender (:client, Dist.CLIENT) — client run only
+    // (§AGENTS.md hard rule 2: never on server runs).
+    clientRunDeps
+}
+
 dependencies {
     implementation project(':core')
     implementation libs.neoforge
+    // Shared protocol/payload classes ride every dev run's classpath through
+    // the dependency graph; :network is side-safe (#43).
+    runtimeOnly project(':network')
+    clientRunDeps project(':client')
 }
 
 // Dev run configurations: dedicated server (--nogui), client, gametest
@@ -34,6 +54,8 @@ runs {
 
     client {
         systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+        // :client classes join the client run's classpath only (#43).
+        runtimeClasspath.from(configurations.clientRunDeps)
     }
 
     gameTestServer {
@@ -45,6 +67,41 @@ runs {
             file('src/generated/resources/').getAbsolutePath(),
             '--existing', file('src/main/resources/').getAbsolutePath()
     }
+}
+
+// FML's dev discovery groups MOD_CLASSES entries by key and merges every
+// entry sharing a key into ONE virtual jar. Appending the sibling modules'
+// output directories under this project's key packs their classes into the
+// delta mod's virtual jar, which its META-INF/neoforge.mods.toml covers —
+// without a toml in the same virtual jar FML never scans the classes and
+// @EventBusSubscriber(modid = "delta") registration never fires (#43).
+// NeoGradle configures runs in its own afterEvaluate (registered when the
+// plugin applied, i.e. before this script body), so this put lands last.
+// Client-only classes join the client run alone (§hard rule 2).
+project.afterEvaluate {
+    def networkDirs = project(':network').sourceSets.main.output.classesDirs.files
+    def clientDirs = project(':client').sourceSets.main.output.classesDirs.files
+    runs.each { run ->
+        def current = run.environmentVariables.get().get('MOD_CLASSES')
+        if (current == null) {
+            return
+        }
+        def sep = current.indexOf('%%')
+        if (sep < 0) {
+            throw new IllegalStateException("unexpected MOD_CLASSES format: $current")
+        }
+        def key = current.substring(0, sep)
+        def extra = networkDirs + (run.name == 'client' ? clientDirs : [])
+        def appended = extra.collect { "$key%%$it" }.join(File.pathSeparator)
+        run.environmentVariables.put('MOD_CLASSES', current + File.pathSeparator + appended)
+    }
+}
+
+// Dev runs opt out of the configuration cache until verified compatible
+// with NeoGradle's lazy run wiring (#43).
+tasks.matching { it.name.startsWith('run') }.configureEach {
+    notCompatibleWithConfigurationCache(
+            'NeoGradle dev runs are not configuration-cache compatible')
 }
 
 // Expand mod metadata placeholders into META-INF/neoforge.mods.toml.

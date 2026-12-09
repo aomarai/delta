@@ -169,12 +169,28 @@ jobs:
   protocol-schema-snapshot:
     name: protocol-schema-snapshot
     runs-on: ubuntu-latest
-    # Deferred until protocol schema tooling lands (design doc §12, later
-    # milestone). Job name is required by branch protection.
+    # Design doc §6.1/§12 + AGENTS.md: the wire schema is snapshotted. CI
+    # fails when a payload, enum, cap or the protocol version changes
+    # without regenerating the golden file (network/src/test/resources/
+    # protocol-schema.txt). Regenerate locally with
+    #   ./gradlew :network:test -Ddelta.schema.update=true
+    # after bumping DeltaProtocol.PROTOCOL_VERSION when the schema changed.
     steps:
-      - name: Deferred to a later milestone
-        run: |
-          echo "protocol-schema-snapshot: schema snapshot tooling not yet implemented (design doc §12, later milestone)."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Protocol schema snapshot
+        run: ./gradlew :network:test --tests "*ProtocolSchemaSnapshotTest*" --no-daemon
 
   dependency-review:
     name: dependency-review
