@@ -14,5 +14,8 @@ public enum ErrorCode {
     E_TOO_LARGE,
 
     /** Malformed input from a hostile or untrusted source. */
-    E_MALFORMED
+    E_MALFORMED,
+
+    /** Protocol or schema mismatch (§22.6): shows client and server versions. */
+    E_VERSION
 }

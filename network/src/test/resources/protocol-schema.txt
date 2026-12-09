@@ -1,0 +1,59 @@
+# Delta wire protocol schema snapshot. Generated from DeltaPayloads.PAYLOADS;
+# regenerate with './gradlew :network:test -Ddelta.schema.update=true'.
+protocolVersion: 1
+caps:
+  maxC2sBytes: 8192
+  maxS2cBytes: 1048576
+rejectReasons: VERSION_MISMATCH, NOT_PERMITTED, SERVER_DISABLED, RATE_LIMITED, MALFORMED
+errorCodes: E_NOT_PERMITTED, E_TOO_LARGE, E_MALFORMED, E_VERSION
+payloads:
+  - channel: delta:c2s_hello
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SHello
+    field: int protocolVersion
+  - channel: delta:s2c_hello_reply
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CHelloReply
+    field: int protocolVersion
+    field: boolean accepted
+    field: java.util.Optional<com.aomarai.delta.network.RejectReason> rejectReason
+  - channel: delta:c2s_op_request
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SOpRequest
+    field: int protocolVersion
+    field: long requestId
+    field: int operationTypeId
+    field: int operationSchemaVersion
+    field: com.aomarai.delta.core.Selection selection
+    field: byte[] parameters
+    field: long seed
+    field: int flags
+    field: long declaredSizeEstimate
+  - channel: delta:s2c_op_accepted
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2COpAccepted
+    field: int protocolVersion
+    field: long requestId
+    field: long estimatedCostBlocks
+  - channel: delta:s2c_op_rejected
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2COpRejected
+    field: int protocolVersion
+    field: long requestId
+    field: com.aomarai.delta.core.ErrorCode errorCode
+    field: java.lang.String userMessage
+    field: java.util.Optional<java.lang.String> hint
+  - channel: delta:s2c_progress
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CProgress
+    field: int protocolVersion
+    field: long requestId
+    field: long blocksDone
+    field: long blocksTotal
+  - channel: delta:s2c_op_completed
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2COpCompleted
+    field: int protocolVersion
+    field: long requestId
+    field: long blocksChanged
+    field: long elapsedMillis

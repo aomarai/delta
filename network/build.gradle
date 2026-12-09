@@ -9,8 +9,20 @@ dependencies {
     implementation project(':core')
     implementation project(':adapter')
     implementation libs.neoforge
+    // Unit tests run on the JUnit platform; the wire protocol is tested
+    // without a game runtime (§6.3).
+    testImplementation libs.junit
+    testRuntimeOnly libs.junitLauncher
 }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+// Gradle discovers Jupiter tests only through the JUnit Platform. The
+// schema-snapshot regeneration switch (#43) is forwarded from the Gradle
+// command line: ./gradlew :network:test -Ddelta.schema.update=true
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    systemProperty 'delta.schema.update', System.getProperty('delta.schema.update', 'false')
 }
