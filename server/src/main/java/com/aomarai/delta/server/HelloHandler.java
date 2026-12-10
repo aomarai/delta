@@ -1,13 +1,22 @@
-package com.aomarai.delta.network;
+package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.network.C2SHello;
+import com.aomarai.delta.network.HandshakePolicy;
+import com.aomarai.delta.network.RejectReason;
+import com.aomarai.delta.network.S2CHelloReply;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /**
  * Server-side handler for {@link C2SHello} (§6.1): decides acceptance via
- * {@link HandshakePolicy} and replies. Runs on the main thread — the
- * registration uses {@link net.neoforged.neoforge.network.registration.HandlerThread#MAIN}
+ * the pure {@link HandshakePolicy} and replies. Runs on the main thread —
+ * the registration uses {@link net.neoforged.neoforge.network.registration.HandlerThread#MAIN}
  * because handlers touch player-facing APIs.
+ *
+ * <p>#44 moved this out of {@code :network}: handshake handling is
+ * server-side logic (§hard rule 2) and belongs with the rest of the
+ * server pipeline. The decision logic itself is pure and already
+ * unit-tested in {@code :network}.
  */
 public final class HelloHandler {
 

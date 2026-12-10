@@ -1,0 +1,338 @@
+package com.aomarai.delta.server;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.aomarai.delta.core.ErrorCode;
+import com.aomarai.delta.core.FillOperation;
+import com.aomarai.delta.core.Selection;
+import com.aomarai.delta.network.DeltaProtocol;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Every rejection path of the pure admission decision (#44, §22.6) plus
+ * the accept path: one test per typed code, the check-order guarantees
+ * (malformed before everything, permissions before resource caps), the
+ * exclusive max-build-height boundary, and the bypass hooks.
+ *
+ * <p>Volume cap: core caps constructible selections at 4M blocks (§20.12),
+ * so admission's default cap is defense in depth against future uncapped
+ * shapes — and the seam #47's config will drive (§26.1
+ * {@code limits.max_selection_blocks}). The reachable "too large" path is
+ * tested with a lowered {@link OpAdmission.Limits}.
+ */
+class OpAdmissionTest {
+
+    private static final int PROTOCOL = DeltaProtocol.PROTOCOL_VERSION;
+
+    /** 16 × 189 × 16 = 48,384 blocks, inside overworld bounds. */
+    private static final Selection SMALL = Selection.box(0, -64, 0, 15, 63, 15);
+
+    private static OpAdmission.Input input(boolean malformed, int protocolVersion,
+            int typeId, int schemaVersion, Integer registeredSchemaVersion,
+            Selection selection, int parameterBytes, int inFlightJobs, boolean rateLimited,
+            OpAdmission.PlayerFacts player, OpAdmission.WorldFacts world) {
+        return new OpAdmission.Input(malformed, protocolVersion, typeId, schemaVersion,
+                registeredSchemaVersion, selection, parameterBytes, inFlightJobs, rateLimited,
+                player, world, OpAdmission.Limits.defaults());
+    }
+
+    private static OpAdmission.Input inputWithLimits(OpAdmission.Limits limits,
+            Selection selection, boolean bypassLimits) {
+        return new OpAdmission.Input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, selection, 0, 0,
+                false,
+                new OpAdmission.PlayerFacts(1, false, false, true, bypassLimits, false),
+                overworld(), limits);
+    }
+
+    private static OpAdmission.PlayerFacts operatorCreative() {
+        return new OpAdmission.PlayerFacts(1, false, false, true, false, false);
+    }
+
+    private static OpAdmission.PlayerFacts operatorSurvival(boolean survivalNode) {
+        return new OpAdmission.PlayerFacts(1, false, survivalNode, false, false, false);
+    }
+
+    private static OpAdmission.PlayerFacts nonOpCreative(boolean useNode) {
+        return new OpAdmission.PlayerFacts(0, useNode, false, true, false, false);
+    }
+
+    private static OpAdmission.PlayerFacts nonOpSurvival() {
+        return new OpAdmission.PlayerFacts(0, false, false, false, false, false);
+    }
+
+    private static OpAdmission.WorldFacts overworld() {
+        // Overworld: [-64, 320), inside the border, unprotected.
+        return new OpAdmission.WorldFacts(-64, 320, true, false);
+    }
+
+    @Test
+    void acceptsWellFormedRequest() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                        operatorCreative(), overworld()));
+        assertTrue(rejection.isEmpty(), "well-formed request must be accepted");
+    }
+
+    @Test
+    void malformedInputIsRejectedFirstWithNoHint() {
+        // Malformed wins over every other defect: nothing about the rest of
+        // the request is trustworthy (§hard rule 4).
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(true, 999, -1, -1, null, SMALL, 99_999, 99, true,
+                        nonOpSurvival(), overworld()));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_MALFORMED, r.code());
+        assertEquals("delta.op_rejected.e_malformed", r.userMessageKey());
+        assertNull(r.hintKey(), "E_MALFORMED has no actionable hint (§22.7)");
+    }
+
+    @Test
+    void protocolMismatchIsRejected() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL - 1, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                        operatorCreative(), overworld()));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_VERSION, r.code());
+        assertEquals("delta.op_rejected.e_version", r.userMessageKey());
+        assertEquals("delta.op_hint.e_version", r.hintKey());
+    }
+
+    @Test
+    void unknownOperationTypeIsMalformed() {
+        // registeredSchemaVersion == null: the server does not know this op
+        // id at all — malformed, not a version negotiation problem.
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, 0xdeadbeef, 1, null, SMALL, 0, 0, false,
+                        operatorCreative(), overworld()));
+        assertEquals(ErrorCode.E_MALFORMED, rejection.orElseThrow().code());
+    }
+
+    @Test
+    void schemaMismatchIsVersionError() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION + 1,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                        operatorCreative(), overworld()));
+        assertEquals(ErrorCode.E_VERSION, rejection.orElseThrow().code());
+    }
+
+    @Test
+    void oversizedParametersAreRejectedBeforeAnyWork() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL,
+                        OpAdmission.MAX_PARAMETER_BYTES + 1, 0, false,
+                        operatorCreative(), overworld()));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_TOO_LARGE, r.code());
+        assertEquals("delta.op_rejected.e_too_large", r.userMessageKey());
+    }
+
+    @Test
+    void parameterBytesExactlyAtCapAreAccepted() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL,
+                        OpAdmission.MAX_PARAMETER_BYTES, 0, false,
+                        operatorCreative(), overworld()));
+        assertTrue(rejection.isEmpty(), "the cap is inclusive");
+    }
+
+    @Test
+    void selectionNearCoreConstructionCapPassesDefaultVolumeCheck() {
+        // Core caps constructible selections at 4M blocks (§20.12):
+        // 160 × 384 × 65 = 3,993,600 is the largest box that also fits the
+        // overworld's 384-layer build range. Admission's default cap matches
+        // that cap, so valid selections pass — the reachable "too large"
+        // path is the lowered-Limits test below, the seam #47's config
+        // will drive.
+        Selection nearCap = Selection.box(0, -64, 0, 159, 319, 64);
+        assertTrue(nearCap.volumeUpperBound() <= OpAdmission.MAX_SELECTION_BLOCKS,
+                "construction cap and admission cap must agree (§20.12)");
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, nearCap, 0, 0,
+                false, operatorCreative(), overworld())).isEmpty());
+    }
+
+    @Test
+    void selectionUnderConfigurableLimitIsRejectedWhenConfigLowersIt() {
+        // #47 seam: a server config below the core construction cap makes
+        // the volume check reachable with real, validated selections.
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                inputWithLimits(new OpAdmission.Limits(1_000L,
+                        OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER),
+                        SMALL, false));
+        assertEquals(ErrorCode.E_TOO_LARGE, rejection.orElseThrow().code());
+    }
+
+    @Test
+    void bypassLimitsSkipsTheVolumeCheck() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                inputWithLimits(new OpAdmission.Limits(1_000L,
+                        OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER),
+                        SMALL, true));
+        assertTrue(rejection.isEmpty(), "bypassLimits must skip the volume cap (M8 hook)");
+    }
+
+    @Test
+    void selectionOutsideWorldBorderIsRejected() {
+        OpAdmission.WorldFacts outsideBorder =
+                new OpAdmission.WorldFacts(-64, 320, false, false);
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                        operatorCreative(), outsideBorder));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_OUT_OF_WORLD, r.code());
+        assertEquals("delta.op_rejected.e_out_of_world", r.userMessageKey());
+    }
+
+    @Test
+    void selectionBelowMinBuildHeightIsRejected() {
+        OpAdmission.WorldFacts world = new OpAdmission.WorldFacts(-64, 320, true, false);
+        Selection below = Selection.box(0, -65, 0, 15, -64, 15);
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, below, 0, 0, false,
+                        operatorCreative(), world));
+        assertEquals(ErrorCode.E_OUT_OF_WORLD, rejection.orElseThrow().code());
+    }
+
+    @Test
+    void maxBuildHeightIsExclusive() {
+        OpAdmission.WorldFacts world = new OpAdmission.WorldFacts(-64, 320, true, false);
+        // maxY == 319 is the last valid layer; maxY == 320 is the first
+        // invalid one (§21.2: overworld spans [-64, 320)).
+        Selection topValid = Selection.box(0, 319, 0, 15, 319, 15);
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, topValid, 0, 0,
+                false, operatorCreative(), world)).isEmpty());
+        Selection oneTooHigh = Selection.box(0, 320, 0, 15, 320, 15);
+        assertEquals(ErrorCode.E_OUT_OF_WORLD, OpAdmission.decide(input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
+                oneTooHigh, 0, 0, false, operatorCreative(), world)).orElseThrow().code());
+    }
+
+    @Test
+    void protectedRegionIsRejectedUnlessBypassed() {
+        OpAdmission.WorldFacts protectedWorld =
+                new OpAdmission.WorldFacts(-64, 320, true, true);
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                        operatorCreative(), protectedWorld));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_PROTECTED, r.code());
+        assertEquals("delta.op_rejected.e_protected", r.userMessageKey());
+
+        OpAdmission.PlayerFacts claimHolder =
+                new OpAdmission.PlayerFacts(1, false, false, true, false, true);
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                claimHolder, protectedWorld)).isEmpty(),
+                "bypassRegions must skip the protection check (M8 hook)");
+    }
+
+    @Test
+    void plainSurvivalPlayerIsNotPermitted() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                        nonOpSurvival(), overworld()));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_NOT_PERMITTED, r.code());
+        assertEquals("delta.op_rejected.e_not_permitted", r.userMessageKey());
+    }
+
+    @Test
+    void operatorLevelOneIsPermitted() {
+        // §26.1 permissions.operator_level = Moderate: level 1 and above
+        // pass the operator gate without a node.
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                operatorCreative(), overworld())).isEmpty());
+        // Level 2 (GAMEMASTERS) passes the operator gate too; creative so
+        // this isolates the gate from the survival one (tested below).
+        OpAdmission.PlayerFacts moderator =
+                new OpAdmission.PlayerFacts(2, false, false, true, false, false);
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                moderator, overworld())).isEmpty());
+    }
+
+    @Test
+    void nonOpNeedsEditorUseNode() {
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                nonOpCreative(true), overworld())).isEmpty(),
+                "delta:editor.use node grants the base permission");
+        assertEquals(ErrorCode.E_NOT_PERMITTED, OpAdmission.decide(input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
+                SMALL, 0, 0, false, nonOpCreative(false), overworld())).orElseThrow().code());
+    }
+
+    @Test
+    void survivalPlayersNeedCreativeOrSurvivalNode() {
+        // §26.1 permissions.require_creative = true.
+        assertEquals(ErrorCode.E_NOT_PERMITTED, OpAdmission.decide(input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
+                SMALL, 0, 0, false, operatorSurvival(false), overworld())).orElseThrow().code(),
+                "an operator in survival without the node still fails the creative gate");
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
+                operatorSurvival(true), overworld())).isEmpty(),
+                "delta:editor.survival node lifts the creative gate");
+    }
+
+    @Test
+    void inFlightJobsAtCapAreBusy() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0,
+                        OpAdmission.MAX_JOBS_PER_PLAYER, false,
+                        operatorCreative(), overworld()));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_BUSY, r.code());
+        assertEquals("delta.op_rejected.e_busy", r.userMessageKey());
+    }
+
+    @Test
+    void inFlightJobsBelowCapAreAccepted() {
+        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0,
+                OpAdmission.MAX_JOBS_PER_PLAYER - 1, false,
+                operatorCreative(), overworld())).isEmpty());
+    }
+
+    @Test
+    void rateLimitedRequestIsQuotaRejected() {
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                input(false, PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                        FillOperation.SCHEMA_VERSION, SMALL, 0, 0, true,
+                        operatorCreative(), overworld()));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_QUOTA, r.code());
+        assertEquals("delta.op_rejected.e_quota", r.userMessageKey());
+    }
+
+    @Test
+    void checkOrderIsPermissionsBeforeResourceCaps() {
+        // A non-op who is also at the job cap and rate-limited reports the
+        // permission failure — the most fundamental problem first (§22.6).
+        assertEquals(ErrorCode.E_NOT_PERMITTED, OpAdmission.decide(input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
+                SMALL, 0, OpAdmission.MAX_JOBS_PER_PLAYER, true,
+                nonOpSurvival(), overworld())).orElseThrow().code());
+        // An operator at the job cap who is also rate-limited reports busy.
+        assertEquals(ErrorCode.E_BUSY, OpAdmission.decide(input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
+                SMALL, 0, OpAdmission.MAX_JOBS_PER_PLAYER, true,
+                operatorCreative(), overworld())).orElseThrow().code());
+    }
+}

@@ -1,4 +1,5 @@
-// Server: game-facing server module. Depends inward on core and adapter.
+// Server: game-facing server logic — payload registration and the
+// admission pipeline (§20.5). Depends inward on core, adapter and network.
 
 plugins {
     id 'java-library'
@@ -8,9 +9,21 @@ plugins {
 dependencies {
     implementation project(':core')
     implementation project(':adapter')
+    // Shared payload table, codecs and protocol constants (#44): the
+    // registration lives here, the wire facts live in :network.
+    implementation project(':network')
     implementation libs.neoforge
+    // Unit tests run on the JUnit platform; admission decisions are pure
+    // and tested without a game runtime (§20.5).
+    testImplementation libs.junit
+    testRuntimeOnly libs.junitLauncher
 }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+// Gradle discovers Jupiter tests only through the JUnit Platform.
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
 }

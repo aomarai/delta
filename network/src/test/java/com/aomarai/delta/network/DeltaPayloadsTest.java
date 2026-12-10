@@ -1,8 +1,8 @@
 package com.aomarai.delta.network;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -11,7 +11,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Structural checks on the single registration table (§6.1, §12): the same
- * table the mod-bus registration loop and the schema snapshot read.
+ * table the server-side registration ({@code :server}) and the schema
+ * snapshot read.
  */
 class DeltaPayloadsTest {
 
@@ -41,7 +42,6 @@ class DeltaPayloadsTest {
             assertTrue(CustomPacketPayload.class.isAssignableFrom(spec.payloadClass()),
                     "payloadClass must implement CustomPacketPayload: " + spec.payloadClass());
             assertNotNull(spec.codec(), "missing codec for " + spec.type().id());
-            assertNotNull(spec.handler(), "missing handler for " + spec.type().id());
         }
     }
 }

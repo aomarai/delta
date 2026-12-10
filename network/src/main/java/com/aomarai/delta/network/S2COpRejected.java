@@ -10,11 +10,16 @@ import net.minecraft.resources.Identifier;
 
 /**
  * The server refused an operation request (§20.5, §22.6). The typed
- * {@link ErrorCode} drives client-side handling; the strings are what the
- * player sees.
+ * {@link ErrorCode} drives client-side handling; the strings are
+ * translation KEYS (§22.7), never player-facing text — the payload has no
+ * argument slots, so the client translates with its own locale. The wire
+ * format is unchanged (plain strings); only their meaning is documented.
  *
- * @param userMessage player-facing explanation
- * @param hint        optional actionable follow-up ("try a smaller region")
+ * @param userMessage translation key for the player-facing explanation
+ *        ({@code delta.op_rejected.<code>})
+ * @param hint        translation key for the actionable follow-up
+ *        ({@code delta.op_hint.<code>}), absent when the code has no
+ *        standard hint
  */
 public record S2COpRejected(
         int protocolVersion,

@@ -112,6 +112,19 @@ public abstract class Selection {
     public abstract SectionClass classifySection(long sectionX, long sectionY,
             long sectionZ);
 
+    /**
+     * Conservative upper bound on the number of member blocks (§20.12: the
+     * volume limit is enforced before any allocation). Exact for boxes; for
+     * spheres this is the bounding-box product — a ball is always inside its
+     * bbox — which is still tight enough for a cap check. Construction-time
+     * validation guarantees the product fits within {@link
+     * #MAX_SELECTION_VOLUME}, so it cannot overflow (§21.9 integer-only
+     * math).
+     */
+    public long volumeUpperBound() {
+        return (maxX() - minX() + 1) * (maxY() - minY() + 1) * (maxZ() - minZ() + 1);
+    }
+
     /** Inclusive section-coordinate bounds (§21.1: floorDiv by 16). */
     public long sectionMinX() {
         return Math.floorDiv(minX(), 16);
