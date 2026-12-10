@@ -4,10 +4,7 @@ import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
-import com.aomarai.delta.network.S2COpAccepted;
-import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2COpRejected;
-import com.aomarai.delta.network.S2CProgress;
 import com.aomarai.delta.server.OpAdmission.Input;
 import com.aomarai.delta.server.OpAdmission.Limits;
 import com.aomarai.delta.server.OpAdmission.PlayerFacts;
@@ -32,10 +29,9 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
  * <p>Thin pipeline around the pure {@link OpAdmission} decision: gather
  * facts (identity from the connection, never from the packet — §hard rule
  * 4), consume a rate-limit token, decide, then either audit-log + reject
- * with a typed code (§22.6, §25.3) or run the job slot. The stub pipeline
- * (accept → progress → completion with zero blocks) stays until #45
- * replaces it with the real single-tick apply; nothing here touches world
- * state yet.
+ * with a typed code (§22.6, §25.3) or hand the admitted request to
+ * {@link OpPipeline}, which plans, applies and completes the op in a
+ * single server-thread tick (§4.1, §4.3, §21.11).
  *
  * <p>Everything the decision needs is gathered BEFORE any reply or job
  * slot: bounds, permissions and world geometry are checked before
@@ -50,6 +46,9 @@ public final class OpRequestHandler {
      * the answer, so swapping the provider is a one-line change.
      */
     private static final ProtectionProvider PROTECTION = ProtectionProvider.ALLOW_ALL;
+
+    /** Stateless single-tick apply pipeline (#45); shared by all requests. */
+    private static final OpPipeline PIPELINE = new OpPipeline();
 
     private OpRequestHandler() {}
 
@@ -95,15 +94,15 @@ public final class OpRequestHandler {
             return;
         }
 
-        // Accepted — audit the request (§25.3), then run the stub pipeline
-        // under the job slot so the in-flight cap sees real occupancy.
+        // Accepted — audit the request (§25.3), then run the single-tick
+        // pipeline under the job slot so the in-flight cap sees real
+        // occupancy (§4.1). The pipeline replies accepted → progress →
+        // completed, or a typed rejection on any plan/apply failure.
         logAccepted(player, payload);
         long requestId = payload.requestId();
         JobTracker.INSTANCE.acquire(player.getUUID());
         try {
-            context.reply(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId, 0L));
-            context.reply(new S2CProgress(DeltaProtocol.PROTOCOL_VERSION, requestId, 0L, 0L));
-            context.reply(new S2COpCompleted(DeltaProtocol.PROTOCOL_VERSION, requestId, 0L, 0L));
+            PIPELINE.execute(player.level(), payload, context::reply);
         } finally {
             JobTracker.INSTANCE.release(player.getUUID());
         }
