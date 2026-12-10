@@ -167,12 +167,13 @@ public final class OpAdmission {
             return Optional.of(reject(ErrorCode.E_PROTECTED));
         }
         PlayerFacts player = input.player();
-        boolean hasBasePermission = player.hasEditorUseNode()
-                || player.permissionLevelId() >= DEFAULT_OPERATOR_LEVEL;
+        if (!hasEditorUse(player)) {
+            return Optional.of(reject(ErrorCode.E_NOT_PERMITTED));
+        }
         boolean passesCreativeGate = !REQUIRE_CREATIVE
                 || player.creative()
                 || player.hasEditorSurvivalNode();
-        if (!hasBasePermission || !passesCreativeGate) {
+        if (!passesCreativeGate) {
             return Optional.of(reject(ErrorCode.E_NOT_PERMITTED));
         }
         if (input.inFlightJobs() >= input.limits().maxJobsPerPlayer()) {
@@ -182,6 +183,19 @@ public final class OpAdmission {
             return Optional.of(reject(ErrorCode.E_QUOTA));
         }
         return Optional.empty();
+    }
+
+    /**
+     * Whether the facts grant the base editor permission — the
+     * {@code delta:editor.use} node or an operator level of at least
+     * {@link #DEFAULT_OPERATOR_LEVEL} — WITHOUT the creative gate. This is
+     * the gate read-only commands use (§19.5: {@code /edit status} requires
+     * {@code editor.use} only); {@link #decide} applies it plus the
+     * creative gate for mutations.
+     */
+    public static boolean hasEditorUse(PlayerFacts player) {
+        return player.hasEditorUseNode()
+                || player.permissionLevelId() >= DEFAULT_OPERATOR_LEVEL;
     }
 
     private static Rejection reject(ErrorCode code) {

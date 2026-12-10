@@ -1,6 +1,7 @@
 package com.aomarai.delta.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -334,5 +335,20 @@ class OpAdmissionTest {
                 FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
                 SMALL, 0, OpAdmission.MAX_JOBS_PER_PLAYER, true,
                 operatorCreative(), overworld())).orElseThrow().code());
+    }
+
+    @Test
+    void hasEditorUseGatesQueriesWithoutTheCreativeGate() {
+        // §19.5: /edit status and /edit cancel require editor.use only —
+        // the creative gate (REQUIRE_CREATIVE) applies to mutations, not
+        // queries.
+        assertTrue(OpAdmission.hasEditorUse(operatorCreative()),
+                "operator level passes the base gate");
+        assertTrue(OpAdmission.hasEditorUse(nonOpCreative(true)),
+                "the editor.use node passes the base gate");
+        assertFalse(OpAdmission.hasEditorUse(nonOpSurvival()),
+                "a plain player fails the base gate");
+        assertTrue(OpAdmission.hasEditorUse(operatorSurvival(false)),
+                "an operator in survival passes — no creative gate on queries");
     }
 }
