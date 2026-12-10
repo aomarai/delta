@@ -1,0 +1,31 @@
+package com.aomarai.delta.server.dev;
+
+import com.aomarai.delta.DeltaMod;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+import net.neoforged.neoforge.common.NeoForge;
+
+/**
+ * Registers the property-gated dev harnesses on the game bus during mod
+ * setup (#45 proof; #48 e2e basis). The {@code @EventBusSubscriber} scan
+ * reaches this class through the same mechanism as
+ * {@link com.aomarai.delta.server.PayloadRegistration}; the harnesses stay
+ * off the bus unless their gate is set, so production runs register nothing
+ * extra.
+ */
+@EventBusSubscriber(modid = DeltaMod.MODID)
+public final class DevHarnesses {
+
+    private DevHarnesses() {}
+
+    @SubscribeEvent
+    public static void onCommonSetup(FMLCommonSetupEvent event) {
+        String gate = System.getProperty("delta.dev.fillapply",
+                System.getenv("DELTA_DEV_FILLAPPLY"));
+        if (gate != null) {
+            NeoForge.EVENT_BUS.register(new FillApplyHarness());
+            DeltaMod.LOGGER.info("Delta fill-apply dev harness enabled (gate={})", gate);
+        }
+    }
+}

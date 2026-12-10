@@ -102,6 +102,11 @@ class GoldenHashTest {
         g.put("compose/repeated/seed=12", () -> compose(a,
                 new FillOperation(stone, Selection.box(0, 0, 0, 15, 15, 15), 2)
                         .toPatch()));
+        // Fill-parameter wire format (§20.4): the request bytes a client
+        // sends for a fill op — pinned for cross-platform determinism
+        // (§17.13) and format stability (§20.1).
+        g.put("fillparams/plain/seed=0",
+                () -> FillParameters.of(stone).toBytes());
         return g;
     }
 
