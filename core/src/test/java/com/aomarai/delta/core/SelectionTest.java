@@ -256,4 +256,29 @@ class SelectionTest {
                 Selection.MAX_AXIS_SPAN + 1);
         expectCode(ErrorCode.E_TOO_LARGE, () -> Selection.parse(hugeRadius));
     }
+
+    @Test
+    void volumeUpperBoundCoversMembers() {
+        // Box: exact product of axis spans (§20.12 pre-allocation cap).
+        assertEquals(1L, Selection.box(5, 5, 5, 5, 5, 5).volumeUpperBound());
+        assertEquals(8L * 71L * 8L, Selection.box(0, 64, 0, 7, 134, 7).volumeUpperBound());
+        // Negative coordinates: spans behave identically.
+        assertEquals(2L * 3L * 4L, Selection.box(-1, -2, -3, 0, 0, 0).volumeUpperBound());
+        // Sphere: the bounding-box product is a conservative bound — the
+        // ball is inside its bbox, so the exact member count never exceeds
+        // it (§21.9 integer math).
+        Selection sphere = Selection.sphere(0, 64, 0, 10);
+        assertEquals(21L * 21L * 21L, sphere.volumeUpperBound());
+        long trueCount = 0;
+        for (long x = -10; x <= 10; x++) {
+            for (long y = 54; y <= 74; y++) {
+                for (long z = -10; z <= 10; z++) {
+                    if (sphere.contains(x, y, z)) {
+                        trueCount++;
+                    }
+                }
+            }
+        }
+        assertTrue(trueCount > 0 && sphere.volumeUpperBound() >= trueCount);
+    }
 }

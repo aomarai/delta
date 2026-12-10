@@ -10,6 +10,7 @@ plugins {
 // must be configured first (#43).
 evaluationDependsOn(':network')
 evaluationDependsOn(':client')
+evaluationDependsOn(':server')
 
 base {
     archivesName = mod_id
@@ -34,6 +35,12 @@ dependencies {
     // Shared protocol/payload classes ride every dev run's classpath through
     // the dependency graph; :network is side-safe (#43).
     runtimeOnly project(':network')
+    // Server-side payload registration + admission pipeline (#44). The
+    // event fires on every dist, so :server joins every run — dedicated
+    // server, integrated server and client alike (the MC server classes it
+    // touches exist in the client jar for the integrated server, so this
+    // stays §hard rule 2-safe; client-only code never references it).
+    runtimeOnly project(':server')
     clientRunDeps project(':client')
 }
 
@@ -81,6 +88,7 @@ runs {
 project.afterEvaluate {
     def networkDirs = project(':network').sourceSets.main.output.classesDirs.files
     def clientDirs = project(':client').sourceSets.main.output.classesDirs.files
+    def serverDirs = project(':server').sourceSets.main.output.classesDirs.files
     runs.each { run ->
         def current = run.environmentVariables.get().get('MOD_CLASSES')
         if (current == null) {
@@ -91,7 +99,10 @@ project.afterEvaluate {
             throw new IllegalStateException("unexpected MOD_CLASSES format: $current")
         }
         def key = current.substring(0, sep)
-        def extra = networkDirs + (run.name == 'client' ? clientDirs : [])
+        // :server joins every run (#44): payload registration fires on the
+        // mod bus on all dists, and the integrated server needs its
+        // handlers in client runs too.
+        def extra = networkDirs + serverDirs + (run.name == 'client' ? clientDirs : [])
         def appended = extra.collect { "$key%%$it" }.join(File.pathSeparator)
         run.environmentVariables.put('MOD_CLASSES', current + File.pathSeparator + appended)
     }

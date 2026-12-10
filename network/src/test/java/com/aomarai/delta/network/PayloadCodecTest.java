@@ -3,6 +3,7 @@ package com.aomarai.delta.network;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
@@ -73,16 +74,44 @@ class PayloadCodecTest {
     }
 
     @Test
-    void opRequestRejectsOversizedParameters() {
+    void opRequestDecodeIsTotalForOversizedParameters() {
         FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
-        buf.writeVarInt(1); // protocolVersion
+        buf.writeVarInt(DeltaProtocol.PROTOCOL_VERSION);
         buf.writeVarLong(7L); // requestId
         buf.writeVarInt(0); // operationTypeId
         buf.writeVarInt(0); // operationSchemaVersion
         buf.writeByteArray(Selection.box(0, 0, 0, 0, 0, 0).serialize());
-        buf.writeVarInt(DeltaProtocol.MAX_C2S_PAYLOAD_BYTES + 1); // parameters length
-        DeltaException e = assertThrows(DeltaException.class, () -> C2SOpRequest.CODEC.decode(buf));
-        assertEquals(ErrorCode.E_TOO_LARGE, e.code());
+        buf.writeVarInt(DeltaProtocol.MAX_C2S_PAYLOAD_BYTES + 1); // declared length
+        C2SOpRequest decoded = C2SOpRequest.CODEC.decode(buf);
+        assertTrue(decoded.malformed(), "oversized parameters must not crash decoding");
+        assertEquals(DeltaProtocol.PROTOCOL_VERSION, decoded.protocolVersion());
+        assertEquals(7L, decoded.requestId());
+        assertEquals(-1, decoded.operationTypeId());
+        assertEquals(-1, decoded.operationSchemaVersion());
+        assertArrayEquals(new byte[0], decoded.parameters());
+    }
+
+    @Test
+    void opRequestDecodeIsTotalForHostileSelection() {
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        buf.writeVarInt(DeltaProtocol.PROTOCOL_VERSION);
+        buf.writeVarLong(9L); // requestId
+        buf.writeVarInt(0); // operationTypeId
+        buf.writeVarInt(0); // operationSchemaVersion
+        buf.writeByteArray(new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF});
+        C2SOpRequest decoded = C2SOpRequest.CODEC.decode(buf);
+        assertTrue(decoded.malformed(), "invalid selection bytes must not crash decoding");
+        assertEquals(9L, decoded.requestId());
+    }
+
+    @Test
+    void opRequestDecodeIsTotalForTruncatedBuffer() {
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        buf.writeVarInt(DeltaProtocol.PROTOCOL_VERSION);
+        buf.writeVarLong(11L); // requestId
+        C2SOpRequest decoded = C2SOpRequest.CODEC.decode(buf);
+        assertTrue(decoded.malformed(), "truncated buffer must not crash decoding");
+        assertEquals(11L, decoded.requestId());
     }
 
     @Test

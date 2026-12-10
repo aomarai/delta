@@ -17,7 +17,7 @@ Architecture and decisions come from the technical design document (`NeoForge Bu
 M0 skeleton landed. Layout per the design doc (`:benchmarks` added for JMH spikes/benchmarks — in-repo, but not a dependency of any shipped artifact):
 
 - Multi-project Gradle build; wrapper checked in, wrapper validation in CI; build and configuration cache enabled.
-- Modules: `core` (no Minecraft dependency), `adapter` (thin bridge to the game), `server`, `client`, `network`. Dependencies point inward: client/server/network may depend on core and adapter; core depends on nothing from the game.
+- Modules: `core` (no Minecraft dependency), `adapter` (thin bridge to the game), `server`, `client`, `network`. Dependencies point inward: client/server/network may depend on core and adapter; `server` may also depend on `network` (the shared payload table and wire constants — registration lives in `:server`, wire facts in `:network`, #44); core depends on nothing from the game.
 - Java toolchains pinned per target Minecraft version; version catalog for dependencies plus dependency locking and checksum verification.
 - `core` has its own test and benchmark source sets.
 

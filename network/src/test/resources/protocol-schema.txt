@@ -1,11 +1,11 @@
 # Delta wire protocol schema snapshot. Generated from DeltaPayloads.PAYLOADS;
 # regenerate with './gradlew :network:test -Ddelta.schema.update=true'.
-protocolVersion: 1
+protocolVersion: 2
 caps:
   maxC2sBytes: 8192
   maxS2cBytes: 1048576
 rejectReasons: VERSION_MISMATCH, NOT_PERMITTED, SERVER_DISABLED, RATE_LIMITED, MALFORMED
-errorCodes: E_NOT_PERMITTED, E_TOO_LARGE, E_MALFORMED, E_VERSION
+errorCodes: E_NOT_PERMITTED, E_TOO_LARGE, E_MALFORMED, E_VERSION, E_QUOTA, E_BUSY, E_UNLOADED, E_PROTECTED, E_OUT_OF_WORLD, E_MISSING_BLOCKS, E_UNSUPPORTED_BLOCK, E_CONFLICT, E_INTERNAL
 payloads:
   - channel: delta:c2s_hello
     direction: TO_SERVER
