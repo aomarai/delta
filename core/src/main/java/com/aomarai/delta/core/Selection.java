@@ -47,8 +47,16 @@ public abstract class Selection {
     /** Per-axis span cap; keeps squared distances within long range. */
     static final int MAX_AXIS_SPAN = 1 << 24;
 
-    /** Selection volume cap (§20.12: "a few million blocks"). */
-    static final int MAX_SELECTION_VOLUME = 4_000_000;
+    /**
+     * Selection volume cap — a generous overflow/abuse guard, NOT a
+     * practical size limit (#47): tens-of-millions-of-blocks schematics
+     * must paste, so the old 4M value (§20.12 "a few million blocks") is
+     * raised to 2^28 ≈ 268M. Overflow safety comes from the division
+     * checks in {@link #validateVolume} and the per-axis span cap, not
+     * from this constant; the server's admission layer keeps it
+     * config-adjustable (§26.1 limits.max_selection_blocks, issue #47).
+     */
+    static final int MAX_SELECTION_VOLUME = 1 << 28;
 
     /** Section-coordinate bounds of the int-representable coordinate space. */
     static final long MIN_SECTION = Math.floorDiv(MIN_COORDINATE, 16);

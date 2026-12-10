@@ -153,9 +153,9 @@ class SelectionTest {
         // Per-axis span beyond the cap.
         expectCode(ErrorCode.E_TOO_LARGE,
                 () -> Selection.box(0, 0, 0, Selection.MAX_AXIS_SPAN + 1, 0, 0));
-        // Volume beyond the cap (1600 x 4000 x 1 blocks).
+        // Volume beyond the cap: 65536 x 65536 x 64 ~ 2.7e11 > 2^28.
         expectCode(ErrorCode.E_TOO_LARGE,
-                () -> Selection.box(0, 0, 0, 1599, 3999, 0));
+                () -> Selection.box(0, 0, 0, 65535, 65535, 63));
         // Coordinates outside the int-representable world space.
         expectCode(ErrorCode.E_TOO_LARGE,
                 () -> Selection.box(Selection.MIN_COORDINATE - 1, 0, 0, 0, 0, 0));
@@ -165,13 +165,13 @@ class SelectionTest {
         expectCode(ErrorCode.E_MALFORMED, () -> Selection.sphere(0, 0, 0, -1));
         expectCode(ErrorCode.E_TOO_LARGE,
                 () -> Selection.sphere(0, 0, 0, Selection.MAX_AXIS_SPAN + 1));
-        expectCode(ErrorCode.E_TOO_LARGE, () -> Selection.sphere(0, 0, 0, 200));
+        expectCode(ErrorCode.E_TOO_LARGE, () -> Selection.sphere(0, 0, 0, 1000));
         // min > max is malformed.
         expectCode(ErrorCode.E_MALFORMED, () -> Selection.box(1, 0, 0, 0, 0, 0));
         // The cap boundary itself is valid.
         Selection edge = Selection.box(0, 0, 0, 159, 249, 9); // 160*250*10 = 400k
         assertTrue(edge.contains(0, 0, 0));
-        // Sphere whose bbox volume just fits the cap: r = 60 -> 121^3 ~ 1.8M.
+        // A small sphere stays valid (r = 60 -> 121^3 ~ 1.8M, far below cap).
         assertTrue(Selection.sphere(0, 0, 0, 60).contains(0, 0, 0));
     }
 

@@ -18,11 +18,11 @@ import org.junit.jupiter.api.Test;
  * (malformed before everything, permissions before resource caps), the
  * exclusive max-build-height boundary, and the bypass hooks.
  *
- * <p>Volume cap: core caps constructible selections at 4M blocks (§20.12),
- * so admission's default cap is defense in depth against future uncapped
- * shapes — and the seam #47's config will drive (§26.1
- * {@code limits.max_selection_blocks}). The reachable "too large" path is
- * tested with a lowered {@link OpAdmission.Limits}.
+ * <p>Volume cap: core caps constructible selections at 2^28 ≈ 268M blocks
+ * (#47 — a generous guard, not a practical limit), so admission's default
+ * cap is defense in depth against future uncapped shapes — and the seam
+ * #47's config will drive (§26.1 {@code limits.max_selection_blocks}). The
+ * reachable "too large" path is tested with a lowered {@link OpAdmission.Limits}.
  */
 class OpAdmissionTest {
 
@@ -147,13 +147,13 @@ class OpAdmissionTest {
 
     @Test
     void selectionNearCoreConstructionCapPassesDefaultVolumeCheck() {
-        // Core caps constructible selections at 4M blocks (§20.12):
-        // 160 × 384 × 65 = 3,993,600 is the largest box that also fits the
-        // overworld's 384-layer build range. Admission's default cap matches
-        // that cap, so valid selections pass — the reachable "too large"
-        // path is the lowered-Limits test below, the seam #47's config
-        // will drive.
-        Selection nearCap = Selection.box(0, -64, 0, 159, 319, 64);
+        // Core caps constructible selections at 2^28 ≈ 268M blocks (#47:
+        // generous guard, not a practical limit). 836 × 384 × 836 =
+        // 268,376,064 sits just under the cap and fits the overworld's
+        // 384-layer build range. Admission's default cap matches that cap,
+        // so valid selections pass — the reachable "too large" path is the
+        // lowered-Limits test below, the seam #47's config will drive.
+        Selection nearCap = Selection.box(0, -64, 0, 835, 319, 835);
         assertTrue(nearCap.volumeUpperBound() <= OpAdmission.MAX_SELECTION_BLOCKS,
                 "construction cap and admission cap must agree (§20.12)");
         assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,

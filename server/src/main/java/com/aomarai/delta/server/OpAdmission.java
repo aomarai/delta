@@ -47,12 +47,15 @@ public final class OpAdmission {
     public static final boolean REQUIRE_CREATIVE = true;
 
     /**
-     * Maximum selection volume in blocks (§20.12: "a few million"). Mirrors
-     * core's construction-time cap — defense in depth against a selection
-     * that slipped past the codec — and the config seam for #47
-     * (§26.1 {@code limits.max_selection_blocks}).
+     * Maximum selection volume in blocks — mirrors core's construction-time
+     * cap (Selection.MAX_SELECTION_VOLUME, 2^28 ≈ 268M): a generous
+     * overflow/abuse guard, NOT a practical size limit (#47 supersedes the
+     * old §20.12 "a few million" 4M value — tens-of-millions-of-blocks
+     * schematics must paste). Defense in depth against a selection that
+     * slipped past the codec; the config seam for #47 (§26.1 {@code
+     * limits.max_selection_blocks}).
      */
-    public static final long MAX_SELECTION_BLOCKS = 4_000_000L;
+    public static final long MAX_SELECTION_BLOCKS = 1 << 28;
 
     /**
      * Maximum parameter bytes, re-checked at admission (§hard rule 4).
