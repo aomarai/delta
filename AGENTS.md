@@ -164,6 +164,15 @@ Record new decisions as short ADRs in the repository. Current register:
 - Release flow: tag → full build and test (including cross-platform determinism and a benchmark compare) → signed jars plus a software bill of materials → GitHub release with changelog and checksums → publish to mod hosting sites via their APIs → post-release smoke test. Beta channel tags (`-beta.N`) publish to a beta channel.
 - A bad release is handled by publishing a fixed version, never by editing artifacts in place.
 
+## Issue lifecycle
+
+Work moves through GitHub issues in three steps: claim, build, close.
+
+- **Starting an issue:** assign yourself (`gh issue edit <N> --add-assignee @me`). If a Projects v2 board with a `Status` field exists, set it to *In Progress* (see the scope note below); otherwise the assignment itself is the claim.
+- **Shipping it:** one PR per issue (see above) with `Closes #<N>` in the body so the merge closes the issue as completed; confirm closure with `gh issue view <N> --json state,closedAt`.
+- **After merge:** confirm the issue is closed; if you track it on a board, set that `Status` to *Done*.
+- Board status reads/writes need the `read:project` token scope — if `gh` reports `missing required scopes [read:project]`, run `gh auth refresh -s read:project` (device flow) or add the scope at https://github.com/settings/tokens.
+
 ## CI supply chain (§17.11)
 
 - Least-privilege token scopes; secrets live only in the CI secret store, scoped per environment, never exposed to pull requests from forks.

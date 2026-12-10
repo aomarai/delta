@@ -8,7 +8,7 @@ import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * Registers the property-gated dev harnesses on the game bus during mod
- * setup (#45 proof; #48 e2e basis). The {@code @EventBusSubscriber} scan
+ * setup (#45 proof; #46 command proof; #48 e2e basis). The {@code @EventBusSubscriber} scan
  * reaches this class through the same mechanism as
  * {@link com.aomarai.delta.server.PayloadRegistration}; the harnesses stay
  * off the bus unless their gate is set, so production runs register nothing
@@ -26,6 +26,12 @@ public final class DevHarnesses {
         if (gate != null) {
             NeoForge.EVENT_BUS.register(new FillApplyHarness());
             DeltaMod.LOGGER.info("Delta fill-apply dev harness enabled (gate={})", gate);
+        }
+        String commandGate = System.getProperty("delta.dev.commands",
+                System.getenv("DELTA_DEV_COMMANDS"));
+        if (commandGate != null) {
+            NeoForge.EVENT_BUS.register(new CommandHarness());
+            DeltaMod.LOGGER.info("Delta command dev harness enabled (gate={})", commandGate);
         }
     }
 }

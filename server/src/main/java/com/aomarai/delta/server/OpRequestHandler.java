@@ -65,7 +65,7 @@ public final class OpRequestHandler {
         }
 
         PlayerFacts playerFacts = playerFacts(player);
-        WorldFacts worldFacts = worldFacts(player, payload.selection());
+        WorldFacts worldFacts = worldFacts(player.level(), payload.selection(), player);
         Integer registeredSchemaVersion =
                 ServerOperations.REGISTRY.schemaVersionOf(payload.operationTypeId());
         // The token is consumed on arrival regardless of the outcome
@@ -110,7 +110,7 @@ public final class OpRequestHandler {
 
     // --- fact gathering (the only MC-facing part of the pipeline) ---
 
-    private static PlayerFacts playerFacts(ServerPlayer player) {
+    static PlayerFacts playerFacts(ServerPlayer player) {
         PermissionSet permissions = player.permissions();
         // Level id 0 is the everyone-level (PermissionLevel.ALL) and the
         // fallback for permission sets that expose no level (modded unions
@@ -133,8 +133,13 @@ public final class OpRequestHandler {
                 creative, false, false);
     }
 
-    private static WorldFacts worldFacts(ServerPlayer player, Selection selection) {
-        ServerLevel level = player.level();
+    /**
+     * World geometry facts for a selection. {@code player} is null for the
+     * console (§19.5: all commands work from the server console): claim
+     * providers are player-scoped (§19.4, M8), so console selections are
+     * never region-protected here — the M2 provider answers false anyway.
+     */
+    static WorldFacts worldFacts(ServerLevel level, Selection selection, ServerPlayer player) {
         DimensionType dimension = level.dimensionType();
         int minBuildHeight = dimension.minY();
         // maxBuildHeight is EXCLUSIVE: the overworld spans [-64, 320), i.e.
@@ -146,7 +151,8 @@ public final class OpRequestHandler {
                 (double) selection.maxX() + 1.0, (double) selection.maxY() + 1.0,
                 (double) selection.maxZ() + 1.0);
         boolean withinWorldBorder = level.getWorldBorder().isWithinBounds(box);
-        boolean regionProtected = PROTECTION.isRegionProtected(player, level, selection);
+        boolean regionProtected = player != null
+                && PROTECTION.isRegionProtected(player, level, selection);
         return new WorldFacts(minBuildHeight, maxBuildHeight, withinWorldBorder, regionProtected);
     }
 
