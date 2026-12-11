@@ -83,6 +83,13 @@ import org.slf4j.Logger;
  * the empty probe with its own key. Collar (bleed) checks re-run after
  * every undo.
  *
+ * <p>The M4 chunk-loading leg (#69, §21.13) dispatches last: a fill into a
+ * box whose chunk column the harness never preloads and that sits beyond
+ * the natural load distance, so the job must park on the async ticket
+ * load, resume when the column reaches FULL, and complete. A park that
+ * never resumes fails the job with the typed {@code E_UNLOADED} after the
+ * timeout instead of completing — the leg proves the whole path.
+ *
  * <p>Every dispatch is serialized — at most one job in flight at any time —
  * so the proof holds under any valid job-capacity configuration (the
  * single-job {@code max_active_jobs=1} case included): each phase waits
@@ -141,6 +148,24 @@ public final class EndToEndHarness {
     private static final int UNDO_MAX_Y = -52;
     private static final int UNDO_MAX_Z = 79;
 
+    /**
+     * Park-leg box (#69, §21.13), inclusive: 8×8×8 = 512 positions, chunk
+     * column (14, 14). The column is deliberately NOT preloaded by run()
+     * and sits at 224 blocks from the origin — beyond the default 10-chunk
+     * view distance (160 blocks) — so the job cannot find the column FULL
+     * and must arrive via the ticket path.
+     */
+    private static final int PARK_MIN_X = 224;
+    private static final int PARK_MIN_Y = -59;
+    private static final int PARK_MIN_Z = 224;
+    private static final int PARK_MAX_X = 231;
+    private static final int PARK_MAX_Y = -52;
+    private static final int PARK_MAX_Z = 231;
+
+    /** Chunk column of the park box, derived from the origin (#69). */
+    private static final int PARK_CHUNK_X = PARK_MIN_X >> 4;
+    private static final int PARK_CHUNK_Z = PARK_MIN_Z >> 4;
+
     /** Chest fixture inside the undo box: the BE byte-fidelity proof (§12). */
     private static final BlockPos CHEST_POS = new BlockPos(75, -59, 75);
 
@@ -149,11 +174,14 @@ public final class EndToEndHarness {
 
     private static final int EXPECTED_OP_BLOCKS = 512;
 
+    /** Park-leg box size (#69): 8×8×8. */
+    private static final int EXPECTED_PARK_BLOCKS = 512;
+
     /** Tick budget to wait for a job phase to finish before verifying. */
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 6;
+    private static final int HALT_PHASE = 7;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -162,6 +190,9 @@ public final class EndToEndHarness {
             "edit fill 56 -59 56 63 -52 63 minecraft:gold_block";
     private static final String UNDO_FILL_COMMAND =
             "edit fill 72 -59 72 79 -52 79 minecraft:gold_block";
+    /** The park-leg fill (#69): a column no earlier leg touches. */
+    private static final String PARK_FILL_COMMAND =
+            "edit fill 224 -59 224 231 -52 231 minecraft:gold_block";
 
     /** The bare undo: default-count semantics through the real command tree. */
     private static final String UNDO_BARE_COMMAND = "edit undo";
@@ -219,8 +250,8 @@ public final class EndToEndHarness {
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–5 await drain + verify + next dispatch,
-     * 6 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–6 await drain + verify + next dispatch,
+     * 7 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -232,6 +263,7 @@ public final class EndToEndHarness {
     private int conflictUndoRc;
     private int retryUndoRc;
     private int emptyUndoRc;
+    private int parkFillRc;
     private int opMismatches;
     private int undoMismatches;
     private BlockPos opFirstMismatch;
@@ -252,6 +284,9 @@ public final class EndToEndHarness {
     private boolean conflictHint;
     private boolean refusalNeutral;
     private boolean emptyKey;
+    private boolean parkAccepted;
+    private boolean parkCompleted;
+    private int parkGold;
     private CapturingSource opSource;
     private CapturingSource nonOpSource;
     private CapturingSource undoFillSource;
@@ -260,6 +295,7 @@ public final class EndToEndHarness {
     private CapturingSource conflictSource;
     private CapturingSource retrySource;
     private CapturingSource emptySource;
+    private CapturingSource parkSource;
     private ServerPlayer undoPlayer;
     /** Pre-dispatch world state of the refused leg's box, keyed by position. */
     private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
@@ -345,6 +381,38 @@ public final class EndToEndHarness {
                     verifyUndoRestore("retry");
                     verifyRetryKeys();
                     emptyProbe();
+                    // #69 park-leg precondition: the column must be COLD at
+                    // dispatch — beyond the natural load distance and never
+                    // preloaded — so only the ticket path can make it FULL.
+                    // OpJob holds no synchronous load call at all, which
+                    // makes the completion below proof of park-and-resume.
+                    if (level.getChunkSource().getChunkNow(PARK_CHUNK_X, PARK_CHUNK_Z) != null) {
+                        fail("park leg precondition: column (" + PARK_CHUNK_X + ", "
+                                + PARK_CHUNK_Z + ") unexpectedly loaded before dispatch");
+                        phase = HALT_PHASE;
+                    } else {
+                        // #69: the park leg dispatches last — every earlier job
+                        // has drained, so the fresh-column fill runs alone.
+                        phase = dispatchParkFill() ? 6 : HALT_PHASE;
+                    }
+                }
+            }
+            case 6 -> {
+                // The park leg (#69, §21.13): the fill targets a column the
+                // harness never preloaded and that sits beyond the natural
+                // load distance, so the job parks on the async ticket load
+                // before it can apply. The drain wait doubles as the proof:
+                // a park that never resumes fails the job with the typed
+                // E_UNLOADED after the timeout instead of completing (the
+                // wait budget is 10 s, above the 5 s park timeout).
+                if (OpScheduler.activeCount() != 0) {
+                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
+                        fail("park fill job still active after " + waitTicks + " ticks");
+                        phase = HALT_PHASE;
+                    }
+                } else {
+                    waitTicks = 0;
+                    verifyParkLeg();
                     phase = HALT_PHASE;
                 }
             }
@@ -357,13 +425,17 @@ public final class EndToEndHarness {
                                     + "opFillRc={} nonOpFillRc={} notifications=accepted,completed "
                                     + "refusal=message,hint undoFillRc={} undoRcs={},{},{},{} "
                                     + "chestNbt={} conflict={},{} empty={} consumed=true "
-                                    + "undoKeys=starting,accepted,completed",
+                                    + "undoKeys=starting,accepted,completed "
+                                    + "park={},{} parkGold={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
                             conflictMessage ? "message" : "missing",
                             conflictHint ? "hint" : "missing",
-                            emptyKey ? "key" : "missing");
+                            emptyKey ? "key" : "missing",
+                            parkAccepted ? "accepted" : "missing",
+                            parkCompleted ? "completed" : "missing",
+                            parkGold);
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -391,7 +463,9 @@ public final class EndToEndHarness {
     private boolean run() {
         // Synchronous chunk loads: both proof boxes and their bleed collars
         // span chunk columns (2..3, 2..3); the undo box (72..79) and its
-        // collar span chunk column (4, 4) alone.
+        // collar span chunk column (4, 4) alone. The park leg's column
+        // (14, 14) is deliberately NOT preloaded (#69): it must arrive via
+        // the ticket path.
         level.getChunk(2, 2);
         level.getChunk(3, 2);
         level.getChunk(2, 3);
@@ -709,6 +783,43 @@ public final class EndToEndHarness {
         emptyKey = emptySource.sawKey(UNDO_EMPTY_KEY);
         if (!(emptyUndoRc == 0 && emptyKey)) {
             fail("empty probe: rc=" + emptyUndoRc + " (expected 0) key=" + emptyKey);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Dispatches the park-leg fill (#69) from a console-shaped source —
+     * the trusted operator channel, same shape as the operator leg.
+     */
+    private boolean dispatchParkFill() {
+        parkSource = new CapturingSource(server, level, null, "DeltaE2EPark");
+        try {
+            parkFillRc = server.getCommands().getDispatcher().execute(PARK_FILL_COMMAND,
+                    parkSource);
+        } catch (CommandSyntaxException e) {
+            fail("park fill dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Verifies the park leg (#69): the fill completed with both terminal
+     * keys and every position in the fresh-column box is gold — the job
+     * parked on the async ticket load, resumed when the column reached
+     * FULL, and applied all 512 positions.
+     */
+    private boolean verifyParkLeg() {
+        parkGold = countGold(PARK_MIN_X, PARK_MIN_Y, PARK_MIN_Z, PARK_MAX_X, PARK_MAX_Y,
+                PARK_MAX_Z);
+        parkAccepted = parkSource.sawKey(ACCEPTED_KEY);
+        parkCompleted = parkSource.sawKey(COMPLETED_KEY);
+        if (!(parkGold == EXPECTED_PARK_BLOCKS && parkFillRc == 1 && parkAccepted
+                && parkCompleted)) {
+            fail("park leg: gold=" + parkGold + " (expected " + EXPECTED_PARK_BLOCKS
+                    + ") rc=" + parkFillRc + " accepted=" + parkAccepted
+                    + " completed=" + parkCompleted);
             return false;
         }
         return true;
