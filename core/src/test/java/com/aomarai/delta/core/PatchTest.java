@@ -276,6 +276,89 @@ class PatchTest {
     }
 
     @Test
+    void rejectsOverflowingDescriptorVarints() {
+        // A 5-byte varint whose fifth-byte payload exceeds 0x07 overflows
+        // int32 and would silently truncate to a different value; readVarint
+        // rejects it at the source, so hostile forms never reach allocation
+        // or indexing (§6.4).
+        // Overflowing property count.
+        ByteArrayOutputStream b = hostilePatchHeader(0, 1);
+        FormatIO.writeVarint(b, 1); // name length
+        b.write('x');
+        writeOverflowVarint(b);
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> Patch.parse(b.toByteArray()));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+        // Overflowing descriptor name length.
+        ByteArrayOutputStream b2 = hostilePatchHeader(0, 1);
+        writeOverflowVarint(b2);
+        e = assertThrows(DeltaException.class, () -> Patch.parse(b2.toByteArray()));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+    }
+
+    @Test
+    void rejectsOverflowingSparsePosition() {
+        // SPARSE body: count=1, overflowing 5-byte position, index=0.
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        FormatIO.writeVarint(body, 1); // one sparse entry
+        writeOverflowVarint(body);
+        FormatIO.writeVarint(body, 0); // local index 0 (the KEEP slot)
+        byte[] bodyBytes = body.toByteArray();
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        FormatIO.writeInt(b, Patch.MAGIC);
+        FormatIO.writeInt(b, Patch.FORMAT_VERSION);
+        FormatIO.writeInt(b, 0); // flags
+        FormatIO.writeInt(b, 0); // data version
+        FormatIO.writeInt(b, 1); // section count
+        FormatIO.writeInt(b, 0); // block-entity count
+        FormatIO.writeInt(b, 0); // descriptor table size
+        FormatIO.writeInt(b, 0); // metadata length
+        FormatIO.writeInt(b, 0); // x, y, z
+        FormatIO.writeInt(b, 0);
+        FormatIO.writeInt(b, 0);
+        FormatIO.writeVarint(b, SectionDelta.Encoding.SPARSE.ordinal());
+        FormatIO.writeVarint(b, 1); // localSize 1 (KEEP slot only, no refs)
+        FormatIO.writeVarint(b, bodyBytes.length);
+        b.write(bodyBytes, 0, bodyBytes.length);
+        FormatIO.writeInt(b, 0); // CRC: never reached for hostile input
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> Patch.parse(b.toByteArray()));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+    }
+
+    @Test
+    void acceptsMaxIntVarintBoundary() {
+        // The fifth-byte payload 0x07 is the largest legal 5-byte form:
+        // 0x7FFFFFFF. Pins the cap boundary.
+        byte[] data = {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x07};
+        FormatIO.Cursor cursor = new FormatIO.Cursor(data);
+        assertEquals(Integer.MAX_VALUE, cursor.readVarint());
+    }
+
+    /**
+     * The 5-byte varint form whose fifth-byte payload (0x7F) exceeds int32
+     * range: {@code readVarint} rejects it instead of truncating to a
+     * different value (§6.4).
+     */
+    private static void writeOverflowVarint(ByteArrayOutputStream out) {
+        out.write(new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F}, 0, 5);
+    }
+
+    /** Builds a v1 patch header with the given declared counts. */
+    private static ByteArrayOutputStream hostilePatchHeader(int sectionCount, int tableSize) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        FormatIO.writeInt(b, Patch.MAGIC);
+        FormatIO.writeInt(b, Patch.FORMAT_VERSION);
+        FormatIO.writeInt(b, 0); // flags
+        FormatIO.writeInt(b, 0); // data version
+        FormatIO.writeInt(b, sectionCount);
+        FormatIO.writeInt(b, 0); // block-entity count
+        FormatIO.writeInt(b, tableSize);
+        FormatIO.writeInt(b, 0); // metadata length
+        return b;
+    }
+
+    @Test
     void checksumAndFramingErrorsAreRejected() {
         byte[] bytes = samplePatch().serialize();
         // Corrupted checksum.
