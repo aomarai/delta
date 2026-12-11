@@ -13,9 +13,11 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 
@@ -42,8 +44,8 @@ final class OpJob {
 
     /**
      * One written position with its pre-write state — input to the client
-     * fix-up pass and the per-unit seam M3's inverse capture extends
-     * (§21.5).
+     * fix-up pass. The parallel {@link InverseAccumulator} recording (#59)
+     * extends this per-unit seam (§4.1 step 4, §21.5).
      */
     record ChangedBlock(BlockPos pos, BlockState before, BlockState after) {}
 
@@ -56,6 +58,9 @@ final class OpJob {
     private final BlockState[] states;
     private final long blocksTotal; // plan estimate, for progress
     private final long startNanos;
+    // Inverse capture (#59): player edits only — console edits record no
+    // history (§19.5 trusted operator channel), so nothing is captured.
+    private final InverseAccumulator capture;
 
     private int cursor; // next section index
     private long blocksDone; // positions actually written so far
@@ -74,6 +79,7 @@ final class OpJob {
         this.blocksTotal = blocksTotal;
         this.startNanos = System.nanoTime();
         this.lastProgressNanos = this.startNanos;
+        this.capture = owner != null ? new InverseAccumulator(patch) : null;
     }
 
     /**
@@ -103,6 +109,7 @@ final class OpJob {
             sendProgressIfDue(true); // final counts before completion
             finished = true; // terminal: mark done before replying so a
             // failed send can never strand the job slot (§4.1).
+            recordHistory();
             reply.accept(new S2COpCompleted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     blocksDone, (System.nanoTime() - startNanos) / 1_000_000L));
         } catch (DeltaException e) {
@@ -110,11 +117,13 @@ final class OpJob {
                     requestId, e.code(), e.getMessage());
             flush(tickChanges);
             finished = true;
+            recordHistory(); // partial capture: applied units stay undoable
             OpPipeline.reject(reply, requestId, e.code());
         } catch (RuntimeException e) {
             DeltaMod.LOGGER.error("Delta op apply failure: requestId={}", requestId, e);
             flush(tickChanges);
             finished = true;
+            recordHistory(); // partial capture: applied units stay undoable
             OpPipeline.reject(reply, requestId, ErrorCode.E_INTERNAL);
         } finally {
             if (finished) {
@@ -152,10 +161,10 @@ final class OpJob {
     }
 
     /**
-     * Writes one section unit. Position index mapping mirrors the section
-     * build order: {@code index = (ly << 8) | (lz << 4) | lx}. This per-unit
-     * loop is the seam M3's inverse capture attaches to (§4.1 step 4,
-     * §21.5).
+     * Writes one section unit and records its inverse as it goes (§8.1,
+     * §4.1 step 4: record the inverse as each unit is applied). Position
+     * index mapping mirrors the section build order: {@code index = (ly <<
+     * 8) | (lz << 4) | lx}.
      *
      * @return positions actually written (skipping no-ops)
      */
@@ -166,6 +175,9 @@ final class OpJob {
         int baseX = unit.sectionX() << 4;
         int baseY = unit.sectionY() << 4;
         int baseZ = unit.sectionZ() << 4;
+        if (capture != null) {
+            capture.beginSection(unit);
+        }
         int written = 0;
         for (int i = 0; i < locals.length; i++) {
             int local = locals[i];
@@ -179,13 +191,49 @@ final class OpJob {
             if (before == target) {
                 // Already the target state (canonical instances compare by
                 // identity, as vanilla does): nothing to write or notify.
+                // No-op writes stay out of the inverse too (AGENTS.md).
                 continue;
+            }
+            if (capture != null) {
+                // Capture BEFORE the write: the flags-0 setBlock path
+                // removes the old block entity (§8.1 blobs).
+                capture.recordChange(i, pos, BlockStateResolver.descriptorOf(before),
+                        snapshotBlockEntity(pos));
             }
             level.setBlock(pos, target, 0);
             changed.add(new ChangedBlock(pos, before, target));
             written++;
         }
+        if (capture != null) {
+            capture.endSection();
+        }
         return written;
+    }
+
+    /**
+     * The block-entity blob for inverse capture (§8.1 block entity blobs),
+     * or null when the position holds none. Read before the overwrite —
+     * the write path removes the old entity.
+     */
+    private CompoundTag snapshotBlockEntity(BlockPos pos) {
+        BlockEntity be = level.getBlockEntity(pos);
+        return be == null ? null : be.saveWithFullMetadata(level.registryAccess());
+    }
+
+    /**
+     * Records the captured inverse in the owner's history (§8.2). Failed
+     * jobs record their partial capture too: applied work stays undoable
+     * (§19.4). Nothing is recorded when nothing changed — the inverse
+     * would be the identity.
+     */
+    private void recordHistory() {
+        if (capture == null) {
+            return;
+        }
+        InverseCapture built = capture.build(requestId);
+        if (built.blocksChanged() > 0) {
+            HistoryStore.INSTANCE.record(owner, built);
+        }
     }
 
     /** Sends progress when the count advanced and the throttle allows; the

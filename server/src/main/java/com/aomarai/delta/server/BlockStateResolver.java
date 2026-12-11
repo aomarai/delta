@@ -3,6 +3,7 @@ package com.aomarai.delta.server;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
+import java.util.Collection;
 import java.util.Objects;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -12,10 +13,13 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.Property;
 
 /**
- * Resolves {@link BlockDescriptor}s to concrete {@link BlockState}s against
- * the live block registry (§21.11). Runs on the server thread inside the op
- * pipeline before any write — fail-fast: an unresolvable descriptor rejects
- * the whole op with a typed code (§22.6), never a partial fill.
+ * The descriptor ↔ state mapping home (§21.11): resolves
+ * {@link BlockDescriptor}s to concrete {@link BlockState}s against the live
+ * block registry, and back — {@link #descriptorOf} extracts the exact
+ * descriptor of a live state for inverse capture (§8.1, #59). Runs on the
+ * server thread inside the op pipeline before any write — fail-fast: an
+ * unresolvable descriptor rejects the whole op with a typed code (§22.6),
+ * never a partial fill.
  *
  * <p>Resolution is strict at every step: the name must parse
  * ({@link ErrorCode#E_MALFORMED}), exist in the registry, and every declared
@@ -91,5 +95,38 @@ public final class BlockStateResolver {
                 ErrorCode.E_UNSUPPORTED_BLOCK,
                 "invalid value \"" + value + "\" for property " + key
                         + " of block " + blockName));
+    }
+
+    /**
+     * Exact descriptor of a live block state: the registry key name plus
+     * every varying property at its effective value, so resolution is an
+     * exact match (no first-candidate ambiguity). Inverse capture (#59)
+     * records the old descriptor of every position it writes (§8.1).
+     *
+     * @throws DeltaException E_UNSUPPORTED_BLOCK if the block has no
+     *     registry name
+     */
+    public static BlockDescriptor descriptorOf(BlockState state) {
+        Block block = state.getBlock();
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+        if (id == null) {
+            throw new DeltaException(ErrorCode.E_UNSUPPORTED_BLOCK,
+                    "block has no registry name: " + block);
+        }
+        String name = id.getNamespace() + ':' + id.getPath();
+        Collection<Property<?>> properties = block.getStateDefinition().getProperties();
+        String[] pairs = new String[properties.size() * 2];
+        int i = 0;
+        for (Property<?> property : properties) {
+            pairs[i++] = property.getName();
+            pairs[i++] = valueName(property, state);
+        }
+        return BlockDescriptor.of(name, pairs);
+    }
+
+    /** Value name for one property (capture helper for {@code Property<?>}). */
+    private static <T extends Comparable<T>> String valueName(Property<T> property,
+            BlockState state) {
+        return property.getName(state.getValue(property));
     }
 }

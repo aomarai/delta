@@ -1,7 +1,6 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaMod;
-import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.FillOperation;
@@ -21,7 +20,6 @@ import com.aomarai.delta.server.OpAdmission.WorldFacts;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
-import java.util.Collection;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -32,15 +30,11 @@ import net.minecraft.commands.arguments.blocks.BlockInput;
 import net.minecraft.commands.arguments.blocks.BlockStateArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionLevel;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -145,7 +139,8 @@ public final class EditCommands {
             int maxY = Math.max(from.getY(), to.getY());
             int maxZ = Math.max(from.getZ(), to.getZ());
             Selection selection = Selection.box(minX, minY, minZ, maxX, maxY, maxZ);
-            byte[] parameters = FillParameters.of(descriptorOf(target)).toBytes();
+            byte[] parameters =
+                    FillParameters.of(BlockStateResolver.descriptorOf(target)).toBytes();
             ServerPlayer player = playerOf(source);
             PlayerFacts playerFacts =
                     player != null ? OpRequestHandler.playerFacts(player) : CONSOLE_FACTS;
@@ -289,35 +284,6 @@ public final class EditCommands {
     /** The acting player, or null for the console (§19.5). */
     private static ServerPlayer playerOf(CommandSourceStack source) {
         return source.getEntity() instanceof ServerPlayer player ? player : null;
-    }
-
-    /**
-     * Exact target descriptor from a parsed block state: the registry key
-     * name plus every varying property at its effective value, so resolution
-     * is an exact match (no first-candidate ambiguity).
-     */
-    private static BlockDescriptor descriptorOf(BlockState state) {
-        Block block = state.getBlock();
-        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
-        if (id == null) {
-            throw new DeltaException(ErrorCode.E_UNSUPPORTED_BLOCK,
-                    "block has no registry name: " + block);
-        }
-        String name = id.getNamespace() + ':' + id.getPath();
-        Collection<Property<?>> properties = block.getStateDefinition().getProperties();
-        String[] pairs = new String[properties.size() * 2];
-        int i = 0;
-        for (Property<?> property : properties) {
-            pairs[i++] = property.getName();
-            pairs[i++] = valueName(property, state);
-        }
-        return BlockDescriptor.of(name, pairs);
-    }
-
-    /** Value name for one property (capture helper for {@code Property<?>}). */
-    private static <T extends Comparable<T>> String valueName(Property<T> property,
-            BlockState state) {
-        return property.getName(state.getValue(property));
     }
 
     // --- audit trail (§25.3), mirrors OpRequestHandler with "(command)" suffix ---
