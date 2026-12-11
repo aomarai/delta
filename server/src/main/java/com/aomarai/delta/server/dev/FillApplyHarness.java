@@ -7,6 +7,8 @@ import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
+import com.aomarai.delta.network.S2COpCompleted;
+import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.server.OpPipeline;
 import java.util.ArrayList;
 import java.util.List;
@@ -24,6 +26,12 @@ import org.slf4j.Logger;
  * #48's headless e2e test): fills an underground 32×32×32 box with dirt
  * through {@link OpPipeline} on a dedicated server, verifies every position
  * reads back as dirt, and logs the reply sequence — one run, no client.
+ *
+ * <p>Since #47 {@link OpPipeline#execute} plans synchronously and then
+ * submits a budgeted multi-tick job, so the harness runs as an async phase
+ * machine: submit → wait for a terminal reply (or a tick-budget timeout) →
+ * verify the world → halt. The 32768-block box completes in a handful of
+ * ticks at the scheduler's 10 ms budget.
  *
  * <p>Property-gated dev scaffolding (system property
  * {@code delta.dev.fillapply} or env {@code DELTA_DEV_FILLAPPLY}; registered
@@ -54,8 +62,13 @@ public final class FillApplyHarness {
     /** Chunk columns covering the box: x,z ∈ {0,1,2} → 9 columns. */
     private static final int CHUNKS_PER_AXIS = 3;
 
+    /** Tick budget to wait for a terminal reply before declaring failure. */
+    private static final int WAIT_TIMEOUT_TICKS = 200;
+
     private ServerLevel level;
-    private int phase; // 0 = preload + execute + verify, 1 = halt
+    private final List<CustomPacketPayload> replies = new ArrayList<>();
+    private int phase; // 0 = submit, 1 = await terminal reply, 2 = halt
+    private int waitTicks;
     private boolean ok;
 
     @SubscribeEvent
@@ -66,26 +79,52 @@ public final class FillApplyHarness {
 
     @SubscribeEvent
     public void onTick(ServerTickEvent.Post event) {
-        if (phase == 0) {
-            run();
-            phase = 1;
-        } else {
-            // One extra tick so the run's log lines land and the tick
-            // completes before halting (ApplyPathSpike's documented
-            // shutdown-deadlock rationale).
-            Runtime.getRuntime().halt(ok ? 0 : 1);
+        switch (phase) {
+            case 0 -> submit();
+            case 1 -> {
+                if (terminalReceived()) {
+                    verify();
+                    phase = 2;
+                } else if (++waitTicks > WAIT_TIMEOUT_TICKS) {
+                    LOGGER.error("FILLAPPLY FAIL: no terminal reply after {} ticks; replies={}",
+                            waitTicks, replies);
+                    ok = false;
+                    phase = 2;
+                }
+            }
+            default -> {
+                // One extra tick so the run's log lines land and the tick
+                // completes before halting (ApplyPathSpike's documented
+                // shutdown-deadlock rationale).
+                Runtime.getRuntime().halt(ok ? 0 : 1);
+            }
         }
     }
 
-    private void run() {
+    private void submit() {
         preloadChunks();
         C2SOpRequest request = new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION, 1L,
                 FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
                 Selection.box(MIN_X, MIN_Y, MIN_Z, MAX_X, MAX_Y, MAX_Z),
                 FillParameters.of(BlockDescriptor.of("minecraft:dirt")).toBytes(),
                 0L, 0, EXPECTED_BLOCKS);
-        List<CustomPacketPayload> replies = new ArrayList<>();
-        new OpPipeline().execute(level, request, replies::add);
+        // owner = null: the harness job holds no JobTracker slot (console-like
+        // trusted channel), so it cannot interact with the in-flight cap.
+        new OpPipeline().execute(level, request, replies::add, null);
+        phase = 1;
+    }
+
+    /** True once a terminal reply (completed or rejected) has been received. */
+    private boolean terminalReceived() {
+        for (CustomPacketPayload reply : replies) {
+            if (reply instanceof S2COpCompleted || reply instanceof S2COpRejected) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void verify() {
         int mismatches = 0;
         BlockPos firstMismatch = null;
         for (int x = MIN_X; x <= MAX_X; x++) {

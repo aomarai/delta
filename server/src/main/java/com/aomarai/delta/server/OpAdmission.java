@@ -71,6 +71,17 @@ public final class OpAdmission {
     public static final int MAX_JOBS_PER_PLAYER = 4;
 
     /**
+     * Maximum concurrent jobs server-wide — the global memory/backpressure
+     * cap for queued patches (§4.6 "global memory cap for queued patches",
+     * §26.1). Each active job holds a decoded patch + resolved states in
+     * memory; bounding concurrency bounds the total. 16 = 4 fully-loaded
+     * players at the per-player cap, with headroom for legitimate
+     * multi-player use while keeping huge-paste memory bounded. Config
+     * seam: §26.1 {@code limits.max_active_jobs} (#47).
+     */
+    public static final int MAX_ACTIVE_JOBS = 16;
+
+    /**
      * Permission facts about the requesting player (§19.4, §26.1). The
      * level id is {@code PermissionLevel.id()} — 0 for the everyone-level
      * ({@code ALL}) and for permission sets that expose no level; the
@@ -96,11 +107,13 @@ public final class OpAdmission {
             boolean regionProtected) {}
 
     /** Resource caps applied to one request (§20.12, §26.1). */
-    public record Limits(long maxSelectionBlocks, int maxParameterBytes, int maxJobsPerPlayer) {
+    public record Limits(long maxSelectionBlocks, int maxParameterBytes, int maxJobsPerPlayer,
+            int maxActiveJobs) {
 
         /** The M2 defaults; #47 makes these server config. */
         public static Limits defaults() {
-            return new Limits(MAX_SELECTION_BLOCKS, MAX_PARAMETER_BYTES, MAX_JOBS_PER_PLAYER);
+            return new Limits(MAX_SELECTION_BLOCKS, MAX_PARAMETER_BYTES, MAX_JOBS_PER_PLAYER,
+                    MAX_ACTIVE_JOBS);
         }
     }
 
@@ -118,6 +131,7 @@ public final class OpAdmission {
             Selection selection,
             int parameterBytes,
             int inFlightJobs,
+            int activeJobs,
             boolean rateLimited,
             PlayerFacts player,
             WorldFacts world,
@@ -178,6 +192,12 @@ public final class OpAdmission {
                 || player.hasEditorSurvivalNode();
         if (!passesCreativeGate) {
             return Optional.of(reject(ErrorCode.E_NOT_PERMITTED));
+        }
+        // Global memory/backpressure cap (§4.6): bound total active jobs
+        // so a flood of huge pastes cannot accumulate unbounded patch
+        // memory. Server-wide, checked before the per-player cap.
+        if (input.activeJobs() >= input.limits().maxActiveJobs()) {
+            return Optional.of(reject(ErrorCode.E_BUSY));
         }
         if (input.inFlightJobs() >= input.limits().maxJobsPerPlayer()) {
             return Optional.of(reject(ErrorCode.E_BUSY));
