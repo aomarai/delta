@@ -16,7 +16,10 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -258,7 +261,8 @@ final class OpJob {
      * Records the captured inverse in the owner's history (§8.2). Failed
      * jobs record their partial capture too: applied work stays undoable
      * (§19.4). Nothing is recorded when nothing changed — the inverse
-     * would be the identity.
+     * would be the identity. Recording enforces the §8.2 byte cap;
+     * evicted older entries surface the visible notice (#60).
      *
      * <p>Runs at most once per job — a reply that throws after the
      * success-path record must not double-append — and never propagates:
@@ -274,10 +278,33 @@ final class OpJob {
         try {
             InverseCapture built = capture.build(requestId);
             if (built.blocksChanged() > 0) {
-                HistoryStore.INSTANCE.record(owner, built);
+                int evicted = HistoryStore.INSTANCE.record(owner, built);
+                if (evicted > 0) {
+                    notifyEviction(evicted);
+                }
             }
         } catch (RuntimeException e) {
-            DeltaMod.LOGGER.error("Delta inverse capture failed: requestId={}", requestId, e);
+            DeltaMod.LOGGER.error("Delta history recording failed: requestId={}", requestId, e);
+        }
+    }
+
+    /**
+     * §8.2 "drop the oldest with a visible notice": the audit line always
+     * fires (job id on every line, §AGENTS.md); the player-facing message
+     * is a §22.7 key, never raw text. The lookup can legitimately be
+     * null — the dev harness fabricates players that are not in the
+     * player list, and a disconnect can race the eviction.
+     */
+    private void notifyEviction(int evicted) {
+        DeltaMod.LOGGER.info("Delta history eviction: owner={} entriesEvicted={} requestId={}",
+                owner, evicted, requestId);
+        MinecraftServer server = level.getServer();
+        if (server == null) {
+            return;
+        }
+        ServerPlayer player = server.getPlayerList().getPlayer(owner);
+        if (player != null) {
+            player.sendSystemMessage(Component.translatable("delta.history.evicted", evicted));
         }
     }
 

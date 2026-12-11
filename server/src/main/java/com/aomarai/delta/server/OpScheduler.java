@@ -6,6 +6,7 @@ import java.util.Iterator;
 import java.util.List;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /**
@@ -79,5 +80,17 @@ public final class OpScheduler {
                 break;
             }
         }
+    }
+
+    /**
+     * World-lifetime scoping (#60): history is per-world session state —
+     * an integrated server can open another world in-process under the
+     * same player UUIDs (§8.2). A dedicated server runs one world per
+     * process, so the clear is a no-op there. Server thread only, like
+     * the tick handler above.
+     */
+    @SubscribeEvent
+    public static void onServerStopped(ServerStoppedEvent event) {
+        HistoryStore.INSTANCE.clear();
     }
 }

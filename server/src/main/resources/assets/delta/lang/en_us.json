@@ -29,5 +29,6 @@
   "delta.command.fill.completed": "Fill complete: %s blocks changed in %s ms.",
   "delta.command.status.queue": "Delta jobs in flight: %s.",
   "delta.command.status.limits": "Delta limits: %s blocks per selection, %s parameter bytes, %s concurrent jobs.",
-  "delta.command.cancel.noop": "Job cancellation is not available yet; the request was logged."
+    "delta.command.cancel.noop": "Job cancellation is not available yet; the request was logged.",
+    "delta.history.evicted": "Delta history: %s older edit(s) were discarded to stay under the per-player cap."
 }
