@@ -88,7 +88,16 @@ final class FormatIO {
             for (int i = 0; i < MAX_VARINT_BYTES; i++) {
                 require(1);
                 int b = data[position++];
-                value |= (b & 0x7F) << shift;
+                int payload = b & 0x7F;
+                if (shift == 28 && payload > 0x07) {
+                    // A fifth-byte payload above 0x07 overflows int32: the
+                    // high bits would silently truncate and alias a different
+                    // value, so declared sizes could disagree with the value
+                    // used. Reject at the source (§6.4 hostile input).
+                    throw new DeltaException(ErrorCode.E_MALFORMED,
+                            "varint overflows int32 range");
+                }
+                value |= payload << shift;
                 if ((b & 0x80) == 0) {
                     return value;
                 }
@@ -119,12 +128,6 @@ final class FormatIO {
 
         String readString(int maxBytes) {
             int length = readVarint();
-            if (length < 0) {
-                // A 5-byte varint can land in the sign bit; reject before
-                // the String allocation below.
-                throw new DeltaException(ErrorCode.E_MALFORMED,
-                        "negative string length: " + length);
-            }
             if (length > maxBytes) {
                 throw new DeltaException(ErrorCode.E_TOO_LARGE,
                         "declared string length exceeds cap: " + length);

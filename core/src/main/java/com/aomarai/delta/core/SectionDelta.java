@@ -385,7 +385,7 @@ public final class SectionDelta {
                 for (int n = 0; n < count; n++) {
                     int pos = c.readVarint();
                     int index = c.readVarint();
-                    if (pos < 0 || pos >= SECTION_VOLUME) {
+                    if (pos >= SECTION_VOLUME) {
                         throw new DeltaException(ErrorCode.E_MALFORMED,
                                 "sparse position out of range: " + pos);
                     }

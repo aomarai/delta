@@ -276,31 +276,32 @@ class PatchTest {
     }
 
     @Test
-    void rejectsNegativeDescriptorLengths() {
-        // A 5-byte varint can land in the sign bit (mirrors
-        // FillParametersTest.rejectsNegativePropertyCount); declared counts
-        // must be rejected as typed errors before allocation (§6.4).
-        // Negative property count.
+    void rejectsOverflowingDescriptorVarints() {
+        // A 5-byte varint whose fifth-byte payload exceeds 0x07 overflows
+        // int32 and would silently truncate to a different value; readVarint
+        // rejects it at the source, so hostile forms never reach allocation
+        // or indexing (§6.4).
+        // Overflowing property count.
         ByteArrayOutputStream b = hostilePatchHeader(0, 1);
         FormatIO.writeVarint(b, 1); // name length
         b.write('x');
-        writeSignBitVarint(b);
+        writeOverflowVarint(b);
         DeltaException e = assertThrows(DeltaException.class,
                 () -> Patch.parse(b.toByteArray()));
         assertEquals(ErrorCode.E_MALFORMED, e.code());
-        // Negative descriptor name length.
+        // Overflowing descriptor name length.
         ByteArrayOutputStream b2 = hostilePatchHeader(0, 1);
-        writeSignBitVarint(b2);
+        writeOverflowVarint(b2);
         e = assertThrows(DeltaException.class, () -> Patch.parse(b2.toByteArray()));
         assertEquals(ErrorCode.E_MALFORMED, e.code());
     }
 
     @Test
-    void rejectsNegativeSparsePosition() {
-        // SPARSE body: count=1, position lands in the sign bit, index=0.
+    void rejectsOverflowingSparsePosition() {
+        // SPARSE body: count=1, overflowing 5-byte position, index=0.
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         FormatIO.writeVarint(body, 1); // one sparse entry
-        writeSignBitVarint(body);
+        writeOverflowVarint(body);
         FormatIO.writeVarint(body, 0); // local index 0 (the KEEP slot)
         byte[] bodyBytes = body.toByteArray();
         ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -325,8 +326,21 @@ class PatchTest {
         assertEquals(ErrorCode.E_MALFORMED, e.code());
     }
 
-    /** The 5-byte varint form that lands in the sign bit: decodes to -1. */
-    private static void writeSignBitVarint(ByteArrayOutputStream out) {
+    @Test
+    void acceptsMaxIntVarintBoundary() {
+        // The fifth-byte payload 0x07 is the largest legal 5-byte form:
+        // 0x7FFFFFFF. Pins the cap boundary.
+        byte[] data = {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x07};
+        FormatIO.Cursor cursor = new FormatIO.Cursor(data);
+        assertEquals(Integer.MAX_VALUE, cursor.readVarint());
+    }
+
+    /**
+     * The 5-byte varint form whose fifth-byte payload (0x7F) exceeds int32
+     * range: {@code readVarint} rejects it instead of truncating to a
+     * different value (§6.4).
+     */
+    private static void writeOverflowVarint(ByteArrayOutputStream out) {
         out.write(new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F}, 0, 5);
     }
 
