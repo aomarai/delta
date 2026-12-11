@@ -42,8 +42,9 @@ import net.minecraft.world.level.chunk.LevelChunk;
  * rejection (the only post-acceptance failure channel, §22.6).
  *
  * <p>The job owns its {@link JobTracker} slot: acquired by {@link
- * OpPipeline#execute} at submission, released here when the job completes
- * or fails. Server thread only (§AGENTS.md).
+ * OpPipeline#execute} at submission, released here when the job completes,
+ * fails, or is dropped because the server session ended (#60). Server
+ * thread only (§AGENTS.md).
  */
 final class OpJob {
 
@@ -261,8 +262,9 @@ final class OpJob {
      * Records the captured inverse in the owner's history (§8.2). Failed
      * jobs record their partial capture too: applied work stays undoable
      * (§19.4). Nothing is recorded when nothing changed — the inverse
-     * would be the identity. Recording enforces the §8.2 byte cap;
-     * evicted older entries surface the visible notice (#60).
+     * would be the identity. Recording enforces the §8.2 byte cap:
+     * evicted older entries and over-cap edits each surface their
+     * visible notice (#60).
      *
      * <p>Runs at most once per job — a reply that throws after the
      * success-path record must not double-append — and never propagates:
@@ -278,9 +280,11 @@ final class OpJob {
         try {
             InverseCapture built = capture.build(requestId);
             if (built.blocksChanged() > 0) {
-                int evicted = HistoryStore.INSTANCE.record(owner, built);
-                if (evicted > 0) {
-                    notifyEviction(evicted);
+                int outcome = HistoryStore.INSTANCE.record(owner, built);
+                if (outcome == HistoryStore.NOT_RECORDED) {
+                    notifyNotUndoable();
+                } else if (outcome > 0) {
+                    notifyEviction(outcome);
                 }
             }
         } catch (RuntimeException e) {
@@ -291,21 +295,54 @@ final class OpJob {
     /**
      * §8.2 "drop the oldest with a visible notice": the audit line always
      * fires (job id on every line, §AGENTS.md); the player-facing message
-     * is a §22.7 key, never raw text. The lookup can legitimately be
-     * null — the dev harness fabricates players that are not in the
-     * player list, and a disconnect can race the eviction.
+     * is a §22.7 key, never raw text.
      */
     private void notifyEviction(int evicted) {
         DeltaMod.LOGGER.info("Delta history eviction: owner={} entriesEvicted={} requestId={}",
                 owner, evicted, requestId);
+        sendToOwner("delta.history.evicted", evicted);
+    }
+
+    /**
+     * The edit's own inverse exceeded the per-player cap (#60): nothing
+     * was recorded and retained history is untouched, so the player is
+     * told this edit cannot be undone. Same visible-notice contract as
+     * {@link #notifyEviction}.
+     */
+    private void notifyNotUndoable() {
+        DeltaMod.LOGGER.info("Delta history not recorded (entry over cap): owner={} requestId={}",
+                owner, requestId);
+        sendToOwner("delta.history.not_undoable");
+    }
+
+    /**
+     * Sends a §22.7-keyed system message to the owning player. The lookup
+     * can legitimately be null — the dev harness fabricates players that
+     * are not in the player list, and a disconnect can race the notice.
+     */
+    private void sendToOwner(String key, Object... args) {
         MinecraftServer server = level.getServer();
         if (server == null) {
             return;
         }
         ServerPlayer player = server.getPlayerList().getPlayer(owner);
         if (player != null) {
-            player.sendSystemMessage(Component.translatable("delta.history.evicted", evicted));
+            player.sendSystemMessage(Component.translatable(key, args));
         }
+    }
+
+    /**
+     * Drops this job without a terminal reply because the server session
+     * ended (#60): there is no world left to apply to and no connection
+     * left to reply on. The slot is still released (§AGENTS.md rule 8:
+     * every unit of work has a failure path that releases resources) and
+     * the log line is the audit record (§25.3). No history is recorded:
+     * the capture belongs to the stopped world.
+     */
+    void dropAtServerStop() {
+        DeltaMod.LOGGER.info("Delta job dropped at server stop: requestId={} owner={}",
+                requestId, owner);
+        release();
     }
 
     /** Sends progress when the count advanced and the throttle allows; the

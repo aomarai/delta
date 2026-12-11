@@ -17,10 +17,11 @@ import org.junit.jupiter.api.Test;
 
 /**
  * History-store contract (#59 ordering, #60 byte cap): newest last per
- * player, oldest-first eviction under the cap, live config reads and byte
- * accounting that matches the serialized parts (§8.2, §26.1). The cap is
- * always an explicit test seam — DeltaConfig values are never read in unit
- * tests (the RequestRateLimiter pattern).
+ * player, oldest-first eviction under the cap, over-cap rejection that
+ * keeps retained history, live config reads, and byte accounting that
+ * matches the serialized parts (§8.2, §26.1). The cap is always an
+ * explicit test seam — DeltaConfig values are never read in unit tests
+ * (the RequestRateLimiter pattern).
  */
 class HistoryStoreTest {
 
@@ -39,13 +40,17 @@ class HistoryStoreTest {
      * for every capture, so entry sizes are comparable across calls.
      */
     private static InverseCapture capture(long requestId) {
+        return capture(requestId, "delta");
+    }
+
+    private static InverseCapture capture(long requestId, String pad) {
         int[] refs = new int[SectionDelta.SECTION_VOLUME];
         Arrays.fill(refs, -1);
         refs[0] = 0;
         Patch inverse = Patch.of(new BlockDescriptor[] {STONE},
                 List.of(SectionDelta.fromDescriptorRefs(1, 2, 3, refs)));
         CompoundTag blob = new CompoundTag();
-        blob.putString("pad", "delta");
+        blob.putString("pad", pad);
         return new InverseCapture(requestId, inverse,
                 List.of(new InverseCapture.SectionFingerprint(1, 2, 3, 42L)),
                 Map.of(BLOB_POS, blob), 1L);
@@ -95,12 +100,24 @@ class HistoryStoreTest {
     }
 
     @Test
-    void oversizedSingleEntryEvictsItself() {
+    void oversizedEntryIsNotRecorded() {
         HistoryStore store = store(1); // nothing this large fits
-        assertEquals(1, store.record(ALICE, capture(1L)));
+        assertEquals(HistoryStore.NOT_RECORDED, store.record(ALICE, capture(1L)));
         assertTrue(store.entries(ALICE).isEmpty());
-        assertEquals(1, store.record(ALICE, capture(2L))); // store stays usable
-        assertTrue(store.entries(ALICE).isEmpty());
+        // The rejection is per entry, not sticky: the store stays usable.
+        assertEquals(HistoryStore.NOT_RECORDED, store.record(ALICE, capture(2L)));
+    }
+
+    @Test
+    void oversizedEntryDoesNotEvictRetainedHistory() {
+        long single = sizeOf(capture(1L));
+        HistoryStore store = store(single); // the cap fits exactly one entry
+        assertEquals(0, store.record(ALICE, capture(1L)));
+        // A blob that alone dwarfs the cap: rejected, history untouched.
+        assertEquals(HistoryStore.NOT_RECORDED,
+                store.record(ALICE, capture(2L, "x".repeat(512))));
+        assertEquals(1, store.entries(ALICE).size());
+        assertEquals(1L, store.entries(ALICE).get(0).capture().requestId());
     }
 
     @Test

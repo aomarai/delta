@@ -83,14 +83,22 @@ public final class OpScheduler {
     }
 
     /**
-     * World-lifetime scoping (#60): history is per-world session state —
-     * an integrated server can open another world in-process under the
-     * same player UUIDs (§8.2). A dedicated server runs one world per
-     * process, so the clear is a no-op there. Server thread only, like
+     * World-lifetime scoping (#60): history and in-flight jobs are
+     * per-world session state — an integrated server can open another
+     * world in-process under the same player UUIDs (§8.2). Jobs that
+     * survived into the next session would record old-world captures
+     * under the same UUIDs, so they are dropped here — no terminal reply
+     * (the session ended; the log line is the audit record, §25.3) with
+     * their job slots released. A dedicated server runs one world per
+     * process, so both steps are no-ops there. Server thread only, like
      * the tick handler above.
      */
     @SubscribeEvent
     public static void onServerStopped(ServerStoppedEvent event) {
+        for (OpJob job : ACTIVE_JOBS) {
+            job.dropAtServerStop();
+        }
+        ACTIVE_JOBS.clear();
         HistoryStore.INSTANCE.clear();
     }
 }
