@@ -152,7 +152,11 @@ is revised, entries fold into it and are removed here.
     inverse is successfully submitted, so a mid-batch pipeline rejection leaves the
     remaining entries in place, and a FAILED undo job re-records its consumed entry
     best-effort (an undo job otherwise records no history — redo retention is out of M3
-    scope; a revisit needs an ADR).
+    scope; a revisit needs an ADR). Issue #61's "the forward patch is retained for a
+    later redo (out of scope here)" is ambiguous; the M3 reading is that retention
+    lands together with redo: the issue's own test list carries no retention case, and
+    retention needs its own storage design and cap accounting (CL-5, the ADR-08 split)
+    that AGENTS.md reserves for an ADR.
   - **Atomic §8.3 check:** `/edit undo [n]` pre-checks EVERY entry's fingerprints against the
     current world before ANY entry is consumed or submitted. Any mismatch refuses the whole
     batch with the typed `E_CONFLICT` (§22.6) and the history stays intact — no partial undo.
