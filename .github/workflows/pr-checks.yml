@@ -202,3 +202,44 @@ jobs:
       - name: Deferred to the release pipeline
         run: |
           echo "dependency-review: lockfile-based review lands with the release pipeline (design doc §17.11)."
+
+  server-e2e:
+    name: server-e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Design doc §17.5 + AGENTS.md §Testing ("the dedicated-server side test
+    # runs on every PR"): the #48 headless end-to-end proof boots the modded
+    # dedicated server, runs /edit fill through the real command path and
+    # halts the JVM with the proof's exit code. Not in the issue #5
+    # required-context list yet — a full server boot is heavier than the
+    # unit lanes, so it reports first; promotion to required is a
+    # branch-protection change.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Headless end-to-end edit proof
+        shell: bash
+        env:
+          DELTA_DEV_E2E: '1'
+        run: |
+          set -o pipefail
+          ./gradlew :adapter:runServer --no-daemon 2>&1 | tee e2e.log
+      - name: Assert proof line
+        shell: bash
+        run: |
+          grep -q "E2E OK" e2e.log
+          if grep -q "E2E FAIL" e2e.log; then
+            echo "server-e2e: proof line reports failure" >&2
+            exit 1
+          fi
