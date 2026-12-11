@@ -14,9 +14,10 @@ import net.neoforged.neoforge.common.ModConfigSpec;
  * <p>Defaults come from core's {@link LimitDefaults} — the single source
  * of truth shared with {@code OpAdmission} (server: the canonical
  * constants behind {@code Limits.defaults()} and its unit tests) and the
- * network wire cap. The hard selection ceiling is enforced in core
- * ({@code Selection.MAX_SELECTION_VOLUME}); this config may only lower it
- * within the spec ranges (§4.6 backpressure, #47).</p>
+ * network wire cap. The hard ceilings — core's {@code
+ * Selection.MAX_SELECTION_VOLUME} and the fixed C2S wire cap — bound the
+ * spec ranges, so these knobs can only lower the defaults (§4.6
+ * backpressure, #47, #87).</p>
  */
 public final class DeltaConfig {
 
@@ -78,13 +79,15 @@ public final class DeltaConfig {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         builder.push("limits");
         MAX_SELECTION_BLOCKS = builder
-                .comment("Maximum selection volume in blocks (huge pastes are bounded by backpressure, #47).")
+                .comment("Maximum selection volume in blocks; the range tops out at core's hard "
+                        + "ceiling, so config can only lower it (backpressure, #47).")
                 .defineInRange("max_selection_blocks", LimitDefaults.MAX_SELECTION_BLOCKS,
-                        1, Integer.MAX_VALUE);
+                        1, LimitDefaults.MAX_SELECTION_BLOCKS);
         MAX_PARAMETER_BYTES = builder
-                .comment("Maximum op parameter bytes (network wire cap, re-checked at admission).")
+                .comment("Maximum op parameter bytes; the range tops out at the fixed C2S wire "
+                        + "cap, so config can only lower it (re-checked at admission, #87).")
                 .defineInRange("max_parameter_bytes", LimitDefaults.MAX_PARAMETER_BYTES,
-                        1, 65536);
+                        1, LimitDefaults.MAX_PARAMETER_BYTES);
         MAX_JOBS_PER_PLAYER = builder
                 .comment("Maximum concurrent jobs per player.")
                 .defineInRange("max_jobs_per_player", LimitDefaults.MAX_JOBS_PER_PLAYER,
