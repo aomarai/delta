@@ -15,14 +15,15 @@ import org.junit.jupiter.api.Test;
 /**
  * Every rejection path of the pure admission decision (#44, §22.6) plus
  * the accept path: one test per typed code, the check-order guarantees
- * (malformed before everything, permissions before resource caps), the
- * exclusive max-build-height boundary, and the bypass hooks.
+ * (malformed before everything, permissions before resource caps, the
+ * global cap before the per-player one), the exclusive max-build-height
+ * boundary, and the bypass hooks.
  *
- * <p>Volume cap: core caps constructible selections at 4M blocks (§20.12),
- * so admission's default cap is defense in depth against future uncapped
- * shapes — and the seam #47's config will drive (§26.1
- * {@code limits.max_selection_blocks}). The reachable "too large" path is
- * tested with a lowered {@link OpAdmission.Limits}.
+ * <p>Volume cap: core caps constructible selections at 2^28 ≈ 268M blocks
+ * (#47 — a generous guard, not a practical limit), so admission's default
+ * cap is defense in depth against future uncapped shapes — and the seam
+ * #47's config drives (DeltaConfig, §26.1 {@code limits.max_selection_blocks}). The
+ * reachable "too large" path is tested with a lowered {@link OpAdmission.Limits}.
  */
 class OpAdmissionTest {
 
@@ -35,18 +36,32 @@ class OpAdmissionTest {
             int typeId, int schemaVersion, Integer registeredSchemaVersion,
             Selection selection, int parameterBytes, int inFlightJobs, boolean rateLimited,
             OpAdmission.PlayerFacts player, OpAdmission.WorldFacts world) {
+        // activeJobs stays 0 (below the global cap); tests that drive the
+        // server-wide count use inputWithActiveJobs below.
         return new OpAdmission.Input(malformed, protocolVersion, typeId, schemaVersion,
-                registeredSchemaVersion, selection, parameterBytes, inFlightJobs, rateLimited,
-                player, world, OpAdmission.Limits.defaults());
+                registeredSchemaVersion, selection, parameterBytes, inFlightJobs, 0,
+                rateLimited, player, world, OpAdmission.Limits.defaults());
     }
 
     private static OpAdmission.Input inputWithLimits(OpAdmission.Limits limits,
             Selection selection, boolean bypassLimits) {
         return new OpAdmission.Input(false, PROTOCOL, FillOperation.TYPE_ID,
-                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, selection, 0, 0,
-                false,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, selection,
+                0, 0, 0, false,
                 new OpAdmission.PlayerFacts(1, false, false, true, bypassLimits, false),
                 overworld(), limits);
+    }
+
+    /**
+     * Input with an explicit server-wide active-job count — the global
+     * backpressure cap tests (#47, §4.6). Operator/creative, small
+     * selection, no other defects: only the caps under test can reject.
+     */
+    private static OpAdmission.Input inputWithActiveJobs(int activeJobs,
+            OpAdmission.Limits limits) {
+        return new OpAdmission.Input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0,
+                activeJobs, false, operatorCreative(), overworld(), limits);
     }
 
     private static OpAdmission.PlayerFacts operatorCreative() {
@@ -147,13 +162,13 @@ class OpAdmissionTest {
 
     @Test
     void selectionNearCoreConstructionCapPassesDefaultVolumeCheck() {
-        // Core caps constructible selections at 4M blocks (§20.12):
-        // 160 × 384 × 65 = 3,993,600 is the largest box that also fits the
-        // overworld's 384-layer build range. Admission's default cap matches
-        // that cap, so valid selections pass — the reachable "too large"
-        // path is the lowered-Limits test below, the seam #47's config
-        // will drive.
-        Selection nearCap = Selection.box(0, -64, 0, 159, 319, 64);
+        // Core caps constructible selections at 2^28 ≈ 268M blocks (#47:
+        // generous guard, not a practical limit). 836 × 384 × 836 =
+        // 268,376,064 sits just under the cap and fits the overworld's
+        // 384-layer build range. Admission's default cap matches that cap,
+        // so valid selections pass — the reachable "too large" path is the
+        // lowered-Limits test below, the seam #47's config drives.
+        Selection nearCap = Selection.box(0, -64, 0, 835, 319, 835);
         assertTrue(nearCap.volumeUpperBound() <= OpAdmission.MAX_SELECTION_BLOCKS,
                 "construction cap and admission cap must agree (§20.12)");
         assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
@@ -167,7 +182,8 @@ class OpAdmissionTest {
         // the volume check reachable with real, validated selections.
         Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
                 inputWithLimits(new OpAdmission.Limits(1_000L,
-                        OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER),
+                        OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER,
+                        OpAdmission.MAX_ACTIVE_JOBS),
                         SMALL, false));
         assertEquals(ErrorCode.E_TOO_LARGE, rejection.orElseThrow().code());
     }
@@ -176,7 +192,8 @@ class OpAdmissionTest {
     void bypassLimitsSkipsTheVolumeCheck() {
         Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
                 inputWithLimits(new OpAdmission.Limits(1_000L,
-                        OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER),
+                        OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER,
+                        OpAdmission.MAX_ACTIVE_JOBS),
                         SMALL, true));
         assertTrue(rejection.isEmpty(), "bypassLimits must skip the volume cap (M8 hook)");
     }
@@ -309,6 +326,63 @@ class OpAdmissionTest {
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0,
                 OpAdmission.MAX_JOBS_PER_PLAYER - 1, false,
                 operatorCreative(), overworld())).isEmpty());
+    }
+
+    @Test
+    void activeJobsAtCapAreBusy() {
+        // §4.6 global memory/backpressure cap: with the server-wide active
+        // job count at the cap, even a fresh player's request is refused
+        // with the typed busy code. Leak-free by construction — decide() is
+        // pure, and the handler returns before acquiring a slot or
+        // submitting work when admission rejects.
+        Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
+                inputWithActiveJobs(OpAdmission.MAX_ACTIVE_JOBS,
+                        OpAdmission.Limits.defaults()));
+        OpAdmission.Rejection r = rejection.orElseThrow();
+        assertEquals(ErrorCode.E_BUSY, r.code());
+        assertEquals("delta.op_rejected.e_busy", r.userMessageKey());
+    }
+
+    @Test
+    void activeJobsBelowCapAreAccepted() {
+        assertTrue(OpAdmission.decide(inputWithActiveJobs(
+                OpAdmission.MAX_ACTIVE_JOBS - 1, OpAdmission.Limits.defaults())).isEmpty());
+    }
+
+    @Test
+    void globalCapIsConfigurableLoweringItMakesTheCapReachable() {
+        // #47 exit criterion: limits adjust without code changes. The same
+        // active-job count that passes at the default cap (16) is refused
+        // when config lowers the cap below it — the handler builds Limits
+        // from delta-common.toml at request time.
+        OpAdmission.Limits lowered = new OpAdmission.Limits(OpAdmission.MAX_SELECTION_BLOCKS,
+                OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER, 2);
+        assertEquals(ErrorCode.E_BUSY,
+                OpAdmission.decide(inputWithActiveJobs(2, lowered)).orElseThrow().code());
+        assertTrue(OpAdmission.decide(inputWithActiveJobs(1, lowered)).isEmpty(),
+                "one job below the lowered cap is accepted");
+    }
+
+    @Test
+    void globalCapCheckOrderPermissionsThenBusyBeforeQuota() {
+        // A non-op at the global cap reports the permission failure first —
+        // the most fundamental problem wins (§22.6).
+        OpAdmission.Input nonOpAtCap = new OpAdmission.Input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillOperation.SCHEMA_VERSION, SMALL, 0, 0,
+                OpAdmission.MAX_ACTIVE_JOBS, false, nonOpSurvival(), overworld(),
+                OpAdmission.Limits.defaults());
+        assertEquals(ErrorCode.E_NOT_PERMITTED,
+                OpAdmission.decide(nonOpAtCap).orElseThrow().code());
+        // An operator at the global cap who is also rate-limited reports
+        // busy — server saturation before the per-player quota.
+        OpAdmission.Input opAtCapRateLimited = new OpAdmission.Input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillOperation.SCHEMA_VERSION, SMALL, 0, 0,
+                OpAdmission.MAX_ACTIVE_JOBS, true, operatorCreative(), overworld(),
+                OpAdmission.Limits.defaults());
+        assertEquals(ErrorCode.E_BUSY,
+                OpAdmission.decide(opAtCapRateLimited).orElseThrow().code());
     }
 
     @Test

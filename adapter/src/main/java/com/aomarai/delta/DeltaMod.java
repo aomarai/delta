@@ -9,6 +9,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
@@ -34,7 +35,10 @@ public class DeltaMod {
      * ModContainer automatically (§MDK constructor-injection pattern).
      */
     public DeltaMod(IEventBus modEventBus, ModContainer modContainer) {
-        // modContainer is reserved for config registration in later milestones.
+        // COMMON config (§26.1): the §4.6 backpressure limits in
+        // delta-common.toml are read at request time (#47), so tuning them
+        // needs no code change.
+        modContainer.registerConfig(ModConfig.Type.COMMON, DeltaConfig.SPEC, "delta-common.toml");
         modEventBus.addListener(this::commonSetup);
 
         // Register for server/game events we respond to directly (this class

@@ -1,5 +1,6 @@
 package com.aomarai.delta.server;
 
+import com.aomarai.delta.DeltaConfig;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,11 +22,22 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class RequestRateLimiter {
 
-    /** Shared instance the handler uses; tests build their own. */
-    public static final RequestRateLimiter INSTANCE = new RequestRateLimiter();
+    /**
+     * Lazily constructed shared instance (op handler + console path). The
+     * holder — not this class's initializer — builds it, so unit tests
+     * that instantiate with explicit parameters never trigger the config
+     * read in the production constructor (which would throw before config
+     * load); in production the first op request arrives long after config
+     * load, so the §26.1-configured rate applies from the first request.
+     */
+    private static final class Holder {
+        static final RequestRateLimiter INSTANCE = new RequestRateLimiter();
+    }
 
-    /** 5 requests per second → one token every 200 ms (§26.1). */
-    static final long DEFAULT_REFILL_INTERVAL_NANOS = 200_000_000L;
+    /** The shared, config-driven instance; tests build their own. */
+    public static RequestRateLimiter instance() {
+        return Holder.INSTANCE;
+    }
 
     /** Burst capacity: a full bucket lets 10 requests through at once. */
     static final int DEFAULT_BURST_CAPACITY = 10;
@@ -33,7 +45,7 @@ public final class RequestRateLimiter {
     /** Cap on tracked players; beyond it, idle buckets are evicted. */
     static final int DEFAULT_MAX_TRACKED_PLAYERS = 10_000;
 
-    /** A bucket untouched for an hour is evicted (§26.1 seam, #47 config). */
+    /** A bucket untouched for an hour is evicted (§26.1; named constant). */
     static final long DEFAULT_IDLE_EVICT_NANOS = 3_600_000_000_000L;
 
     private static final class Bucket {
@@ -52,10 +64,19 @@ public final class RequestRateLimiter {
     private final long idleEvictNanos;
     private final Map<UUID, Bucket> buckets = new ConcurrentHashMap<>();
 
-    /** Production defaults (§26.1 seeds; #47 makes them server config). */
+    /**
+     * Production parameters (§26.1). The refill cadence comes from server
+     * config at construction (#47: adjustable without a code change); the
+     * {@link #instance()} holder defers construction until the first op
+     * request — long after config load — and unit tests never construct
+     * it, so the config read never runs in a test JVM (where an unloaded
+     * config value throws). Burst capacity, tracking cap and eviction stay
+     * named constants (§26.1).
+     */
     public RequestRateLimiter() {
-        this(DEFAULT_REFILL_INTERVAL_NANOS, DEFAULT_BURST_CAPACITY,
-                DEFAULT_MAX_TRACKED_PLAYERS, DEFAULT_IDLE_EVICT_NANOS);
+        this(1_000_000_000L / DeltaConfig.REQUESTS_PER_SECOND.getAsInt(),
+                DEFAULT_BURST_CAPACITY, DEFAULT_MAX_TRACKED_PLAYERS,
+                DEFAULT_IDLE_EVICT_NANOS);
     }
 
     /** Test seam: every threshold explicit, no clock reads inside. */

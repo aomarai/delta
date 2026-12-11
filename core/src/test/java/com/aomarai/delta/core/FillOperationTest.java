@@ -170,14 +170,15 @@ class FillOperationTest {
 
     @Test
     void largeSelectionStaysWithinCaps() {
-        // 64x64x64 = 262144 blocks < 4M cap; bulk + partial paths together.
+        // 64x64x64 = 262144 blocks, far under the 2^28 cap; bulk + partial paths together.
         FillOperation op = new FillOperation(stone(),
                 Selection.box(0, 0, 0, 63, 63, 63), 3L);
         Patch patch = op.toPatch();
         assertTrue(patch.sections().size() >= 16);
-        // Over-cap selections are rejected at construction, before any op.
+        // Over-cap selections are rejected at construction, before any op:
+        // 65536 x 65536 x 64 ~ 2.7e11 > 2^28.
         assertThrows(DeltaException.class,
-                () -> Selection.box(0, 0, 0, 1599, 3999, 0));
+                () -> Selection.box(0, 0, 0, 65535, 65535, 63));
     }
 
     @Test

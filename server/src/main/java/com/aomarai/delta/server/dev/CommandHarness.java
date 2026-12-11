@@ -1,6 +1,7 @@
 package com.aomarai.delta.server.dev;
 
 import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.server.OpScheduler;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
@@ -20,9 +21,9 @@ import org.slf4j.Logger;
  * Dev-world proof harness for the #46 command surface (§19.5; the basis of
  * #48's headless e2e test): executes {@code /edit fill}, {@code /edit status}
  * and {@code /edit cancel} through the real brigadier dispatcher from a
- * console {@link CommandSourceStack}, verifies every position of the fill
- * reads back as the target block, and logs the reply sequence — one run, no
- * client.
+ * console {@link CommandSourceStack}, waits for the budgeted multi-tick
+ * fill job (#47) to drain the scheduler, verifies every position reads back
+ * as the target block, and logs the result — one run, no client.
  *
  * <p>Property-gated dev scaffolding (system property
  * {@code delta.dev.commands} or env {@code DELTA_DEV_COMMANDS}; registered by
@@ -51,6 +52,9 @@ public final class CommandHarness {
     private static final int MAX_Z = 12;
     private static final int EXPECTED_BLOCKS = 729;
 
+    /** Tick budget to wait for the fill job to finish before verifying. */
+    private static final int WAIT_TIMEOUT_TICKS = 200;
+
     /** The commands under proof (§19.5): vanilla /fill syntax, console source. */
     private static final String FILL_COMMAND = "edit fill 4 -59 4 12 -51 12 minecraft:gold_block";
     private static final String STATUS_COMMAND = "edit status";
@@ -58,7 +62,11 @@ public final class CommandHarness {
 
     private MinecraftServer server;
     private ServerLevel level;
-    private int phase; // 0 = execute + verify, 1 = halt
+    private int phase; // 0 = execute commands, 1 = await job completion, 2 = halt
+    private int waitTicks;
+    private int fillRc;
+    private int statusRc;
+    private int cancelRc;
     private boolean ok;
 
     @SubscribeEvent
@@ -70,25 +78,43 @@ public final class CommandHarness {
 
     @SubscribeEvent
     public void onTick(ServerTickEvent.Post event) {
-        if (phase == 0) {
-            run();
-            phase = 1;
-        } else {
-            // One extra tick so the run's log lines land and the tick
-            // completes before halting (FillApplyHarness's documented
-            // shutdown-deadlock rationale).
-            Runtime.getRuntime().halt(ok ? 0 : 1);
+        switch (phase) {
+            case 0 -> {
+                // A dispatch error fast-forwards to halt next tick — there
+                // is no job to wait for.
+                phase = run() ? 1 : 2;
+            }
+            case 1 -> {
+                // Since #47 the fill applies as a budgeted multi-tick job:
+                // wait for the scheduler to drain before verifying.
+                if (OpScheduler.activeCount() == 0) {
+                    verify();
+                    phase = 2;
+                } else if (++waitTicks > WAIT_TIMEOUT_TICKS) {
+                    LOGGER.error("COMMANDHARNESS FAIL: fill job still active after {} ticks",
+                            waitTicks);
+                    ok = false;
+                    phase = 2;
+                }
+            }
+            default -> {
+                // One extra tick so the run's log lines land and the tick
+                // completes before halting (FillApplyHarness's documented
+                // shutdown-deadlock rationale).
+                Runtime.getRuntime().halt(ok ? 0 : 1);
+            }
         }
     }
 
-    private void run() {
+    /**
+     * Executes the three commands under proof. Returns false on a dispatch
+     * error (the run halts next tick — there is no job to wait for).
+     */
+    private boolean run() {
         level.getChunk(0, 0); // synchronous load, setup phase
         CommandSourceStack source = new CommandSourceStack(server, Vec3.ZERO, Vec2.ZERO, level,
                 LevelBasedPermissionSet.OWNER, "DeltaHarness",
                 Component.literal("DeltaHarness"), server, null);
-        int fillRc;
-        int statusRc;
-        int cancelRc;
         try {
             fillRc = server.getCommands().getDispatcher().execute(FILL_COMMAND, source);
             statusRc = server.getCommands().getDispatcher().execute(STATUS_COMMAND, source);
@@ -96,8 +122,13 @@ public final class CommandHarness {
         } catch (CommandSyntaxException e) {
             LOGGER.error("COMMANDHARNESS FAIL dispatch: {}", e.getMessage());
             ok = false;
-            return;
+            return false;
         }
+        return true;
+    }
+
+    /** Verifies every fill position after the scheduler has drained the job. */
+    private void verify() {
         int mismatches = 0;
         BlockPos firstMismatch = null;
         for (int x = MIN_X; x <= MAX_X; x++) {

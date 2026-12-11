@@ -1,0 +1,83 @@
+package com.aomarai.delta;
+
+import net.neoforged.neoforge.common.ModConfigSpec;
+
+/**
+ * Delta COMMON server config (§26.1). Registered by {@link DeltaMod} as
+ * {@code delta-common.toml}. Admission limits are read at <em>use time</em>
+ * (per request) — editing the file changes them without a code change and
+ * without a restart (#47 exit criterion). The request-rate seed is read
+ * when the rate limiter is first constructed (first op); editing it takes
+ * effect on restart.
+ *
+ * <p>Defaults mirror the named constants in
+ * {@code com.aomarai.delta.server.OpAdmission} — the canonical values used
+ * by {@code OpAdmission.Limits.defaults()} in unit tests. The two must stay
+ * in sync; the adapter cannot compile-depend on the server module, so they
+ * are literal here. The hard selection ceiling is enforced in core
+ * ({@code Selection.MAX_SELECTION_VOLUME}); this config may only lower it
+ * (§4.6 backpressure, #47).</p>
+ */
+public final class DeltaConfig {
+
+    /**
+     * Maximum selection volume in blocks (§26.1 {@code limits.max_selection_blocks}).
+     * Default 2^28 — huge pastes are bounded by memory backpressure rather than
+     * a small hard cap (#47); matches {@code OpAdmission.MAX_SELECTION_BLOCKS}.
+     */
+    public static final ModConfigSpec.IntValue MAX_SELECTION_BLOCKS;
+
+    /**
+     * Maximum op parameter bytes (§26.1). Default 8192 — matches
+     * {@code DeltaProtocol.MAX_C2S_PAYLOAD_BYTES} (the network wire cap,
+     * re-checked at admission so the codec and admission can never disagree).
+     */
+    public static final ModConfigSpec.IntValue MAX_PARAMETER_BYTES;
+
+    /**
+     * Maximum concurrent jobs per player (§26.1 {@code limits.max_jobs_per_player}
+     * = 4). Matches {@code OpAdmission.MAX_JOBS_PER_PLAYER}.
+     */
+    public static final ModConfigSpec.IntValue MAX_JOBS_PER_PLAYER;
+
+    /**
+     * Maximum concurrent jobs server-wide — the global memory/backpressure cap
+     * for queued patches (§4.6, §26.1). Default 16 (= 4 fully-loaded players at
+     * the per-player cap). Matches {@code OpAdmission.MAX_ACTIVE_JOBS}.
+     */
+    public static final ModConfigSpec.IntValue MAX_ACTIVE_JOBS;
+
+    /**
+     * Requests per second per player (§26.1 {@code limits.requests_per_second}).
+     * Default 5 → one token every 200 ms; drives the {@code RequestRateLimiter}
+     * refill cadence (#47).
+     */
+    public static final ModConfigSpec.IntValue REQUESTS_PER_SECOND;
+
+    /** The spec {@link DeltaMod} registers; produces {@code delta-common.toml}. */
+    public static final ModConfigSpec SPEC;
+
+    static {
+        ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
+        builder.push("limits");
+        MAX_SELECTION_BLOCKS = builder
+                .comment("Maximum selection volume in blocks (huge pastes are bounded by backpressure, #47).")
+                .defineInRange("max_selection_blocks", 1 << 28, 1, Integer.MAX_VALUE);
+        MAX_PARAMETER_BYTES = builder
+                .comment("Maximum op parameter bytes (network wire cap, re-checked at admission).")
+                .defineInRange("max_parameter_bytes", 8192, 1, 65536);
+        MAX_JOBS_PER_PLAYER = builder
+                .comment("Maximum concurrent jobs per player.")
+                .defineInRange("max_jobs_per_player", 4, 1, 64);
+        MAX_ACTIVE_JOBS = builder
+                .comment("Maximum concurrent jobs server-wide (global memory cap for queued patches).")
+                .defineInRange("max_active_jobs", 16, 1, 256);
+        REQUESTS_PER_SECOND = builder
+                .comment("Requests per second per player (token-bucket refill rate).")
+                .defineInRange("requests_per_second", 5, 1, 1000);
+        builder.pop();
+        SPEC = builder.build();
+    }
+
+    private DeltaConfig() {}
+}

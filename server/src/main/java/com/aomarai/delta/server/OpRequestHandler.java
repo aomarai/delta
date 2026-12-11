@@ -1,5 +1,6 @@
 package com.aomarai.delta.server;
 
+import com.aomarai.delta.DeltaConfig;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SOpRequest;
@@ -11,6 +12,8 @@ import com.aomarai.delta.server.OpAdmission.PlayerFacts;
 import com.aomarai.delta.server.OpAdmission.Rejection;
 import com.aomarai.delta.server.OpAdmission.WorldFacts;
 import java.util.Optional;
+import java.util.function.Consumer;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -21,6 +24,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.AABB;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /**
@@ -30,8 +34,9 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
  * facts (identity from the connection, never from the packet — §hard rule
  * 4), consume a rate-limit token, decide, then either audit-log + reject
  * with a typed code (§22.6, §25.3) or hand the admitted request to
- * {@link OpPipeline}, which plans, applies and completes the op in a
- * single server-thread tick (§4.1, §4.3, §21.11).
+ * {@link OpPipeline}, which plans synchronously and submits a budgeted
+ * multi-tick job (#47) that applies and completes the op across server
+ * ticks (§4.1, §4.3, §21.11).
  *
  * <p>Everything the decision needs is gathered BEFORE any reply or job
  * slot: bounds, permissions and world geometry are checked before
@@ -47,7 +52,7 @@ public final class OpRequestHandler {
      */
     private static final ProtectionProvider PROTECTION = ProtectionProvider.ALLOW_ALL;
 
-    /** Stateless single-tick apply pipeline (#45); shared by all requests. */
+    /** Stateless multi-tick apply pipeline (#45, re-scoped #47); shared. */
     private static final OpPipeline PIPELINE = new OpPipeline();
 
     private OpRequestHandler() {}
@@ -71,9 +76,10 @@ public final class OpRequestHandler {
         // The token is consumed on arrival regardless of the outcome
         // (§26.1): a flooding client cannot bank idle time for a later
         // burst. Single-writer on the main thread; clock passed in (§21.9).
-        boolean rateLimited = !RequestRateLimiter.INSTANCE.tryConsume(
+        boolean rateLimited = !RequestRateLimiter.instance().tryConsume(
                 player.getUUID(), System.nanoTime());
         int inFlightJobs = JobTracker.INSTANCE.inFlight(player.getUUID());
+        int activeJobs = OpScheduler.activeCount();
 
         Input input = new Input(
                 payload.malformed(),
@@ -84,28 +90,57 @@ public final class OpRequestHandler {
                 payload.selection(),
                 payload.parameters().length,
                 inFlightJobs,
+                activeJobs,
                 rateLimited,
                 playerFacts,
                 worldFacts,
-                Limits.defaults());
+                limitsFromConfig());
         Optional<Rejection> rejection = OpAdmission.decide(input);
         if (rejection.isPresent()) {
             reject(player, context, payload, input, rejection.get());
             return;
         }
 
-        // Accepted — audit the request (§25.3), then run the single-tick
-        // pipeline under the job slot so the in-flight cap sees real
-        // occupancy (§4.1). The pipeline replies accepted → progress →
-        // completed, or a typed rejection on any plan/apply failure.
+        // Accepted — audit the request (§25.3), then hand it to the pipeline,
+        // which plans synchronously and submits a budgeted multi-tick job
+        // (#47). The job owns the job slot (acquired at submission, released
+        // on completion or failure), so the in-flight cap sees real
+        // occupancy across ticks (§4.1). Deferred replies go through
+        // PacketDistributor on the player connection — context::reply is
+        // only valid during this handler call and must never be captured
+        // across the job's lifetime.
         logAccepted(player, payload);
-        long requestId = payload.requestId();
-        JobTracker.INSTANCE.acquire(player.getUUID());
-        try {
-            PIPELINE.execute(player.level(), payload, context::reply);
-        } finally {
-            JobTracker.INSTANCE.release(player.getUUID());
-        }
+        PIPELINE.execute(player.level(), payload, deferredReply(player), player.getUUID());
+    }
+
+    /**
+     * Reply channel that stays valid across the job's lifetime: sends each
+     * payload to the player via {@link PacketDistributor}. Never throws — a
+     * huge job can outlive the session, and a failed send (disconnect) must
+     * not fail the job or leak its job slot.
+     */
+    private static Consumer<CustomPacketPayload> deferredReply(ServerPlayer player) {
+        return payload -> {
+            try {
+                PacketDistributor.sendToPlayer(player, payload);
+            } catch (RuntimeException e) {
+                DeltaMod.LOGGER.debug("Dropped Delta reply (connection closed)", e);
+            }
+        };
+    }
+
+    /**
+     * Builds admission limits from server config at request time (§26.1).
+     * Config is loaded by the time a request arrives; values are read here
+     * rather than cached so file edits take effect on the next request
+     * (#47: limits adjustable without a code change).
+     */
+    static Limits limitsFromConfig() {
+        return new Limits(
+                DeltaConfig.MAX_SELECTION_BLOCKS.getAsInt(),
+                DeltaConfig.MAX_PARAMETER_BYTES.getAsInt(),
+                DeltaConfig.MAX_JOBS_PER_PLAYER.getAsInt(),
+                DeltaConfig.MAX_ACTIVE_JOBS.getAsInt());
     }
 
     // --- fact gathering (the only MC-facing part of the pipeline) ---

@@ -153,18 +153,20 @@ public final class EditCommands {
                     OpRequestHandler.worldFacts(source.getLevel(), selection, player);
             int inFlightJobs =
                     player != null ? JobTracker.INSTANCE.inFlight(player.getUUID()) : 0;
+            int activeJobs = OpScheduler.activeCount();
             // The token is consumed on arrival regardless of the outcome
             // (§26.1); the console is exempt — the trusted operator channel
             // (§19.5). Single-writer on the main thread; clock passed in.
             boolean rateLimited = player != null
-                    && !RequestRateLimiter.INSTANCE.tryConsume(
+                    && !RequestRateLimiter.instance().tryConsume(
                             player.getUUID(), System.nanoTime());
             long requestId = NEXT_REQUEST_ID.incrementAndGet();
+            Limits limits = OpRequestHandler.limitsFromConfig();
             Input input = new Input(false, DeltaProtocol.PROTOCOL_VERSION,
                     FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
                     ServerOperations.REGISTRY.schemaVersionOf(FillOperation.TYPE_ID),
-                    selection, parameters.length, inFlightJobs, rateLimited, playerFacts,
-                    worldFacts, Limits.defaults());
+                    selection, parameters.length, inFlightJobs, activeJobs, rateLimited,
+                    playerFacts, worldFacts, limits);
             Optional<Rejection> rejection = OpAdmission.decide(input);
             if (rejection.isPresent()) {
                 logRejected(source, requestId, input, rejection.get());
@@ -266,22 +268,22 @@ public final class EditCommands {
         }
     }
 
-    /** Runs the single-tick pipeline under the job slot for players (§4.1). */
+    /**
+     * Runs the pipeline for players (§4.1). The pipeline plans
+     * synchronously and submits a budgeted multi-tick job (#47). The job
+     * owns the job slot (acquired at submission, released on completion or
+     * failure), so there is no per-call slot management here.
+     */
     private static void runPipeline(CommandSourceStack source, ServerPlayer player,
             C2SOpRequest request) {
         Consumer<CustomPacketPayload> reply = payload -> feedbackPayload(source, payload);
         if (player == null) {
             // Console: no job slot and no rate token — the trusted operator
             // channel (§19.5).
-            PIPELINE.execute(source.getLevel(), request, reply);
+            PIPELINE.execute(source.getLevel(), request, reply, null);
             return;
         }
-        JobTracker.INSTANCE.acquire(player.getUUID());
-        try {
-            PIPELINE.execute(source.getLevel(), request, reply);
-        } finally {
-            JobTracker.INSTANCE.release(player.getUUID());
-        }
+        PIPELINE.execute(source.getLevel(), request, reply, player.getUUID());
     }
 
     /** The acting player, or null for the console (§19.5). */
