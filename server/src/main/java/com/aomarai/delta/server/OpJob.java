@@ -11,6 +11,7 @@ import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2CProgress;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -20,12 +21,14 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
 
 /**
  * One admitted operation applied across server ticks under the shared
@@ -36,11 +39,16 @@ import net.minecraft.world.level.chunk.LevelChunk;
  * the suppress-then-batch fix-up semantics (§4.3) while bounding memory to
  * one tick's changes instead of the whole patch.
  *
- * <p>Chunk loading is progressive (#47): a section's chunk column is loaded
- * on demand as the job reaches it, replacing the old plan-time
- * {@link ErrorCode#E_UNLOADED} reject — the load is budgeted between
- * sections and a chunk that still cannot load fails the job with a typed
- * rejection (the only post-acceptance failure channel, §22.6).
+ * <p>Chunk loading is progressive (#47) and budget-safe (#69): a section's
+ * chunk column is loaded on demand as the job reaches it, never blocking
+ * the tick on a synchronous load (§21.13 — a cold column costs up to ~1 s,
+ * Spike B finding #6). A column that is not FULL yet gets a job-scoped
+ * load ticket and the job parks on it, resuming from the same section
+ * cursor when the column reaches FULL. A column that still cannot load
+ * within the park timeout fails the job with a typed
+ * {@link ErrorCode#E_UNLOADED} (§22.6, the only post-acceptance failure
+ * channel). Tickets are released when the job ends, completion and
+ * failure alike.
  *
  * <p>Two modes (#61): a forward job captures the inverse of what it
  * writes; an undo job ({@link #forUndo}) applies a captured inverse and
@@ -60,6 +68,17 @@ final class OpJob {
      * extends this per-unit seam (§4.1 step 4, §21.5).
      */
     record ChangedBlock(BlockPos pos, BlockState before, BlockState after) {}
+
+    /**
+     * How long a job may park on one column before failing with the typed
+     * {@link ErrorCode#E_UNLOADED} (#69). Origin: Spike B finding #6 —
+     * synchronous loads cost p50 360–385 ms and p99 700–950 ms per column
+     * on a cold world, and the async pipeline shares that generation
+     * cost; 5 s is generous. A named constant per AGENTS.md (limits and
+     * budgets carry a comment explaining their origin); no §26.1 config
+     * key until the #70 benchmark says one is needed.
+     */
+    static final long CHUNK_PARK_TIMEOUT_NANOS = 5_000_000_000L;
 
     private final Level level;
     private final long requestId;
@@ -91,6 +110,15 @@ final class OpJob {
     private long lastReported; // blocksDone at the last progress send
     private long lastProgressNanos;
     private boolean historyRecorded; // recordHistory runs at most once per job
+    /**
+     * Chunk columns this job has ticketed to drive their async load (#69,
+     * §21.13). The cursor is sequential, so a job parks on one column at a
+     * time; the set bounds what a job leaves behind and what release
+     * removes.
+     */
+    private final HashSet<ChunkPos> ticketedColumns = new HashSet<>();
+    /** nanoTime when the current park began; 0 = not parked (#69). */
+    private long parkedSinceNanos;
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal) {
@@ -138,11 +166,13 @@ final class OpJob {
 
     /**
      * Advances the job under the shared tick deadline. Applies whole
-     * sections until the deadline or the patch is exhausted, flushing this
-     * tick's client fix-ups either way, and streams throttled progress.
+     * sections until the deadline, the patch is exhausted, or the job
+     * parks on an async chunk load (#69), flushing this tick's client
+     * fix-ups either way, and streams throttled progress.
      *
      * @return true when the job is finished — completed or failed, with the
-     *         terminal reply sent and the job slot released
+     *         terminal reply sent and the job slot released; false when it
+     *         yielded (deadline or park) and resumes next tick
      */
     boolean advance(long deadlineNanos) {
         List<ChangedBlock> tickChanges = new ArrayList<>();
@@ -155,7 +185,15 @@ final class OpJob {
                     return false; // yield; resume next tick, slot stays held
                 }
                 SectionDelta unit = sections.get(cursor);
-                ensureChunkLoaded(unit);
+                if (!ensureChunkLoaded(unit)) {
+                    // Parked on the async chunk load (#69, §21.13): the
+                    // park consumes no budget — the deadline-yield shape
+                    // above, minus the deadline. tickChanges may hold
+                    // entries from sections applied earlier this tick.
+                    flush(tickChanges);
+                    sendProgressIfDue(false);
+                    return false;
+                }
                 applyUnit(unit, states, tickChanges); // counts its own writes
                 cursor++;
             }
@@ -183,6 +221,9 @@ final class OpJob {
             OpPipeline.reject(reply, requestId, ErrorCode.E_INTERNAL);
         } finally {
             if (finished) {
+                // §21.13: tickets live for the job's duration — released on
+                // completion and on failure alike, before the slot.
+                releaseTickets();
                 release();
             }
         }
@@ -190,21 +231,60 @@ final class OpJob {
     }
 
     /**
-     * Ensures the section's chunk column is loaded, blocking on a synchronous
-     * load when it is not (the harness-proven {@link Level#getChunk} path).
-     * Throws {@link ErrorCode#E_UNLOADED} if the chunk still cannot load.
+     * Makes the section's chunk column available for its writes (#69,
+     * §21.13). A FULL column applies directly; a cold column gets a
+     * job-scoped load ticket that drives the distance manager's async load
+     * pipeline and the job parks — resuming from the same cursor when the
+     * column reaches FULL, never blocking the tick on a synchronous load
+     * (Spike B finding #6: up to ~1 s per column on a cold world). A column
+     * that still cannot load within {@link #CHUNK_PARK_TIMEOUT_NANOS} fails
+     * the job with the typed {@link ErrorCode#E_UNLOADED} (§22.6, the only
+     * post-acceptance failure channel).
+     *
+     * @return true when the column is FULL and the section may apply; false
+     *         when the job parked on this column this tick
      */
-    private void ensureChunkLoaded(SectionDelta unit) {
+    private boolean ensureChunkLoaded(SectionDelta unit) {
         int chunkX = unit.sectionX();
         int chunkZ = unit.sectionZ();
-        if (level.getChunkSource().getChunkNow(chunkX, chunkZ) != null) {
-            return; // already FULL
+        ServerChunkCache cache = (ServerChunkCache) level.getChunkSource();
+        if (cache.getChunkNow(chunkX, chunkZ) != null) {
+            parkedSinceNanos = 0L;
+            return true; // already FULL
         }
-        LevelChunk loaded = level.getChunk(chunkX, chunkZ);
-        if (loaded == null) {
+        ChunkPos column = new ChunkPos(chunkX, chunkZ);
+        if (ticketedColumns.add(column)) {
+            // First park on this column: the ticket drives the load
+            // pipeline; start the timeout clock.
+            cache.addTicketWithRadius(LoadTicketHolder.INSTANCE, column, 0);
+            parkedSinceNanos = System.nanoTime();
+            return false;
+        }
+        if (System.nanoTime() - parkedSinceNanos > CHUNK_PARK_TIMEOUT_NANOS) {
             throw new DeltaException(ErrorCode.E_UNLOADED,
                     "chunk (" + chunkX + ", " + chunkZ + ") could not be loaded");
         }
+        return false; // still loading; the park consumes no budget
+    }
+
+    /**
+     * Removes every ticket this job added (#69). Tickets live for the job's
+     * duration — released from {@link #advance}'s finally block, so
+     * completion and failure alike free them. They are NOT released in
+     * {@link #dropAtServerStop}: the tickets live in the level's
+     * TicketStorage (no FLAG_PERSIST → never persisted), die with the
+     * world, and calling into a stopping level's distance manager would
+     * only risk a shutdown race.
+     */
+    private void releaseTickets() {
+        if (ticketedColumns.isEmpty()) {
+            return;
+        }
+        ServerChunkCache cache = (ServerChunkCache) level.getChunkSource();
+        for (ChunkPos column : ticketedColumns) {
+            cache.removeTicketWithRadius(LoadTicketHolder.INSTANCE, column, 0);
+        }
+        ticketedColumns.clear();
     }
 
     /** Client fix-up (§4.3): batch this tick's writes so clients see one
@@ -446,7 +526,9 @@ final class OpJob {
      * left to reply on. The slot is still released (§AGENTS.md rule 8:
      * every unit of work has a failure path that releases resources) and
      * the log line is the audit record (§25.3). No history is recorded:
-     * the capture belongs to the stopped world.
+     * the capture belongs to the stopped world. The load tickets are NOT
+     * removed here (#69): they live in the stopping level's TicketStorage
+     * and die with the world.
      */
     void dropAtServerStop() {
         DeltaMod.LOGGER.info("Delta job dropped at server stop: requestId={} owner={}",
@@ -474,5 +556,31 @@ final class OpJob {
         if (owner != null) {
             JobTracker.INSTANCE.release(owner);
         }
+    }
+
+    /**
+     * Holder for the job-scoped chunk-load ticket (#69, §21.13).
+     * FLAG_LOADING drives the distance manager's async load pipeline — the
+     * same listener a player approach uses — so the column loads without a
+     * blocking synchronous call; FLAG_SIMULATION matches the proven FORCED
+     * behaviour of applying a section. FLAG_PERSIST is deliberately
+     * excluded: a job ticket must never outlive the job (a crash mid-job
+     * would otherwise leave permanently force-loaded columns). The public
+     * constructor is the supported seam for an unregistered type:
+     * behaviour is derived from the flags, and no codec exists without
+     * FLAG_PERSIST.
+     *
+     * <p>An initialization-on-demand holder, not an eager constant:
+     * touching {@link TicketType} — its constants or its constructor —
+     * runs its static initializer, which registers the built-in ticket
+     * types against {@code BuiltInRegistries}. A unit test fabricating a
+     * job without the Minecraft runtime (TickMetricsTest's queue seams)
+     * must not pay for that bootstrap; the holder initializes on the
+     * first park, on the server thread only (§AGENTS.md), where the
+     * registries are live.
+     */
+    private static final class LoadTicketHolder {
+        static final TicketType INSTANCE = new TicketType(TicketType.NO_TIMEOUT,
+                TicketType.FLAG_LOADING | TicketType.FLAG_SIMULATION);
     }
 }
