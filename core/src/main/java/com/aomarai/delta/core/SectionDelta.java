@@ -154,6 +154,21 @@ public final class SectionDelta {
         return body.clone();
     }
 
+    // Package-private raw accessors for Patch: no defensive clones in the
+    // validation, write and invert loops (arrays are never handed out or
+    // mutated; mirrors BlockDescriptor.rawPropertyKeys).
+    int[] rawStates() {
+        return localStates;
+    }
+
+    int[] rawLocalToDescriptor() {
+        return localToDescriptor;
+    }
+
+    byte[] rawBody() {
+        return body;
+    }
+
     /** True when every position is KEEP. */
     public boolean isAllKeep() {
         for (int s : localStates) {
@@ -166,23 +181,42 @@ public final class SectionDelta {
 
     // --- encoding selection and codecs (package-private for Patch) ---
 
+    /**
+     * Hoisted {@code Encoding.values()}: the JDK allocates a fresh array
+     * per call. Private and reached only through the indexed accessors —
+     * handing the shared array to package code would let any caller
+     * rewrite an entry and silently change how every later patch decodes.
+     */
+    private static final Encoding[] ENCODING_VALUES = Encoding.values();
+
+    /** Number of declared encodings — the decode-cheap order is contract. */
+    static int encodingCount() {
+        return ENCODING_VALUES.length;
+    }
+
+    /** The encoding at the given ordinal; never exposes or mutates the array. */
+    static Encoding encodingAt(int ordinal) {
+        return ENCODING_VALUES[ordinal];
+    }
+
     static Encoding chooseEncoding(int[] states, int localSize) {
         // RLE/SPARSE/DENSE are always encodable, so at least one candidate
         // exists; track the winning ordinal to keep the result non-null.
         int bestOrdinal = -1;
         int bestSize = Integer.MAX_VALUE;
-        Encoding[] candidates = Encoding.values(); // declared in decode-cheap order
-        for (int i = 0; i < candidates.length; i++) {
-            if (!isEncodable(candidates[i], states, localSize)) {
+        int count = encodingCount(); // ENCODING_VALUES is in decode-cheap order
+        for (int i = 0; i < count; i++) {
+            Encoding candidate = encodingAt(i);
+            if (!isEncodable(candidate, states, localSize)) {
                 continue;
             }
-            int size = bodySize(candidates[i], states, localSize);
+            int size = bodySize(candidate, states, localSize);
             if (size < bestSize) {
                 bestSize = size;
                 bestOrdinal = i;
             }
         }
-        return candidates[bestOrdinal];
+        return encodingAt(bestOrdinal);
     }
 
     private static boolean isEncodable(Encoding e, int[] states, int localSize) {
