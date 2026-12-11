@@ -110,7 +110,7 @@ public final class FillApplyHarness {
                 0L, 0, EXPECTED_BLOCKS);
         // owner = null: the harness job holds no JobTracker slot (console-like
         // trusted channel), so it cannot interact with the in-flight cap.
-        new OpPipeline().execute(level, request, replies::add, null);
+        OpPipeline.execute(level, request, replies::add, null);
         phase = 1;
     }
 

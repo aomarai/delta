@@ -52,9 +52,6 @@ public final class OpRequestHandler {
      */
     private static final ProtectionProvider PROTECTION = ProtectionProvider.ALLOW_ALL;
 
-    /** Stateless multi-tick apply pipeline (#45, re-scoped #47); shared. */
-    private static final OpPipeline PIPELINE = new OpPipeline();
-
     private OpRequestHandler() {}
 
     public static void handle(C2SOpRequest payload, IPayloadContext context) {
@@ -111,7 +108,7 @@ public final class OpRequestHandler {
         // across the job's lifetime.
         OpAudit.accepted("", player.getUUID().toString(), player.getName().getString(),
                 payload.requestId(), payload);
-        PIPELINE.execute(player.level(), payload, deferredReply(player), player.getUUID());
+        OpPipeline.execute(player.level(), payload, deferredReply(player), player.getUUID());
     }
 
     /**
