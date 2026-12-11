@@ -125,8 +125,12 @@ public final class TickMetrics {
         rejections.merge(code, 1L, Long::sum);
     }
 
-    /** World-lifetime scope (#60, CL-3): metrics reset with history. */
-    void clear() {
+    /**
+     * World-lifetime scope (#60, CL-3): metrics reset with history.
+     * Public seam (#70): the benchmark harness resets at dispatch so the
+     * windows hold job-only samples.
+     */
+    public void clear() {
         lastExitNanos = Long.MIN_VALUE;
         tickWithEditWindow.clear();
         tickIdleWindow.clear();

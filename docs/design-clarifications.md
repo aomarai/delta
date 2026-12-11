@@ -240,13 +240,36 @@ is revised, entries fold into it and are removed here.
   later milestone. The adaptive budget's min/max keys and clamp math are enabled once the
   benchmark-tuned defaults exist (§21.10)."
 
+## CL-8 — Cancellation is deferred; the release hook covers every terminal path (§21.15, §21.13)
+
+- **Design text:** §21.15 defines cooperative cancellation of a running job; §21.13 says jobs
+  hold load tickets for the duration and release them on completion, cancellation and failure.
+- **Gap:** The design assumes a cancellation path exists to release job-owned tickets; the
+  implementation has none — cancellation is not part of any shipped milestone's scope.
+- **What went wrong:** The #69 review (Sourcery) asked `OpJob` to "release tickets on
+  cancellation" — there was no cancellation path to hook into.
+- **Resolved contract:** Cancellation is unimplemented (M2 stub): `/edit cancel` parses the job
+  id, writes the audit entry, and ignores it (`EditCommands.cancel`, documented as a stub in
+  M2). Ticket release is centralized in `OpJob.releaseTickets()`, called from `advance()`'s
+  finally block, which covers every terminal path that exists today: completion, typed
+  `DeltaException`, and unexpected `RuntimeException`. Column tickets are refcounted across
+  jobs (shared pins, PR #73 fixup): each job holds only its own shares, so a future
+  cancellation drops exactly those shares and never a co-located job's pin. When §21.15 lands,
+  cancellation ends jobs through the same finally hook (or drops their shares explicitly); the
+  refcounting makes either safe.
+- **Implementation:** `OpJob.releaseTickets` / `COLUMN_TICK_REFS` (`server`, #69/PR #73);
+  `EditCommands.cancel` stub.
+- **Suggested design text (§21.15):** "Cooperative cancellation ends a job through the same
+  release hook as completion and failure. Shared column tickets are refcounted, so a cancelled
+  job releases only its own shares."
+
 ## Register cross-references
 
 - **ADR-08** (history persistence default and retention): split — retention concretized by CL-3
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1, CL-4, CL-6 and CL-7 deliberately carry no ADR:** they clarify existing design text
-  (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3 and the §26.4/§21.10 milestone scope respectively)
-  rather than choosing between alternatives — ADRs record *new decisions* per AGENTS.md. If a
-  future milestone revisits any of these policies, the revisit gets an ADR.
+- **CL-1, CL-4, CL-6, CL-7 and CL-8 deliberately carry no ADR:** they clarify existing design
+  text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10 and §21.15/§21.13 milestone
+  scopes respectively) rather than choosing between alternatives — ADRs record *new decisions*
+  per AGENTS.md. If a future milestone revisits any of these policies, the revisit gets an ADR.
