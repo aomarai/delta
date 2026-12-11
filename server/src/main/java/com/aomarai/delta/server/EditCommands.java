@@ -177,14 +177,16 @@ public final class EditCommands {
                     playerFacts, worldFacts, limits);
             Optional<Rejection> rejection = OpAdmission.decide(input);
             if (rejection.isPresent()) {
-                logRejected(source, requestId, input, rejection.get());
+                OpAudit.rejected(OpAudit.COMMAND_CHANNEL, actorId(source),
+                        source.getTextName(), requestId, input, rejection.get());
                 feedback(source, rejection.get());
                 return 0;
             }
             C2SOpRequest request = new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, selection, parameters,
                     0L, 0, selection.volumeUpperBound());
-            logAccepted(source, request);
+            OpAudit.accepted(OpAudit.COMMAND_CHANNEL, actorId(source), source.getTextName(),
+                    requestId, request);
             runPipeline(source, player, request);
             return 1;
         } catch (DeltaException e) {
@@ -221,9 +223,11 @@ public final class EditCommands {
     }
 
     /**
-     * {@code /edit cancel [job]} (§19.5): M2 ops are single-tick, so nothing
-     * is cancellable yet — the job id is parsed, audited and ignored; the
-     * scheduler (#47, M4) gives it meaning.
+     * {@code /edit cancel [job]} (§19.5): still a stub — cooperative
+     * cancellation (§21.15) is deferred (CL-8 in
+     * docs/design-clarifications.md), so the job id is parsed, audited
+     * (outcome=not-implemented) and ignored; the player gets the noop
+     * message (delta.command.cancel.noop).
      */
     private static int cancel(CommandContext<CommandSourceStack> ctx, Integer job) {
         CommandSourceStack source = ctx.getSource();
@@ -502,36 +506,6 @@ public final class EditCommands {
     /** The acting player, or null for the console (§19.5). */
     private static ServerPlayer playerOf(CommandSourceStack source) {
         return source.getEntity() instanceof ServerPlayer player ? player : null;
-    }
-
-    // --- audit trail (§25.3), mirrors OpRequestHandler with "(command)" suffix ---
-
-    private static void logRejected(CommandSourceStack source, long requestId, Input input,
-            Rejection rejection) {
-        DeltaMod.LOGGER.warn(
-                "Delta op rejected (command): actor={} ({}) requestId={} code={} malformed={} "
-                        + "protocolVersion={} (server={}) typeId={} schemaVersion={} "
-                        + "registeredSchemaVersion={} selection=[{}, {}, {} -> {}, {}, {}] "
-                        + "parameterBytes={} inFlight={} rateLimited={}",
-                actorId(source), source.getTextName(), requestId, rejection.code(),
-                input.malformed(), input.protocolVersion(), DeltaProtocol.PROTOCOL_VERSION,
-                input.operationTypeId(), input.operationSchemaVersion(),
-                input.registeredSchemaVersion(), input.selection().minX(), input.selection().minY(),
-                input.selection().minZ(), input.selection().maxX(), input.selection().maxY(),
-                input.selection().maxZ(), input.parameterBytes(), input.inFlightJobs(),
-                input.rateLimited());
-    }
-
-    private static void logAccepted(CommandSourceStack source, C2SOpRequest request) {
-        Selection selection = request.selection();
-        DeltaMod.LOGGER.info(
-                "Delta op request accepted (command): player={} typeId={} schemaVersion={} "
-                        + "flags={} selection=[{}, {}, {} -> {}, {}, {}] parameters={}B seed={} "
-                        + "declaredEstimate={}",
-                source.getTextName(), request.operationTypeId(), request.operationSchemaVersion(),
-                request.flags(), selection.minX(), selection.minY(), selection.minZ(),
-                selection.maxX(), selection.maxY(), selection.maxZ(), request.parameters().length,
-                request.seed(), request.declaredSizeEstimate());
     }
 
     /** Audit actor id (§25.3): the player uuid, or "console" for the server console. */

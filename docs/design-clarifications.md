@@ -263,13 +263,34 @@ is revised, entries fold into it and are removed here.
   release hook as completion and failure. Shared column tickets are refcounted, so a cancelled
   job releases only its own shares."
 
+## CL-11 — Non-player command sources keep console trust and the console label until M8 (§19.5, §25.3)
+
+- **Design text:** §19.5 defines the `/edit` command tree as runnable from the server console —
+  the trusted operator channel — and §25.3's audit table attributes console entries to the console.
+  Neither addresses command blocks or other non-player command sources.
+- **Gap:** Every source that is not a `ServerPlayer` falls back to `CONSOLE_FACTS` (OWNERS
+  permission, no rate limit, no job slot) and to the `"console"` audit label, so a command-block op
+  runs with console trust and is audited as console work.
+- **What went wrong:** The #85 accept-line unification (PR #94) made the label visible on accepted
+  ops; Sourcery review flagged the attribution there (comment 4894720244). The reject path has
+  always shared it — the format change surfaced the gap, it did not create it.
+- **Resolved contract (deferred, tracked):** Non-player command sources keep console trust and the
+  console audit label until the §19.5 permission table (M8) gives them their own identity and
+  gates. Issue #95 tracks the fix; console attribution itself stays per CL-1.
+- **Implementation:** `EditCommands.CONSOLE_FACTS` and the `playerOf` fallbacks (`fill`,
+  `queryDenial`); the `actorId` audit helper.
+- **Suggested design text (§19.5):** "Command sources other than players and the dedicated-server
+  console (command blocks and the like) are gated by the permission table and audited under their
+  own identity."
+
 ## Register cross-references
 
 - **ADR-08** (history persistence default and retention): split — retention concretized by CL-3
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1, CL-4, CL-6, CL-7 and CL-8 deliberately carry no ADR:** they clarify existing design
-  text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10 and §21.15/§21.13 milestone
-  scopes respectively) rather than choosing between alternatives — ADRs record *new decisions*
-  per AGENTS.md. If a future milestone revisits any of these policies, the revisit gets an ADR.
+- **CL-1, CL-4, CL-6, CL-7, CL-8 and CL-11 deliberately carry no ADR:** they clarify existing
+  design text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10, §21.15/§21.13 and
+  §19.5/§25.3 milestone scopes respectively) rather than choosing between alternatives — ADRs
+  record *new decisions* per AGENTS.md. If a future milestone revisits any of these policies,
+  the revisit gets an ADR.
