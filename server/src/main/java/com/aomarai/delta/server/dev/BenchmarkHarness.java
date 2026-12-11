@@ -74,7 +74,9 @@ import org.slf4j.Logger;
  * follows {@link EndToEndHarness}'s documented pattern: {@code Runtime.halt}
  * without shutdown hooks (stopServer() hangs the dev server; System.exit
  * deadlocks NeoForge shutdown hooks holding port 25565 and
- * world/session.lock). World persistence is irrelevant for a proof run.
+ * world/session.lock). World persistence: the measured window requires cold
+ * columns — run on a fresh world ({@code rm -rf adapter/run/server/world});
+ * warm columns fail the run loudly instead of reporting incomparable numbers.
  */
 public final class BenchmarkHarness {
 
@@ -104,11 +106,12 @@ public final class BenchmarkHarness {
             "edit fill -64 -59 -64 -1 -44 -1 minecraft:cobblestone";
 
     // Thresholds set from the recorded runs (§31.17, L86 origins):
-    // 6 measured runs 2026-12-11 on a 4-CPU shared machine (49 cold
+    // runs 10–12, 2026-12-11, on a 4-CPU shared machine (49 cold
     // columns, seed 123456, docs/benchmarks/m4-1m-fill.md):
-    // tick p95 102–120 ms, wall 3.9–4.25 s, max spike 324 ms (first
-    // region-file load), 349k–436k blocks/s. Limits carry ~1.5–14×
-    // headroom for noisy shared CI runners (§17.14).
+    // tick p95 101–117 ms, wall 3.9–4.1 s, end-to-end 246k–255k
+    // blocks/s; worst spike across all measured runs 324 ms (first
+    // region-file load). Limits carry ~1.5–14× headroom for noisy
+    // shared CI runners (§17.14).
     private static final double P95_TICK_LIMIT_MS =
             knob("delta.bench.p95TickMs", "DELTA_DEV_BENCH_P95_TICK_MS", 200.0);
     private static final double WALL_LIMIT_MS =
@@ -130,8 +133,11 @@ public final class BenchmarkHarness {
     private boolean ok;
     private String failure;
     private CapturingSource benchSource;
-    private long dispatchNanos;
-    private long lastTickNanos;
+    // Long.MIN_VALUE sentinels: System.nanoTime() has no guaranteed origin —
+    // negative values are valid (the #72 review hit the same trap in
+    // OpScheduler.oldestJobStartNanos).
+    private long dispatchNanos = Long.MIN_VALUE;
+    private long lastTickNanos = Long.MIN_VALUE;
     private boolean measuring;
     private final List<Double> tickGapMs = new ArrayList<>();
     private int spikes;
@@ -151,7 +157,7 @@ public final class BenchmarkHarness {
     @SubscribeEvent
     public void onTick(ServerTickEvent.Post event) {
         long now = System.nanoTime();
-        long gapMs = lastTickNanos > 0 ? (now - lastTickNanos) / 1_000_000L : -1L;
+        long gapMs = lastTickNanos != Long.MIN_VALUE ? (now - lastTickNanos) / 1_000_000L : -1L;
         lastTickNanos = now;
         // GC sampling for spike attribution (diagnostic, #70): cumulative
         // collection time across collectors; the per-tick delta rides on
@@ -259,6 +265,23 @@ public final class BenchmarkHarness {
             }
         }
         LOGGER.info("BENCH columns; total={} cold={}", totalColumns, coldColumns);
+        if (coldColumns != totalColumns) {
+            // Reproducibility: the documented scenario is a fresh world; warm
+            // columns silently skip the park-and-load path the recorded numbers
+            // depend on. Fail loudly instead of reporting incomparable figures.
+            ok = false;
+            failure = "warm columns at dispatch: cold=" + coldColumns + "/" + totalColumns
+                    + " - fresh world required (rm -rf adapter/run/server/world)";
+            report();
+            phase = 3;
+            return;
+        }
+        // Wall starts BEFORE the command executes: synchronous parse, plan
+        // construction and queueing are part of command-to-completion time
+        // (§27.2 end-to-end honesty).
+        measuring = true;
+        dispatchNanos = System.nanoTime();
+        lastTickNanos = dispatchNanos; // the gap baseline is the dispatch tick
         benchSource = new CapturingSource(server, level, null, "DeltaE2EBench");
         try {
             server.getCommands().getDispatcher().execute(BENCH_FILL_COMMAND, benchSource);
@@ -270,21 +293,21 @@ public final class BenchmarkHarness {
             phase = 3;
             return;
         }
-        dispatchNanos = System.nanoTime();
-        lastTickNanos = dispatchNanos; // the gap baseline is the dispatch tick
-        measuring = true;
         phase = 2;
     }
 
     /**
      * Verifies every position and logs the BENCH line with the measured
      * numbers, the TickMetrics production seam, the harness-measured tick
-     * gaps, and the knob values the pass/fail decision used. Wall time is
-     * drain-detected: within one tick (50 ms) of the terminal reply — the
-     * precision §27.2's "tens of seconds" claim needs, no more.
+     * gaps, and the knob values the pass/fail decision used. Wall time spans
+     * dispatch (including synchronous command parse and plan construction) to
+     * drain detection — within one tick (50 ms) of the terminal reply, the
+     * precision §27.2's "tens of seconds" claim needs, no more. Throughput is
+     * end-to-end (blocks over that whole span); TickMetrics' edit-loop rate
+     * rides alongside as an informational figure.
      */
     private void report() {
-        long wallMs = measuring || dispatchNanos > 0L
+        long wallMs = measuring || dispatchNanos != Long.MIN_VALUE
                 ? (System.nanoTime() - dispatchNanos) / 1_000_000L : -1L;
         int mismatches = 0;
         BlockPos firstMismatch = null;
@@ -302,7 +325,12 @@ public final class BenchmarkHarness {
             }
         }
         boolean completed = benchSource != null && benchSource.sawKey(COMPLETED_KEY);
-        double bps = TickMetrics.INSTANCE.blocksPerSecond();
+        // End-to-end throughput: blocks over the full measured span —
+        // dispatch, scheduler waits, chunk loads and the edit loop.
+        // TickMetrics.blocksPerSecond() is the edit-loop rate and rides
+        // alongside as an informational figure.
+        double endToEndBps = wallMs > 0L ? EXPECTED_BLOCKS * 1000.0 / wallMs : 0.0;
+        double editLoopBps = TickMetrics.INSTANCE.blocksPerSecond();
         double editP50 = TickMetrics.INSTANCE.editWorkP50Ms();
         double editP95 = TickMetrics.INSTANCE.editWorkP95Ms();
         double editMax = TickMetrics.INSTANCE.editWorkMaxMs();
@@ -315,15 +343,16 @@ public final class BenchmarkHarness {
 
         boolean pass = failure == null && mismatches == 0 && completed
                 && wallMs >= 0L && wallMs <= (long) WALL_LIMIT_MS
-                && tickP95 <= P95_TICK_LIMIT_MS && bps >= MIN_BPS && spikes == 0;
+                && tickP95 <= P95_TICK_LIMIT_MS && endToEndBps >= MIN_BPS && spikes == 0;
         ok = pass;
         if (pass) {
-            LOGGER.info("BENCH OK blocks={} mismatches=0 wallMs={} bps={} "
+            LOGGER.info("BENCH OK blocks={} mismatches=0 wallMs={} bps={} editLoopBps={} "
                             + "editWorkP50Ms={} editWorkP95Ms={} editWorkMaxMs={} "
                             + "tickP50Ms={} tickP95Ms={} tickMaxMs={} "
                             + "gapP50Ms={} gapP95Ms={} gapMaxMs={} spikes={} "
                             + "limits p95TickMs={} wallMs={} spikeMs={} minBps={}",
-                    EXPECTED_BLOCKS, wallMs, fmt(bps), fmt(editP50), fmt(editP95), fmt(editMax),
+                    EXPECTED_BLOCKS, wallMs, fmt(endToEndBps), fmt(editLoopBps),
+                    fmt(editP50), fmt(editP95), fmt(editMax),
                     fmt(tickP50), fmt(tickP95), fmt(tickMax), fmt(gapP50), fmt(gapP95),
                     fmt(gapMax), spikes, fmt(P95_TICK_LIMIT_MS), fmt(WALL_LIMIT_MS),
                     fmt(SPIKE_LIMIT_MS), fmt(MIN_BPS));
@@ -331,14 +360,15 @@ public final class BenchmarkHarness {
             if (failure == null) {
                 failure = "mismatches=" + mismatches + " completed=" + completed
                         + " wallMs=" + wallMs + " p95TickMs=" + fmt(tickP95)
-                        + " bps=" + fmt(bps) + " spikes=" + spikes;
+                        + " bps=" + fmt(endToEndBps) + " spikes=" + spikes;
             }
             LOGGER.error("BENCH FAIL reason={} blocks={} mismatches={} firstMismatch={} "
-                            + "wallMs={} bps={} editWorkP50Ms={} editWorkP95Ms={} "
+                            + "wallMs={} bps={} editLoopBps={} editWorkP50Ms={} editWorkP95Ms={} "
                             + "editWorkMaxMs={} tickP50Ms={} tickP95Ms={} tickMaxMs={} "
                             + "gapP50Ms={} gapP95Ms={} gapMaxMs={} spikes={} "
                             + "limits p95TickMs={} wallMs={} spikeMs={} minBps={}",
-                    failure, EXPECTED_BLOCKS, mismatches, firstMismatch, wallMs, fmt(bps),
+                    failure, EXPECTED_BLOCKS, mismatches, firstMismatch, wallMs,
+                    fmt(endToEndBps), fmt(editLoopBps),
                     fmt(editP50), fmt(editP95), fmt(editMax), fmt(tickP50), fmt(tickP95),
                     fmt(tickMax), fmt(gapP50), fmt(gapP95), fmt(gapMax), spikes,
                     fmt(P95_TICK_LIMIT_MS), fmt(WALL_LIMIT_MS), fmt(SPIKE_LIMIT_MS),
@@ -364,7 +394,18 @@ public final class BenchmarkHarness {
 
     private static double knob(String prop, String env, double fallback) {
         String value = System.getProperty(prop, System.getenv(env));
-        return value == null ? fallback : Double.parseDouble(value);
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            return Double.parseDouble(value.trim());
+        } catch (NumberFormatException e) {
+            // A malformed knob must not abort mod setup: the harness is
+            // dev-only scaffolding, so warn and run on the default instead.
+            LOGGER.warn("Delta bench knob {}={} is not numeric; using default {}",
+                    prop, value, fallback);
+            return fallback;
+        }
     }
 
     private static String fmt(double v) {
