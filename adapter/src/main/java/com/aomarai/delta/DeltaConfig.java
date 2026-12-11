@@ -54,6 +54,14 @@ public final class DeltaConfig {
      */
     public static final ModConfigSpec.IntValue REQUESTS_PER_SECOND;
 
+    /**
+     * Per-player edit history byte cap (§26.1 {@code limits.history_bytes_per_player}
+     * = "tens of MB" in-memory cap; disk spill is out of M3 scope, §8.2).
+     * Default 32 MiB; {@code HistoryStore} reads it at every record (#60),
+     * so edits take effect without a restart.
+     */
+    public static final ModConfigSpec.IntValue HISTORY_BYTES_PER_PLAYER;
+
     /** The spec {@link DeltaMod} registers; produces {@code delta-common.toml}. */
     public static final ModConfigSpec SPEC;
 
@@ -75,6 +83,9 @@ public final class DeltaConfig {
         REQUESTS_PER_SECOND = builder
                 .comment("Requests per second per player (token-bucket refill rate).")
                 .defineInRange("requests_per_second", 5, 1, 1000);
+        HISTORY_BYTES_PER_PLAYER = builder
+                .comment("Per-player edit history byte cap; oldest entries are evicted with a notice (§8.2).")
+                .defineInRange("history_bytes_per_player", 32 * 1024 * 1024, 1, Integer.MAX_VALUE);
         builder.pop();
         SPEC = builder.build();
     }
