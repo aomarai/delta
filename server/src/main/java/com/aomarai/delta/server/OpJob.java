@@ -1,6 +1,7 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.Patch;
@@ -9,6 +10,7 @@ import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2CProgress;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -61,11 +63,15 @@ final class OpJob {
     // Inverse capture (#59): player edits only — console edits record no
     // history (§19.5 trusted operator channel), so nothing is captured.
     private final InverseAccumulator capture;
+    // Exact-descriptor cache for capture, keyed by canonical BlockState
+    // identity (null for console jobs, which never capture).
+    private final HashMap<BlockState, BlockDescriptor> descriptorCache;
 
     private int cursor; // next section index
     private long blocksDone; // positions actually written so far
     private long lastReported; // blocksDone at the last progress send
     private long lastProgressNanos;
+    private boolean historyRecorded; // recordHistory runs at most once per job
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal) {
@@ -80,6 +86,7 @@ final class OpJob {
         this.startNanos = System.nanoTime();
         this.lastProgressNanos = this.startNanos;
         this.capture = owner != null ? new InverseAccumulator(patch) : null;
+        this.descriptorCache = owner != null ? new HashMap<>() : null;
     }
 
     /**
@@ -162,9 +169,11 @@ final class OpJob {
 
     /**
      * Writes one section unit and records its inverse as it goes (§8.1,
-     * §4.1 step 4: record the inverse as each unit is applied). Position
-     * index mapping mirrors the section build order: {@code index = (ly <<
-     * 8) | (lz << 4) | lx}.
+     * §4.1 step 4: record the inverse as each unit is applied). Old-state
+     * snapshots are read before each write and committed after it
+     * succeeds, so a failed write cannot poison the partial inverse.
+     * Position index mapping mirrors the section build order: {@code
+     * index = (ly << 8) | (lz << 4) | lx}.
      *
      * @return positions actually written (skipping no-ops)
      */
@@ -194,13 +203,22 @@ final class OpJob {
                 // No-op writes stay out of the inverse too (AGENTS.md).
                 continue;
             }
+            BlockDescriptor oldDescriptor = null;
+            BlockDescriptor targetDescriptor = null;
+            CompoundTag blob = null;
             if (capture != null) {
-                // Capture BEFORE the write: the flags-0 setBlock path
+                // Snapshots BEFORE the write: the flags-0 setBlock path
                 // removes the old block entity (§8.1 blobs).
-                capture.recordChange(i, pos, BlockStateResolver.descriptorOf(before),
-                        snapshotBlockEntity(pos));
+                oldDescriptor = descriptorOfCached(before);
+                targetDescriptor = descriptorOfCached(target);
+                blob = snapshotBlockEntity(pos);
             }
             level.setBlock(pos, target, 0);
+            if (capture != null) {
+                // Commit AFTER the write succeeded: a failed setBlock must
+                // not poison the partial inverse.
+                capture.recordChange(i, pos, oldDescriptor, targetDescriptor, blob);
+            }
             changed.add(new ChangedBlock(pos, before, target));
             written++;
         }
@@ -221,18 +239,45 @@ final class OpJob {
     }
 
     /**
+     * Exact descriptor of a canonical {@link BlockState} (#59), cached by
+     * state identity: vanilla states are canonical instances (the no-op
+     * check above relies on the same property), so a job touching many
+     * positions of one block type allocates one descriptor, not one per
+     * position. Only used when capture is active.
+     */
+    private BlockDescriptor descriptorOfCached(BlockState state) {
+        BlockDescriptor cached = descriptorCache.get(state);
+        if (cached == null) {
+            cached = BlockStateResolver.descriptorOf(state);
+            descriptorCache.put(state, cached);
+        }
+        return cached;
+    }
+
+    /**
      * Records the captured inverse in the owner's history (§8.2). Failed
      * jobs record their partial capture too: applied work stays undoable
      * (§19.4). Nothing is recorded when nothing changed — the inverse
      * would be the identity.
+     *
+     * <p>Runs at most once per job — a reply that throws after the
+     * success-path record must not double-append — and never propagates:
+     * an inverse-construction failure (E_TOO_LARGE on a pathological
+     * old-state table) must not displace the terminal reply (§22.6). The
+     * edit is applied either way: log and lose this job's undoability.
      */
     private void recordHistory() {
-        if (capture == null) {
+        if (capture == null || historyRecorded) {
             return;
         }
-        InverseCapture built = capture.build(requestId);
-        if (built.blocksChanged() > 0) {
-            HistoryStore.INSTANCE.record(owner, built);
+        historyRecorded = true;
+        try {
+            InverseCapture built = capture.build(requestId);
+            if (built.blocksChanged() > 0) {
+                HistoryStore.INSTANCE.record(owner, built);
+            }
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.error("Delta inverse capture failed: requestId={}", requestId, e);
         }
     }
 

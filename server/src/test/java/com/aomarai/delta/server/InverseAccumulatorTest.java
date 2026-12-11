@@ -62,8 +62,9 @@ class InverseAccumulatorTest {
         assertEquals(-4, built.fingerprints().get(0).sectionY());
         assertEquals(3, built.fingerprints().get(0).sectionZ());
         assertEquals(3, built.blockEntities().size());
-        for (int i : changed) {
-            assertTrue(built.blockEntities().containsKey(posAt(i).immutable()));
+        for (int k = 0; k < changed.length; k++) {
+            CompoundTag captured = built.blockEntities().get(posAt(changed[k]).immutable());
+            assertEquals(k, captured.getIntOr("delta-test", -1)); // payload, not just keys
         }
         // The inverse restores DIRT at exactly the changed positions.
         assertEquals(1, built.inverse().sections().size());
@@ -93,7 +94,7 @@ class InverseAccumulatorTest {
         Patch p = goldPatch();
         InverseAccumulator acc = new InverseAccumulator(p);
         acc.beginSection(p.sections().get(0));
-        acc.recordChange(0, posAt(0), DIRT, null);
+        acc.recordChange(0, posAt(0), DIRT, GOLD, null);
         acc.endSection();
         InverseCapture built = acc.build(1L);
         assertTrue(built.blockEntities().isEmpty());
@@ -107,8 +108,8 @@ class InverseAccumulatorTest {
         Patch p = goldPatch();
         InverseAccumulator acc = new InverseAccumulator(p);
         acc.beginSection(p.sections().get(0));
-        acc.recordChange(0, posAt(0), DIRT, null);
-        acc.recordChange(1, posAt(1), DIRT, null);
+        acc.recordChange(0, posAt(0), DIRT, GOLD, null);
+        acc.recordChange(1, posAt(1), DIRT, GOLD, null);
         InverseCapture built = acc.build(2L);
         assertEquals(2L, built.blocksChanged());
         assertEquals(1, built.inverse().sections().size());
@@ -130,7 +131,7 @@ class InverseAccumulatorTest {
                         SectionDelta.fromDescriptorRefs(0, 0, 1, refsB)));
         InverseAccumulator acc = new InverseAccumulator(p);
         acc.beginSection(p.sections().get(0));
-        acc.recordChange(5, new BlockPos(5, 0, 0), DIRT, null);
+        acc.recordChange(5, new BlockPos(5, 0, 0), DIRT, GOLD, null);
         acc.endSection();
         InverseCapture built = acc.build(3L);
         assertEquals(1L, built.blocksChanged());
@@ -143,7 +144,7 @@ class InverseAccumulatorTest {
         InverseAccumulator acc = new InverseAccumulator(p);
         acc.beginSection(p.sections().get(0));
         for (int k = 0; k < changed.length; k++) {
-            acc.recordChange(changed[k], posAt(changed[k]), DIRT, tag(k));
+            acc.recordChange(changed[k], posAt(changed[k]), DIRT, GOLD, tag(k));
         }
         acc.endSection();
         return acc.build(7L);

@@ -33,7 +33,6 @@ final class InverseAccumulator {
     private static final long FINGERPRINT_ORIGIN = 0x444C544BL;
 
     private final Patch patch;
-    private final BlockDescriptor[] descriptorTable; // cached once: descriptorTable() clones
 
     private final List<Patch.OldStates> oldStates = new ArrayList<>();
     private final List<InverseCapture.SectionFingerprint> fingerprints = new ArrayList<>();
@@ -41,8 +40,6 @@ final class InverseAccumulator {
     private long blocksChanged;
 
     // Live buffers for the section between beginSection and endSection.
-    private int[] openSectionLocals = new int[0];
-    private int[] openLocalToDescriptor = new int[] {-1};
     private int[] changedLocals = new int[16];
     private BlockDescriptor[] oldDescriptors = new BlockDescriptor[16];
     private long[] afterHashes = new long[16];
@@ -54,34 +51,37 @@ final class InverseAccumulator {
 
     InverseAccumulator(Patch patch) {
         this.patch = patch;
-        this.descriptorTable = patch.descriptorTable();
     }
 
     /** Opens a forward section (§4.2: one section = one atomic unit). */
     void beginSection(SectionDelta unit) {
         open = true;
         fill = 0;
-        openSectionLocals = unit.states();
-        openLocalToDescriptor = unit.localToDescriptor();
         openX = unit.sectionX();
         openY = unit.sectionY();
         openZ = unit.sectionZ();
     }
 
     /**
-     * Records one position the job is about to write. Must run BEFORE the
-     * write: the caller passes the pre-write old descriptor and the
-     * block-entity blob snapshotted from the old state.
+     * Commits one written position to the open section's old-state
+     * material. Call AFTER the position's write succeeded — a failed
+     * {@code setBlock} must not poison the partial inverse — with
+     * snapshots taken BEFORE it: the old descriptor and the block-entity
+     * blob read from the pre-write state (the flags-0 write path removes
+     * the old entity).
      *
      * @param positionIndex   local index within the open section
      *     ({@code (ly << 8) | (lz << 4) | lx})
      * @param pos             the absolute position (block-entity map key)
      * @param oldDescriptor   the descriptor of the state being overwritten
+     * @param afterDescriptor the exact descriptor of the resolved target
+     *     state — the §8.3 fingerprint material, complete even when the
+     *     patch's own descriptor omitted properties
      * @param blockEntityBlob the position's block-entity NBT, or null when
      *     the position holds none
      */
     void recordChange(int positionIndex, BlockPos pos, BlockDescriptor oldDescriptor,
-            CompoundTag blockEntityBlob) {
+            BlockDescriptor afterDescriptor, CompoundTag blockEntityBlob) {
         if (fill == changedLocals.length) {
             int grown = changedLocals.length * 2;
             changedLocals = Arrays.copyOf(changedLocals, grown);
@@ -90,8 +90,7 @@ final class InverseAccumulator {
         }
         changedLocals[fill] = positionIndex;
         oldDescriptors[fill] = oldDescriptor;
-        int afterDescriptorIndex = openLocalToDescriptor[openSectionLocals[positionIndex]];
-        afterHashes[fill] = descriptorTable[afterDescriptorIndex].hashCode();
+        afterHashes[fill] = afterDescriptor.hashCode();
         if (blockEntityBlob != null) {
             blockEntities.put(pos.immutable(), blockEntityBlob);
         }

@@ -13,8 +13,11 @@ import java.util.UUID;
  *
  * <p>Console edits record nothing (no owner UUID; §19.5 trusted operator
  * channel). History is in-memory only for M3 (§8.2 "in memory"; §8.4 and
- * ADR-08 leave restart persistence an open question). Server thread only
- * (hard rule 3): single writer, no locking.
+ * ADR-08 leave restart persistence an open question). World-lifetime
+ * scoping (clearing when a server stops) lands with #60: a dedicated
+ * server runs one world per process, but an integrated server can open
+ * another world in-process under the same player UUIDs. Server thread
+ * only (hard rule 3): single writer, no locking.
  */
 final class HistoryStore {
 

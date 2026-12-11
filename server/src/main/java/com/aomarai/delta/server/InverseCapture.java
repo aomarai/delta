@@ -22,6 +22,14 @@ import net.minecraft.nbt.CompoundTag;
  * conflict pre-check before undo (§22.6 E_CONFLICT). Block-entity blobs
  * keep apply order (deterministic iteration, hard rule 5).
  *
+ * <p>Known limits of the §8.3 cheap fingerprint: it hashes the after-state
+ * block descriptor only — a block-entity content change that leaves the
+ * state identical, and a 64-bit collision between distinct descriptors,
+ * are not detected. §8.3 asks for a cheap pre-check, not an audit; the
+ * capture itself carries the exact descriptors and blobs. Block-entity
+ * blobs are freshly saved per capture (never aliased to a live entity)
+ * and read-only by contract.
+ *
  * <p>Server thread only (hard rule 3). Immutable once built.
  */
 record InverseCapture(long requestId, Patch inverse,
