@@ -154,6 +154,21 @@ public final class SectionDelta {
         return body.clone();
     }
 
+    // Package-private raw accessors for Patch: no defensive clones in the
+    // validation, write and invert loops (arrays are never handed out or
+    // mutated; mirrors BlockDescriptor.rawPropertyKeys).
+    int[] rawStates() {
+        return localStates;
+    }
+
+    int[] rawLocalToDescriptor() {
+        return localToDescriptor;
+    }
+
+    byte[] rawBody() {
+        return body;
+    }
+
     /** True when every position is KEEP. */
     public boolean isAllKeep() {
         for (int s : localStates) {
@@ -166,12 +181,15 @@ public final class SectionDelta {
 
     // --- encoding selection and codecs (package-private for Patch) ---
 
+    /** Hoisted {@code Encoding.values()}: the JDK allocates a fresh array per call. */
+    static final Encoding[] ENCODING_VALUES = Encoding.values();
+
     static Encoding chooseEncoding(int[] states, int localSize) {
         // RLE/SPARSE/DENSE are always encodable, so at least one candidate
         // exists; track the winning ordinal to keep the result non-null.
         int bestOrdinal = -1;
         int bestSize = Integer.MAX_VALUE;
-        Encoding[] candidates = Encoding.values(); // declared in decode-cheap order
+        Encoding[] candidates = ENCODING_VALUES; // declared in decode-cheap order
         for (int i = 0; i < candidates.length; i++) {
             if (!isEncodable(candidates[i], states, localSize)) {
                 continue;

@@ -78,7 +78,7 @@ public final class Patch {
                         "all-KEEP section at (" + s.sectionX() + ", " + s.sectionY() + ", "
                                 + s.sectionZ() + ") — empty patches are the identity");
             }
-            int[] local = s.localToDescriptor();
+            int[] local = s.rawLocalToDescriptor();
             boolean[] used = new boolean[local.length];
             for (int ref : local) {
                 if (ref >= descriptorTable.length) {
@@ -87,7 +87,7 @@ public final class Patch {
                                     + descriptorTable.length);
                 }
             }
-            for (int st : s.states()) {
+            for (int st : s.rawStates()) {
                 if (st != SectionDelta.KEEP) {
                     used[st] = true;
                 }
@@ -203,8 +203,8 @@ public final class Patch {
      */
     private static int[] toDescriptorRefs(SectionDelta s, @Nullable Map<BlockDescriptor, Integer> remap,
             BlockDescriptor[] table) {
-        int[] states = s.states();
-        int[] local = s.localToDescriptor();
+        int[] states = s.rawStates();
+        int[] local = s.rawLocalToDescriptor();
         int[] refs = new int[states.length];
         for (int k = 0; k < states.length; k++) {
             if (states[k] == SectionDelta.KEEP) {
@@ -272,13 +272,13 @@ public final class Patch {
         FormatIO.writeInt(out, s.sectionY());
         FormatIO.writeInt(out, s.sectionZ());
         FormatIO.writeVarint(out, s.encoding().ordinal());
-        int[] local = s.localToDescriptor();
+        int[] local = s.rawLocalToDescriptor();
         FormatIO.writeVarint(out, local.length);
         // Entry 0 is the reserved KEEP slot (implicitly -1 on the wire).
         for (int k = 1; k < local.length; k++) {
             FormatIO.writeVarint(out, local[k]);
         }
-        byte[] bodyBytes = s.body();
+        byte[] bodyBytes = s.rawBody();
         FormatIO.writeVarint(out, bodyBytes.length);
         out.write(bodyBytes, 0, bodyBytes.length);
     }
@@ -339,7 +339,7 @@ public final class Patch {
             int y = c.readInt();
             int z = c.readInt();
             int encodingOrdinal = c.readVarint();
-            SectionDelta.Encoding[] encodings = SectionDelta.Encoding.values();
+            SectionDelta.Encoding[] encodings = SectionDelta.ENCODING_VALUES;
             if (encodingOrdinal < 0 || encodingOrdinal >= encodings.length) {
                 throw new DeltaException(ErrorCode.E_MALFORMED,
                         "unknown section encoding " + encodingOrdinal);
@@ -466,7 +466,7 @@ public final class Patch {
             if (changed.length == 0) {
                 continue; // identity section: no inverse section (§20.3)
             }
-            int[] states = f.states();
+            int[] states = f.rawStates();
             boolean[] forwardChanged = new boolean[SectionDelta.SECTION_VOLUME];
             for (int i = 0; i < states.length; i++) {
                 forwardChanged[i] = states[i] != SectionDelta.KEEP;
