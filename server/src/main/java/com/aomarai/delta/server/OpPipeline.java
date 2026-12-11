@@ -161,9 +161,13 @@ public final class OpPipeline {
         return count;
     }
 
-    /** Builds the typed rejection reply (§22.6 catalog + §22.7 keys). */
+    /**
+     * Builds the typed rejection reply (§22.6 catalog + §22.7 keys) and
+     * counts it toward the §26.4 rejection metric (#68).
+     */
     static void reject(Consumer<CustomPacketPayload> reply, long requestId,
             ErrorCode code) {
+        TickMetrics.INSTANCE.recordRejection(code);
         reply.accept(new S2COpRejected(DeltaProtocol.PROTOCOL_VERSION, requestId, code,
                 DeltaMessages.messageKey(code),
                 Optional.ofNullable(DeltaMessages.hintKey(code))));

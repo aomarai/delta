@@ -445,6 +445,12 @@ public final class EditCommands {
 
     /** Typed rejection feedback: message key plus optional hint (§22.7). */
     private static void feedback(CommandSourceStack source, Rejection rejection) {
+        // §26.4 rejection metric (#68): every typed refusal on the command
+        // channel funnels through here, so the by-code totals cover them
+        // too (#72 review). The network channel counts at its own funnels
+        // (OpPipeline.reject, OpRequestHandler.reject); a rejection is
+        // counted exactly once — the channels never both see one.
+        TickMetrics.INSTANCE.recordRejection(rejection.code());
         source.sendFailure(Component.translatable(rejection.userMessageKey()));
         if (rejection.hintKey() != null) {
             source.sendFailure(Component.translatable(rejection.hintKey()));

@@ -1,9 +1,10 @@
 package com.aomarai.delta.server;
 
+import com.aomarai.delta.DeltaConfig;
 import com.aomarai.delta.DeltaMod;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
+import java.util.function.LongSupplier;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -32,12 +33,16 @@ public final class OpScheduler {
 
     /**
      * Per-tick apply budget shared by all active jobs. Provenance: §26.1
-     * {@code scheduler.base_budget_ms} (the config seam lands with #47);
-     * 10 ms keeps the bulk of a 50 ms tick for game logic while still
-     * pasting thousands of blocks per tick, so a 50M-block job progresses
-     * over minutes rather than freezing the server.
+     * {@code scheduler.base_budget_ms} (#68 — the config seam this note
+     * once promised "with #47" lands here), read at use time (per tick)
+     * like the admission limits. The 10 ms default keeps the bulk of a
+     * 50 ms tick for game logic while still pasting thousands of blocks
+     * per tick, so a 50M-block job progresses over minutes rather than
+     * freezing the server. The §21.10 adaptive clamp is deferred until
+     * the M4 benchmark numbers exist (CL-7).
      */
-    static final long BUDGET_NANOS = 10_000_000L;
+    private static final LongSupplier BUDGET_NANOS =
+            () -> DeltaConfig.BASE_BUDGET_MS.getAsInt() * 1_000_000L;
 
     /**
      * Minimum gap between progress replies for a single job — bounds chat
@@ -64,22 +69,77 @@ public final class OpScheduler {
         return ACTIVE_JOBS.size();
     }
 
+    /**
+     * Total positions written across the active jobs — the §26.4
+     * throughput sample (#68). O(active jobs), server thread only.
+     * Indexed scan: no iterator allocation on the per-tick metric path
+     * (#72 review, AGENTS.md "no allocation in loops").
+     */
+    static long blocksDoneTotal() {
+        long total = 0L;
+        for (int i = 0; i < ACTIVE_JOBS.size(); i++) {
+            total += ACTIVE_JOBS.get(i).blocksDone;
+        }
+        return total;
+    }
+
+    /**
+     * Start time (nanoTime basis) of the oldest active job,
+     * {@link Long#MIN_VALUE} when none — the §26.4 oldest-job-age sample
+     * (#68). MIN_VALUE, not 0: nanoTime has no guaranteed origin, so a
+     * real start time of 0 is representable and must not collide with the
+     * empty sentinel (#72 review). Indexed scan per above. Server thread
+     * only.
+     */
+    static long oldestJobStartNanos() {
+        long oldest = Long.MIN_VALUE;
+        for (int i = 0; i < ACTIVE_JOBS.size(); i++) {
+            OpJob job = ACTIVE_JOBS.get(i);
+            if (oldest == Long.MIN_VALUE || job.startNanos < oldest) {
+                oldest = job.startNanos;
+            }
+        }
+        return oldest;
+    }
+
     @SubscribeEvent
     public static void onTick(ServerTickEvent.Post event) {
-        if (ACTIVE_JOBS.isEmpty()) {
-            return;
-        }
-        long deadline = System.nanoTime() + BUDGET_NANOS;
-        Iterator<OpJob> it = ACTIVE_JOBS.iterator();
-        while (it.hasNext()) {
-            if (it.next().advance(deadline)) {
-                it.remove();
+        long tickStartNanos = System.nanoTime();
+        boolean hadEditWork = !ACTIVE_JOBS.isEmpty();
+        long editNanos = 0L;
+        long blocksDelta = 0L;
+        if (hadEditWork) {
+            // The budget anchors at the tick start (§21.10); the edit-time
+            // metric starts at the loop, excluding the metric setup above
+            // (#72 review).
+            long deadline = tickStartNanos + BUDGET_NANOS.getAsLong();
+            long blocksBefore = blocksDoneTotal();
+            long completedBlocks = 0L;
+            long loopStartNanos = System.nanoTime();
+            // Indexed scan-and-remove: no iterator allocation on the
+            // per-tick path (#72 review, AGENTS.md "no allocation in
+            // loops"); removal shifts at most max_active_jobs entries.
+            for (int i = 0; i < ACTIVE_JOBS.size(); i++) {
+                OpJob job = ACTIVE_JOBS.get(i);
+                if (job.advance(deadline)) {
+                    // Completed jobs leave the queue here: bank their
+                    // written positions before the removal loses them.
+                    completedBlocks += job.blocksDone;
+                    ACTIVE_JOBS.remove(i);
+                    i--;
+                }
+                if (System.nanoTime() >= deadline) {
+                    // Budget spent: remaining jobs resume next tick.
+                    break;
+                }
             }
-            if (System.nanoTime() >= deadline) {
-                // Budget spent: remaining jobs resume next tick.
-                break;
-            }
+            editNanos = System.nanoTime() - loopStartNanos;
+            blocksDelta = blocksDoneTotal() - blocksBefore + completedBlocks;
         }
+        // §26.4 sampling (#68): recordTick measures the tick-cycle gap
+        // against the previous call — the first tick of a session records
+        // counters only.
+        TickMetrics.INSTANCE.recordTick(hadEditWork, editNanos, blocksDelta);
     }
 
     /**
@@ -89,9 +149,10 @@ public final class OpScheduler {
      * survived into the next session would record old-world captures
      * under the same UUIDs, so they are dropped here — no terminal reply
      * (the session ended; the log line is the audit record, §25.3) with
-     * their job slots released. A dedicated server runs one world per
-     * process, so both steps are no-ops there. Server thread only, like
-     * the tick handler above.
+     * their job slots released, and the tick-metrics windows reset with
+     * them (#68). A dedicated server runs one world per process, so
+     * these steps are no-ops there. Server thread only, like the tick
+     * handler above.
      */
     @SubscribeEvent
     public static void onServerStopped(ServerStoppedEvent event) {
@@ -100,5 +161,6 @@ public final class OpScheduler {
         }
         ACTIVE_JOBS.clear();
         HistoryStore.INSTANCE.clear();
+        TickMetrics.INSTANCE.clear();
     }
 }

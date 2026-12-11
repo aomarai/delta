@@ -62,6 +62,15 @@ public final class DeltaConfig {
      */
     public static final ModConfigSpec.IntValue HISTORY_BYTES_PER_PLAYER;
 
+    /**
+     * Scheduler per-tick edit budget in milliseconds (§26.1
+     * {@code scheduler.base_budget_ms}, #68). Default 10, bounded 1..25:
+     * §21.10 puts the adaptive clamp at "about 1 ms / about half a tick"
+     * and half of a 50 ms tick is 25 ms. {@code OpScheduler} reads it at
+     * use time (per tick), like the admission limits — no restart needed.
+     */
+    public static final ModConfigSpec.IntValue BASE_BUDGET_MS;
+
     /** The spec {@link DeltaMod} registers; produces {@code delta-common.toml}. */
     public static final ModConfigSpec SPEC;
 
@@ -86,6 +95,11 @@ public final class DeltaConfig {
         HISTORY_BYTES_PER_PLAYER = builder
                 .comment("Per-player edit history byte cap; oldest entries are evicted with a notice (§8.2).")
                 .defineInRange("history_bytes_per_player", 32 * 1024 * 1024, 1, Integer.MAX_VALUE);
+        builder.pop();
+        builder.push("scheduler");
+        BASE_BUDGET_MS = builder
+                .comment("Per-tick edit budget in milliseconds shared by all active jobs (§21.10).")
+                .defineInRange("base_budget_ms", 10, 1, 25);
         builder.pop();
         SPEC = builder.build();
     }
