@@ -380,6 +380,12 @@ public final class Patch {
     private static BlockDescriptor readDescriptor(FormatIO.Cursor c) {
         String name = c.readString(BlockDescriptor.MAX_NAME_BYTES);
         int propCount = c.readVarint();
+        if (propCount < 0) {
+            // A 5-byte varint can land in the sign bit; reject before the
+            // pairs allocation below (mirrors FillParameters.parse).
+            throw new DeltaException(ErrorCode.E_MALFORMED,
+                    "negative property count: " + propCount);
+        }
         if (propCount > BlockDescriptor.MAX_PROPERTIES) {
             throw new DeltaException(ErrorCode.E_TOO_LARGE,
                     "declared property count exceeds cap " + BlockDescriptor.MAX_PROPERTIES);

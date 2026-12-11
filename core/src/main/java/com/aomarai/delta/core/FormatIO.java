@@ -119,6 +119,12 @@ final class FormatIO {
 
         String readString(int maxBytes) {
             int length = readVarint();
+            if (length < 0) {
+                // A 5-byte varint can land in the sign bit; reject before
+                // the String allocation below.
+                throw new DeltaException(ErrorCode.E_MALFORMED,
+                        "negative string length: " + length);
+            }
             if (length > maxBytes) {
                 throw new DeltaException(ErrorCode.E_TOO_LARGE,
                         "declared string length exceeds cap: " + length);

@@ -276,6 +276,75 @@ class PatchTest {
     }
 
     @Test
+    void rejectsNegativeDescriptorLengths() {
+        // A 5-byte varint can land in the sign bit (mirrors
+        // FillParametersTest.rejectsNegativePropertyCount); declared counts
+        // must be rejected as typed errors before allocation (§6.4).
+        // Negative property count.
+        ByteArrayOutputStream b = hostilePatchHeader(0, 1);
+        FormatIO.writeVarint(b, 1); // name length
+        b.write('x');
+        writeSignBitVarint(b);
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> Patch.parse(b.toByteArray()));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+        // Negative descriptor name length.
+        ByteArrayOutputStream b2 = hostilePatchHeader(0, 1);
+        writeSignBitVarint(b2);
+        e = assertThrows(DeltaException.class, () -> Patch.parse(b2.toByteArray()));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+    }
+
+    @Test
+    void rejectsNegativeSparsePosition() {
+        // SPARSE body: count=1, position lands in the sign bit, index=0.
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        FormatIO.writeVarint(body, 1); // one sparse entry
+        writeSignBitVarint(body);
+        FormatIO.writeVarint(body, 0); // local index 0 (the KEEP slot)
+        byte[] bodyBytes = body.toByteArray();
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        FormatIO.writeInt(b, Patch.MAGIC);
+        FormatIO.writeInt(b, Patch.FORMAT_VERSION);
+        FormatIO.writeInt(b, 0); // flags
+        FormatIO.writeInt(b, 0); // data version
+        FormatIO.writeInt(b, 1); // section count
+        FormatIO.writeInt(b, 0); // block-entity count
+        FormatIO.writeInt(b, 0); // descriptor table size
+        FormatIO.writeInt(b, 0); // metadata length
+        FormatIO.writeInt(b, 0); // x, y, z
+        FormatIO.writeInt(b, 0);
+        FormatIO.writeInt(b, 0);
+        FormatIO.writeVarint(b, SectionDelta.Encoding.SPARSE.ordinal());
+        FormatIO.writeVarint(b, 1); // localSize 1 (KEEP slot only, no refs)
+        FormatIO.writeVarint(b, bodyBytes.length);
+        b.write(bodyBytes, 0, bodyBytes.length);
+        FormatIO.writeInt(b, 0); // CRC: never reached for hostile input
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> Patch.parse(b.toByteArray()));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+    }
+
+    /** The 5-byte varint form that lands in the sign bit: decodes to -1. */
+    private static void writeSignBitVarint(ByteArrayOutputStream out) {
+        out.write(new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F}, 0, 5);
+    }
+
+    /** Builds a v1 patch header with the given declared counts. */
+    private static ByteArrayOutputStream hostilePatchHeader(int sectionCount, int tableSize) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        FormatIO.writeInt(b, Patch.MAGIC);
+        FormatIO.writeInt(b, Patch.FORMAT_VERSION);
+        FormatIO.writeInt(b, 0); // flags
+        FormatIO.writeInt(b, 0); // data version
+        FormatIO.writeInt(b, sectionCount);
+        FormatIO.writeInt(b, 0); // block-entity count
+        FormatIO.writeInt(b, tableSize);
+        FormatIO.writeInt(b, 0); // metadata length
+        return b;
+    }
+
+    @Test
     void checksumAndFramingErrorsAreRejected() {
         byte[] bytes = samplePatch().serialize();
         // Corrupted checksum.
