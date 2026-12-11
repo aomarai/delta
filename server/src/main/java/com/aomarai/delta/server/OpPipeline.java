@@ -14,6 +14,7 @@ import com.aomarai.delta.network.S2COpRejected;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -50,8 +51,10 @@ import net.minecraft.world.level.block.state.BlockState;
  * per-section conflict fingerprints as it writes.
  *
  * <p>Server thread only (hard rule, §AGENTS.md): the job slot is acquired
- * here at submission and released by the scheduler when the job completes
- * or fails, so the in-flight cap sees real occupancy across ticks (§4.1).
+ * here at submission and released by the job itself when it completes,
+ * fails, or is dropped (#60) — a failure between acquire and scheduler
+ * ownership gives the slot straight back ({@link #submitUnderSlot}) — so
+ * the in-flight cap sees real occupancy across ticks (§4.1).
  */
 public final class OpPipeline {
 
@@ -67,18 +70,15 @@ public final class OpPipeline {
      * {@code owner} is the JobTracker slot owner, or null for console (no
      * slot). Throws nothing: every failure becomes a typed rejection reply.
      */
-    public void execute(Level level, C2SOpRequest request,
+    public static void execute(Level level, C2SOpRequest request,
             Consumer<CustomPacketPayload> reply, UUID owner) {
         long requestId = request.requestId();
         try {
             Plan plan = plan(request);
             reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     plan.estimatedBlocks()));
-            if (owner != null) {
-                JobTracker.INSTANCE.acquire(owner);
-            }
-            OpScheduler.submit(new OpJob(level, requestId, reply, owner,
-                    plan.patch(), plan.states(), plan.estimatedBlocks()));
+            submitUnderSlot(() -> new OpJob(level, requestId, reply, owner,
+                    plan.patch(), plan.states(), plan.estimatedBlocks()), owner);
         } catch (DeltaException e) {
             DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={}",
                     requestId, e.code(), e.getMessage());
@@ -105,7 +105,7 @@ public final class OpPipeline {
      * (e.g. an unresolvable descriptor after a mod removal) leaves the
      * caller's history entry in place for a later retry.
      */
-    public boolean executePatch(Level level, InverseCapture capture, String dimension,
+    public static boolean executePatch(Level level, InverseCapture capture, String dimension,
             Consumer<CustomPacketPayload> reply, UUID owner, long requestId) {
         try {
             Patch inverse = capture.inverse();
@@ -113,11 +113,8 @@ public final class OpPipeline {
             long estimatedBlocks = estimateBlocks(inverse);
             reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     estimatedBlocks));
-            if (owner != null) {
-                JobTracker.INSTANCE.acquire(owner);
-            }
-            OpScheduler.submit(OpJob.forUndo(level, requestId, reply, owner, capture, dimension,
-                    states, estimatedBlocks));
+            submitUnderSlot(() -> OpJob.forUndo(level, requestId, reply, owner, capture,
+                    dimension, states, estimatedBlocks), owner);
             return true;
         } catch (DeltaException e) {
             DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={}",
@@ -130,8 +127,31 @@ public final class OpPipeline {
         return false;
     }
 
+    /**
+     * Takes the owner's job slot (when there is one) and transfers it to
+     * the scheduler. Anything that throws between acquire and scheduler
+     * ownership — the job build or the queue itself — gives the slot
+     * straight back before the exception propagates: every failure path
+     * returns what it took (§26.1 in-flight accounting, hard rule).
+     */
+    static void submitUnderSlot(Supplier<OpJob> jobBuilder, UUID owner) {
+        boolean slotTaken = false;
+        try {
+            if (owner != null) {
+                JobTracker.INSTANCE.acquire(owner);
+                slotTaken = true;
+            }
+            OpScheduler.submit(jobBuilder.get());
+        } catch (RuntimeException e) {
+            if (slotTaken) {
+                JobTracker.INSTANCE.release(owner);
+            }
+            throw e;
+        }
+    }
+
     /** Builds and validates the plan; throws typed {@link DeltaException}s. */
-    private Plan plan(C2SOpRequest request) {
+    private static Plan plan(C2SOpRequest request) {
         if (request.flags() != 0) {
             // M5 implements dry-run/preview/strict (§19.5 flags); uniform
             // rejection in M2 — never half-implement FLAG_DRY_RUN.

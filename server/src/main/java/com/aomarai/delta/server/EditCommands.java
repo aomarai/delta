@@ -83,9 +83,6 @@ public final class EditCommands {
     private static final PlayerFacts CONSOLE_FACTS =
             new PlayerFacts(PermissionLevel.OWNERS.id(), true, true, true, true, false, false);
 
-    /** Stateless single-tick apply pipeline (#45); the command path's own instance. */
-    private static final OpPipeline PIPELINE = new OpPipeline();
-
     /** Correlation id for command-issued ops (§25.3); never reused, never zero. */
     private static final AtomicLong NEXT_REQUEST_ID = new AtomicLong();
 
@@ -361,7 +358,7 @@ public final class EditCommands {
         for (HistoryStore.Entry entry : entries) {
             long requestId = NEXT_REQUEST_ID.incrementAndGet();
             InverseCapture capture = entry.capture();
-            if (PIPELINE.executePatch(level, capture, entry.dimension(), reply, owner,
+            if (OpPipeline.executePatch(level, capture, entry.dimension(), reply, owner,
                     requestId)) {
                 HistoryStore.INSTANCE.remove(owner, capture.requestId());
                 requestIds.add(requestId);
@@ -497,10 +494,10 @@ public final class EditCommands {
         if (player == null) {
             // Console: no job slot and no rate token — the trusted operator
             // channel (§19.5).
-            PIPELINE.execute(source.getLevel(), request, reply, null);
+            OpPipeline.execute(source.getLevel(), request, reply, null);
             return;
         }
-        PIPELINE.execute(source.getLevel(), request, reply, player.getUUID());
+        OpPipeline.execute(source.getLevel(), request, reply, player.getUUID());
     }
 
     /** The acting player, or null for the console (§19.5). */

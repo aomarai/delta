@@ -219,18 +219,12 @@ final class OpJob {
         } catch (DeltaException e) {
             DeltaMod.LOGGER.warn("Delta op failed mid-apply: requestId={} code={} reason={}",
                     requestId, e.code(), e.getMessage());
-            flush(tickChanges);
-            finished = true;
-            recordHistory(); // partial capture: applied units stay undoable
-            reRecordUndoIfFailed(); // undo jobs: the entry was consumed at submit
-            OpPipeline.reject(reply, requestId, e.code());
+            finished = true; // terminal: done before any reply can fail (§4.1)
+            failTerminal(tickChanges, e.code());
         } catch (RuntimeException e) {
             DeltaMod.LOGGER.error("Delta op apply failure: requestId={}", requestId, e);
-            flush(tickChanges);
             finished = true;
-            recordHistory(); // partial capture: applied units stay undoable
-            reRecordUndoIfFailed(); // undo jobs: the entry was consumed at submit
-            OpPipeline.reject(reply, requestId, ErrorCode.E_INTERNAL);
+            failTerminal(tickChanges, ErrorCode.E_INTERNAL);
         } finally {
             if (finished) {
                 // §21.13: tickets live for the job's duration — released on
@@ -240,6 +234,21 @@ final class OpJob {
             }
         }
         return finished;
+    }
+
+    /**
+     * The shared terminal tail of a failed apply: flush this tick's
+     * changes, keep partial captures undoable (#59), re-record the undo
+     * entry consumed at submit (#61), and send the typed rejection — the
+     * only post-acceptance failure channel (§22.6). The caller marks the
+     * job finished first so a failing reply send can never strand the
+     * slot (§4.1).
+     */
+    private void failTerminal(List<ChangedBlock> tickChanges, ErrorCode code) {
+        flush(tickChanges);
+        recordHistory(); // partial capture: applied units stay undoable
+        reRecordUndoIfFailed(); // undo jobs: the entry was consumed at submit
+        OpPipeline.reject(reply, requestId, code);
     }
 
     /**
