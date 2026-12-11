@@ -1,0 +1,212 @@
+package com.aomarai.delta.server;
+
+import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.DeltaException;
+import com.aomarai.delta.core.ErrorCode;
+import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.SectionDelta;
+import com.aomarai.delta.network.DeltaProtocol;
+import com.aomarai.delta.network.S2COpCompleted;
+import com.aomarai.delta.network.S2CProgress;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+
+/**
+ * One admitted operation applied across server ticks under the shared
+ * {@link OpScheduler} budget (#47). Whole sections are the atomic unit
+ * (§4.2 "one section = natural atomic unit"): the budget is checked between
+ * sections, never mid-section, so a section either fully applies or is not
+ * started. Each tick's writes are flushed to clients together, preserving
+ * the suppress-then-batch fix-up semantics (§4.3) while bounding memory to
+ * one tick's changes instead of the whole patch.
+ *
+ * <p>Chunk loading is progressive (#47): a section's chunk column is loaded
+ * on demand as the job reaches it, replacing the old plan-time
+ * {@link ErrorCode#E_UNLOADED} reject — the load is budgeted between
+ * sections and a chunk that still cannot load fails the job with a typed
+ * rejection (the only post-acceptance failure channel, §22.6).
+ *
+ * <p>The job owns its {@link JobTracker} slot: acquired by {@link
+ * OpPipeline#execute} at submission, released here when the job completes
+ * or fails. Server thread only (§AGENTS.md).
+ */
+final class OpJob {
+
+    /**
+     * One written position with its pre-write state — input to the client
+     * fix-up pass and the per-unit seam M3's inverse capture extends
+     * (§21.5).
+     */
+    record ChangedBlock(BlockPos pos, BlockState before, BlockState after) {}
+
+    private final Level level;
+    private final long requestId;
+    private final Consumer<CustomPacketPayload> reply;
+    private final UUID owner; // null for console: no JobTracker slot
+    private final Patch patch;
+    private final List<SectionDelta> sections; // cached: sections() copies
+    private final BlockState[] states;
+    private final long blocksTotal; // plan estimate, for progress
+    private final long startNanos;
+
+    private int cursor; // next section index
+    private long blocksDone; // positions actually written so far
+    private long lastReported; // blocksDone at the last progress send
+    private long lastProgressNanos;
+
+    OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
+            Patch patch, BlockState[] states, long blocksTotal) {
+        this.level = level;
+        this.requestId = requestId;
+        this.reply = reply;
+        this.owner = owner;
+        this.patch = patch;
+        this.sections = patch.sections();
+        this.states = states;
+        this.blocksTotal = blocksTotal;
+        this.startNanos = System.nanoTime();
+        this.lastProgressNanos = this.startNanos;
+    }
+
+    /**
+     * Advances the job under the shared tick deadline. Applies whole
+     * sections until the deadline or the patch is exhausted, flushing this
+     * tick's client fix-ups either way, and streams throttled progress.
+     *
+     * @return true when the job is finished — completed or failed, with the
+     *         terminal reply sent and the job slot released
+     */
+    boolean advance(long deadlineNanos) {
+        List<ChangedBlock> tickChanges = new ArrayList<>();
+        boolean finished = false;
+        try {
+            while (cursor < sections.size()) {
+                if (System.nanoTime() >= deadlineNanos) {
+                    flush(tickChanges);
+                    sendProgressIfDue(false);
+                    return false; // yield; resume next tick, slot stays held
+                }
+                SectionDelta unit = sections.get(cursor);
+                ensureChunkLoaded(unit);
+                blocksDone += applyUnit(unit, states, tickChanges);
+                cursor++;
+            }
+            flush(tickChanges);
+            sendProgressIfDue(true); // final counts before completion
+            finished = true; // terminal: mark done before replying so a
+            // failed send can never strand the job slot (§4.1).
+            reply.accept(new S2COpCompleted(DeltaProtocol.PROTOCOL_VERSION, requestId,
+                    blocksDone, (System.nanoTime() - startNanos) / 1_000_000L));
+        } catch (DeltaException e) {
+            DeltaMod.LOGGER.warn("Delta op failed mid-apply: requestId={} code={} reason={}",
+                    requestId, e.code(), e.getMessage());
+            flush(tickChanges);
+            finished = true;
+            OpPipeline.reject(reply, requestId, e.code());
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.error("Delta op apply failure: requestId={}", requestId, e);
+            flush(tickChanges);
+            finished = true;
+            OpPipeline.reject(reply, requestId, ErrorCode.E_INTERNAL);
+        } finally {
+            if (finished) {
+                release();
+            }
+        }
+        return finished;
+    }
+
+    /**
+     * Ensures the section's chunk column is loaded, blocking on a synchronous
+     * load when it is not (the harness-proven {@link Level#getChunk} path).
+     * Throws {@link ErrorCode#E_UNLOADED} if the chunk still cannot load.
+     */
+    private void ensureChunkLoaded(SectionDelta unit) {
+        int chunkX = unit.sectionX();
+        int chunkZ = unit.sectionZ();
+        if (level.getChunkSource().getChunkNow(chunkX, chunkZ) != null) {
+            return; // already FULL
+        }
+        LevelChunk loaded = level.getChunk(chunkX, chunkZ);
+        if (loaded == null) {
+            throw new DeltaException(ErrorCode.E_UNLOADED,
+                    "chunk (" + chunkX + ", " + chunkZ + ") could not be loaded");
+        }
+    }
+
+    /** Client fix-up (§4.3): batch this tick's writes so clients see one
+     * consistent view per tick; the flags-0 writes triggered no packets. */
+    private void flush(List<ChangedBlock> tickChanges) {
+        for (ChangedBlock entry : tickChanges) {
+            level.sendBlockUpdated(entry.pos(), entry.before(), entry.after(),
+                    Block.UPDATE_CLIENTS);
+        }
+    }
+
+    /**
+     * Writes one section unit. Position index mapping mirrors the section
+     * build order: {@code index = (ly << 8) | (lz << 4) | lx}. This per-unit
+     * loop is the seam M3's inverse capture attaches to (§4.1 step 4,
+     * §21.5).
+     *
+     * @return positions actually written (skipping no-ops)
+     */
+    private int applyUnit(SectionDelta unit, BlockState[] states,
+            List<ChangedBlock> changed) {
+        int[] locals = unit.states();
+        int[] localToDescriptor = unit.localToDescriptor();
+        int baseX = unit.sectionX() << 4;
+        int baseY = unit.sectionY() << 4;
+        int baseZ = unit.sectionZ() << 4;
+        int written = 0;
+        for (int i = 0; i < locals.length; i++) {
+            int local = locals[i];
+            if (local == SectionDelta.KEEP) {
+                continue;
+            }
+            BlockState target = states[localToDescriptor[local]];
+            BlockPos pos = new BlockPos(baseX + (i & 15), baseY + ((i >> 8) & 15),
+                    baseZ + ((i >> 4) & 15));
+            BlockState before = level.getBlockState(pos);
+            if (before == target) {
+                // Already the target state (canonical instances compare by
+                // identity, as vanilla does): nothing to write or notify.
+                continue;
+            }
+            level.setBlock(pos, target, 0);
+            changed.add(new ChangedBlock(pos, before, target));
+            written++;
+        }
+        return written;
+    }
+
+    /** Sends progress when the count advanced and the throttle allows; the
+     * final send (force) always reports up-to-date counts before completion. */
+    private void sendProgressIfDue(boolean force) {
+        if (blocksDone <= lastReported) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (!force && now - lastProgressNanos < OpScheduler.PROGRESS_INTERVAL_NANOS) {
+            return;
+        }
+        reply.accept(new S2CProgress(DeltaProtocol.PROTOCOL_VERSION, requestId,
+                blocksDone, blocksTotal));
+        lastReported = blocksDone;
+        lastProgressNanos = now;
+    }
+
+    private void release() {
+        if (owner != null) {
+            JobTracker.INSTANCE.release(owner);
+        }
+    }
+}
