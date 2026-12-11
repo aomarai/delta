@@ -3,7 +3,6 @@ package com.aomarai.delta.server;
 import com.aomarai.delta.DeltaConfig;
 import com.aomarai.delta.DeltaMod;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.function.LongSupplier;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -73,23 +72,30 @@ public final class OpScheduler {
     /**
      * Total positions written across the active jobs — the §26.4
      * throughput sample (#68). O(active jobs), server thread only.
+     * Indexed scan: no iterator allocation on the per-tick metric path
+     * (#72 review, AGENTS.md "no allocation in loops").
      */
     static long blocksDoneTotal() {
         long total = 0L;
-        for (OpJob job : ACTIVE_JOBS) {
-            total += job.blocksDone;
+        for (int i = 0; i < ACTIVE_JOBS.size(); i++) {
+            total += ACTIVE_JOBS.get(i).blocksDone;
         }
         return total;
     }
 
     /**
-     * Start time (nanoTime basis) of the oldest active job, 0 when none —
-     * the §26.4 oldest-job-age sample (#68). Server thread only.
+     * Start time (nanoTime basis) of the oldest active job,
+     * {@link Long#MIN_VALUE} when none — the §26.4 oldest-job-age sample
+     * (#68). MIN_VALUE, not 0: nanoTime has no guaranteed origin, so a
+     * real start time of 0 is representable and must not collide with the
+     * empty sentinel (#72 review). Indexed scan per above. Server thread
+     * only.
      */
     static long oldestJobStartNanos() {
-        long oldest = 0L;
-        for (OpJob job : ACTIVE_JOBS) {
-            if (oldest == 0L || job.startNanos < oldest) {
+        long oldest = Long.MIN_VALUE;
+        for (int i = 0; i < ACTIVE_JOBS.size(); i++) {
+            OpJob job = ACTIVE_JOBS.get(i);
+            if (oldest == Long.MIN_VALUE || job.startNanos < oldest) {
                 oldest = job.startNanos;
             }
         }
@@ -103,24 +109,31 @@ public final class OpScheduler {
         long editNanos = 0L;
         long blocksDelta = 0L;
         if (hadEditWork) {
+            // The budget anchors at the tick start (§21.10); the edit-time
+            // metric starts at the loop, excluding the metric setup above
+            // (#72 review).
             long deadline = tickStartNanos + BUDGET_NANOS.getAsLong();
             long blocksBefore = blocksDoneTotal();
             long completedBlocks = 0L;
-            Iterator<OpJob> it = ACTIVE_JOBS.iterator();
-            while (it.hasNext()) {
-                OpJob job = it.next();
+            long loopStartNanos = System.nanoTime();
+            // Indexed scan-and-remove: no iterator allocation on the
+            // per-tick path (#72 review, AGENTS.md "no allocation in
+            // loops"); removal shifts at most max_active_jobs entries.
+            for (int i = 0; i < ACTIVE_JOBS.size(); i++) {
+                OpJob job = ACTIVE_JOBS.get(i);
                 if (job.advance(deadline)) {
                     // Completed jobs leave the queue here: bank their
                     // written positions before the removal loses them.
                     completedBlocks += job.blocksDone;
-                    it.remove();
+                    ACTIVE_JOBS.remove(i);
+                    i--;
                 }
                 if (System.nanoTime() >= deadline) {
                     // Budget spent: remaining jobs resume next tick.
                     break;
                 }
             }
-            editNanos = System.nanoTime() - tickStartNanos;
+            editNanos = System.nanoTime() - loopStartNanos;
             blocksDelta = blocksDoneTotal() - blocksBefore + completedBlocks;
         }
         // §26.4 sampling (#68): recordTick measures the tick-cycle gap

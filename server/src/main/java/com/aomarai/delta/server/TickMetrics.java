@@ -25,20 +25,24 @@ import java.util.function.LongSupplier;
  *       whether a job was active when the handler was entered. The first
  *       tick of a session has no gap to measure and records counters only.
  *   <li><b>Milliseconds per tick spent on editing:</b> time inside the
- *       budgeted job loop, p50/p95/max over a bounded window.
+ *       budgeted job loop, p50/p95 over a bounded window; the max is
+ *       all-time since the last clear (#72 review).
  *   <li><b>Blocks per second (overall):</b> total positions written over
  *       total edit time. Per-job throughput already rides the completion
  *       payload (blocksDone + durationMs, §20.4).
  *   <li><b>Queue depth and oldest job age:</b> read live from
  *       {@link OpScheduler}, not sampled into a window.
- *   <li><b>Rejections by code:</b> counted at both typed-rejection funnels
+ *   <li><b>Rejections by code:</b> counted at every typed-rejection funnel
  *       ({@link OpPipeline#reject} post-acceptance; {@code OpRequestHandler}
- *       admission).
+ *       admission; {@code EditCommands.feedback} on the command channel —
+ *       #72 review).
  * </ul>
  *
  * <p>Percentiles are nearest-rank over a bounded window of the most recent
  * samples ({@code capacity}; the oldest is evicted on overflow); an empty
- * window reads 0. The clock is an injected supplier so unit tests run
+ * window reads 0. The maxima are all-time since the last clear — window
+ * eviction must not hide the worst observed tick (#72 review). The clock
+ * is an injected supplier so unit tests run
  * without a registry or config bootstrap — the HistoryStore /
  * RequestRateLimiter seam pattern; the production instance reads
  * {@code System.nanoTime}.
@@ -63,6 +67,12 @@ public final class TickMetrics {
     private long totalBlocksApplied;
     private long ticksWithEditWork;
     private long ticksIdle;
+    // All-time maxima (#72 review): the bounded windows evict the oldest
+    // samples, but "worst tick / worst edit slice since the last clear"
+    // must survive eviction — spike detection reads these, not windows.
+    private long tickWithEditMaxNanos;
+    private long tickIdleMaxNanos;
+    private long editWorkMaxNanos;
 
     TickMetrics(int capacity, LongSupplier nanoTime) {
         this.tickWithEditWindow = new Window(capacity);
@@ -86,14 +96,23 @@ public final class TickMetrics {
             long durationNanos = now - lastExitNanos;
             if (hadEditWork) {
                 tickWithEditWindow.add(durationNanos);
+                if (durationNanos > tickWithEditMaxNanos) {
+                    tickWithEditMaxNanos = durationNanos;
+                }
             } else {
                 tickIdleWindow.add(durationNanos);
+                if (durationNanos > tickIdleMaxNanos) {
+                    tickIdleMaxNanos = durationNanos;
+                }
             }
         }
         lastExitNanos = now;
         if (hadEditWork) {
             ticksWithEditWork++;
             editWorkWindow.add(editNanos);
+            if (editNanos > editWorkMaxNanos) {
+                editWorkMaxNanos = editNanos;
+            }
             totalEditNanos += editNanos;
             totalBlocksApplied += blocksApplied;
         } else {
@@ -117,6 +136,9 @@ public final class TickMetrics {
         totalBlocksApplied = 0L;
         ticksWithEditWork = 0L;
         ticksIdle = 0L;
+        tickWithEditMaxNanos = 0L;
+        tickIdleMaxNanos = 0L;
+        editWorkMaxNanos = 0L;
     }
 
     // --- read accessors (public for the cross-package dev harnesses, #70) ---
@@ -131,9 +153,13 @@ public final class TickMetrics {
         return tickWithEditWindow.percentileMs(95);
     }
 
-    /** Observed worst tick cycle (ms) on ticks that carried edit work. */
+    /**
+     * Worst tick cycle (ms) on ticks that carried edit work since the last
+     * clear — all-time: the window evicts old samples, the maximum does
+     * not (#72 review).
+     */
     public double tickWithEditMaxMs() {
-        return tickWithEditWindow.maxMs();
+        return tickWithEditMaxNanos / 1_000_000.0;
     }
 
     /** Observed tick-cycle p50 (ms) on idle ticks (§26.4 baseline). */
@@ -146,9 +172,10 @@ public final class TickMetrics {
         return tickIdleWindow.percentileMs(95);
     }
 
-    /** Observed worst tick cycle (ms) on idle ticks. */
+    /** Worst tick cycle (ms) on idle ticks since the last clear — all-time
+     *  (#72 review): survives window eviction like the other maxima. */
     public double tickIdleMaxMs() {
-        return tickIdleWindow.maxMs();
+        return tickIdleMaxNanos / 1_000_000.0;
     }
 
     /** Per-tick edit-work p50 (ms) (§26.4). */
@@ -161,9 +188,13 @@ public final class TickMetrics {
         return editWorkWindow.percentileMs(95);
     }
 
-    /** Worst per-tick edit-work slice (ms) ever recorded. */
+    /**
+     * Worst per-tick edit-work slice (ms) since the last clear — all-time
+     * (#72 review): the bounded window evicts old samples, this maximum
+     * does not.
+     */
     public double editWorkMaxMs() {
-        return editWorkWindow.maxMs();
+        return editWorkMaxNanos / 1_000_000.0;
     }
 
     /** Total positions written since the last clear (§26.4 numerator). */
@@ -199,7 +230,10 @@ public final class TickMetrics {
     /** Age (ms) of the oldest active job; 0 when the queue is empty. */
     public double oldestJobAgeMs() {
         long oldest = OpScheduler.oldestJobStartNanos();
-        return oldest == 0L ? 0.0 : (nanoTime.getAsLong() - oldest) / 1_000_000.0;
+        // MIN_VALUE is the empty-queue sentinel — 0 is a valid nanoTime
+        // value and must not double as one (#72 review).
+        return oldest == Long.MIN_VALUE ? 0.0
+                : (nanoTime.getAsLong() - oldest) / 1_000_000.0;
     }
 
     /** Rejections counted for {@code code} since the last clear (§26.4). */
@@ -244,10 +278,6 @@ public final class TickMetrics {
                 rank = count;
             }
             return sorted[rank - 1] / 1_000_000.0;
-        }
-
-        double maxMs() {
-            return count == 0 ? 0.0 : sorted()[count - 1] / 1_000_000.0;
         }
 
         private long[] sorted() {

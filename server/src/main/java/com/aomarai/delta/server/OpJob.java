@@ -156,7 +156,7 @@ final class OpJob {
                 }
                 SectionDelta unit = sections.get(cursor);
                 ensureChunkLoaded(unit);
-                blocksDone += applyUnit(unit, states, tickChanges);
+                applyUnit(unit, states, tickChanges); // counts its own writes
                 cursor++;
             }
             flush(tickChanges);
@@ -222,11 +222,13 @@ final class OpJob {
      * snapshots are read before each write and committed after it
      * succeeds, so a failed write cannot poison the partial inverse.
      * Position index mapping mirrors the section build order: {@code
-     * index = (ly << 8) | (lz << 4) | lx}.
-     *
-     * @return positions actually written (skipping no-ops)
+     * index = (ly << 8) | (lz << 4) | lx}. Each successful write counts
+     * toward {@link #blocksDone} the moment it lands (#72 review): a
+     * mid-section failure must not undercount the §26.4 throughput —
+     * the partial section reached the world and its changed entries
+     * still flush to clients on the failure path.
      */
-    private int applyUnit(SectionDelta unit, BlockState[] states,
+    private void applyUnit(SectionDelta unit, BlockState[] states,
             List<ChangedBlock> changed) {
         int[] locals = unit.states();
         int[] localToDescriptor = unit.localToDescriptor();
@@ -236,7 +238,6 @@ final class OpJob {
         if (capture != null) {
             capture.beginSection(unit);
         }
-        int written = 0;
         for (int i = 0; i < locals.length; i++) {
             int local = locals[i];
             if (local == SectionDelta.KEEP) {
@@ -263,6 +264,7 @@ final class OpJob {
                 blob = snapshotBlockEntity(pos);
             }
             level.setBlock(pos, target, 0);
+            blocksDone++;
             if (restoreBlobs != null) {
                 // Undo (#61, §8.1 blobs): the position's captured contents
                 // go back with it — the write path removed the stale entity.
@@ -282,12 +284,10 @@ final class OpJob {
                 capture.recordChange(i, pos, oldDescriptor, targetDescriptor, blob);
             }
             changed.add(new ChangedBlock(pos, before, target));
-            written++;
         }
         if (capture != null) {
             capture.endSection();
         }
-        return written;
     }
 
     /**
