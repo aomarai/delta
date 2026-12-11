@@ -42,22 +42,29 @@ is revised, entries fold into it and are removed here.
   ADR-14's default holds. Two limits follow by design and are documented in `InverseCapture`'s
   javadoc: (a) BE-content-only changes leave the fingerprint unchanged — the undo's blob restore
   still applies the captured content, but the cheap pre-check cannot detect intervening
-  content-only edits; (b) 64-bit collisions are undetected. The captured inverse (descriptors +
-  blobs) remains the authoritative restore source; the fingerprint is only a fast pre-check.
+  content-only edits; (b) the per-position material is 32-bit —
+  `BlockDescriptor.hashCode()` (name and properties mixed with 31×) widened into a 64-bit
+  section mix — so two distinct descriptors sharing a 32-bit hashCode are indistinguishable,
+  and collisions are not limited to 64-bit birthday collisions. The captured inverse
+  (descriptors + blobs) remains the authoritative restore source; the fingerprint is only a
+  fast pre-check.
   #61's undo must recompute fingerprints the same way (full resolved-state descriptor hash).
 - **Implementation:** `InverseCapture` / `InverseAccumulator.recordChange` (#59, PR #63).
 - **Suggested design text (§8.3):** "The fingerprint hashes the after-state block descriptors
   (registry name plus resolved properties) per changed position. Block-entity content changes
-  that leave the block state unchanged do not alter the fingerprint, and 64-bit collisions are
-  undetected; the stored inverse remains authoritative."
+  that leave the block state unchanged do not alter the fingerprint; the per-position hash
+  material is 32-bit, so distinct descriptors sharing it collide; the stored inverse remains
+  authoritative."
 
 ## CL-3 — History is world-lifetime session state (§8.2, ADR-08)
 
 - **Design text:** §8.2 defines an "in-memory per-player history stack" with a byte cap; it does
   not say how long entries live.
 - **Gap:** Whether history survives world switches and server restarts.
-- **What went wrong:** The #63 review flagged stale history leaking across worlds — the same
-  player UUID in a different world would undo into the wrong world.
+- **What went wrong:** The #63 review (scoped to #60) flagged stale history leaking across
+  worlds — the same player UUID in a different world would undo into the wrong world — and the
+  #64 round 1 showed in-flight jobs leak the same way: surviving a server stop, they would
+  record old-world captures into the next world.
 - **Resolved contract:** History **and in-flight jobs** are per-world session state. An
   integrated server can open another world in-process under the same player UUIDs, so when the
   server session stops the store clears *and* every queued or running job is dropped — a
@@ -95,11 +102,13 @@ is revised, entries fold into it and are removed here.
   ("tens of MB").
 - **Gap:** What counts toward the cap, the eviction order and termination rule, and what "visible
   notice" means concretely.
-- **What went wrong:** No review finding — but #61 (undo pops entries) and any future
-  compaction depend on the accounting being stable, so it is pinned here.
+- **What went wrong:** The #64 review round 1 confirmed how load-bearing these details are — a
+  misleading notice, erased history and map residue were all flagged, and all fixed. And #61
+  (undo pops entries) plus any future compaction depend on the accounting being stable.
 - **Resolved contract:**
-  - **Accounting per entry:** the serialized inverse patch (the same FormatIO wire bytes the
-    network carries) + block-entity blob sizes (`CompoundTag.sizeInBytes()`) + 8 bytes per section
+  - **Accounting per entry:** the serialized inverse patch (FormatIO output — §20.3's
+    canonical serialization; today's wire protocol carries selections and parameters, not
+    patches) + block-entity blob sizes (`CompoundTag.sizeInBytes()`) + 8 bytes per section
     fingerprint. Changed positions are not stored separately: they are exactly the inverse's
     non-KEEP locals (§20.3 identity).
   - **Eviction:** after appending, drop oldest entries until the stack fits the cap; the running
@@ -127,7 +136,11 @@ is revised, entries fold into it and are removed here.
 
 ## Register cross-references
 
-- **ADR-08** (history persistence default and retention): retention is concretized by CL-3 and
-  CL-5; the persistence default stays open.
+- **ADR-08** (history persistence default and retention): split — retention concretized by CL-3
+  and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
+- **CL-1 and CL-4 deliberately carry no ADR:** they clarify existing design text (§8.2/§19.5
+  and §4.1/§22.6 respectively) rather than choosing between alternatives — ADRs record *new
+  decisions* per AGENTS.md. If a future milestone revisits either policy, the revisit gets an
+  ADR.

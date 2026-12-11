@@ -137,13 +137,13 @@ Record new decisions as short ADRs in the repository. Current register:
 | ADR-05 | **Region-level permission check** then fast apply, optional strict mode | Proposed |
 | ADR-06 | Mod is **optional on both sides** by default | Proposed |
 | ADR-07 | Tools require **creative mode** unless a survival permission is granted | Proposed |
-| ADR-08 | History persistence default and retention | Open — retention concretized by #60 (byte cap, eviction, world-lifetime clear; [CL-3, CL-5](docs/design-clarifications.md)); persistence default still open |
+| ADR-08 | History persistence default and retention | Split — retention concretized by #60 (byte cap, eviction, world-lifetime clear; [CL-3, CL-5](docs/design-clarifications.md)); persistence default remains **Open** |
 | ADR-09 | Compression codec | Open |
 | ADR-10 | Use of Kotlin in non-core modules | **Deferred** — Java-only v1, leaf modules only if ever needed ([ADR-010](docs/adr/ADR-010-kotlin-in-non-core-modules.md)) |
 | ADR-11 | Crash-recovery journal in v1 or v1.1 | Open |
 | ADR-12 | Extensibility staged: data-driven brushes → public API → scripting | Proposed |
 | ADR-13 | **Clean-room** relative to closed-source editors | Proposed (policy) |
-| ADR-14 | Undo fingerprints exclude block entity data by default | **Adopted in implementation** — #59 fingerprints hash after-state block descriptors only ([CL-2](docs/design-clarifications.md)) |
+| ADR-14 | Undo fingerprints exclude block entity data by default | **Adopted** — implemented by #59 (PR #63): fingerprints hash after-state block descriptors only; BE data excluded by design ([CL-2](docs/design-clarifications.md)) |
 | ADR-15 | Default unloaded-chunk policy: load within a limit, then refuse | Proposed |
 | ADR-16 | **Streamed, section-ordered** patch generation | Proposed |
 | ADR-17 | Threading: server-thread budgeted apply (A) in v1; off-thread preparation (B) designed for later; C/D excluded | Proposed |
