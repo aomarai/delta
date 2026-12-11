@@ -4,8 +4,12 @@ import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.server.OpScheduler;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +18,7 @@ import java.util.function.Supplier;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -59,7 +64,9 @@ import org.slf4j.Logger;
  *   source whose entity is an offline-fabricated {@link ServerPlayer} with a
  *   fresh {@link GameProfile}, so {@code playerFacts} resolves the default
  *   non-op permission set and the {@code editor.use} gate refuses with
- *   {@code E_NOT_PERMITTED} — message and hint keys captured.</li>
+ *   {@code E_NOT_PERMITTED} — message and hint keys captured, and the
+ *   refused box compared against a pre-dispatch snapshot (full state, not
+ *   just "no gold").</li>
  * </ol>
  *
  * <p>The M3 exit criterion (§12: "Undo restores exact state in tests,
@@ -69,10 +76,17 @@ import org.slf4j.Logger;
  * a permission set — the node path, not op-list injection — and fills an
  * undo box containing a chest with items. The bare {@code /edit undo}
  * (default-count semantics) must restore the box exactly and the chest NBT
- * byte-for-byte; a diverged position then refuses with the typed
- * {@code E_CONFLICT} and its hint while the history stays intact, the
- * repaired retry succeeds, and the consumed history refuses the empty
- * probe with its own key. Collar (bleed) checks re-run after every undo.
+ * serialized byte-for-byte; a diverged position then refuses with the typed
+ * {@code E_CONFLICT} and its hint — the refusal itself verified
+ * world-neutral before the repair could mask it — while the history stays
+ * intact, the repaired retry succeeds, and the consumed history refuses
+ * the empty probe with its own key. Collar (bleed) checks re-run after
+ * every undo.
+ *
+ * <p>Every dispatch is serialized — at most one job in flight at any time —
+ * so the proof holds under any valid job-capacity configuration (the
+ * single-job {@code max_active_jobs=1} case included): each phase waits
+ * for the scheduler to drain before dispatching the next job.
  *
  * <p>The fabricated player is offline-safe by construction: the 4-argument
  * {@code ServerPlayer} ctor initialises the game-mode field, and
@@ -139,7 +153,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 5;
+    private static final int HALT_PHASE = 6;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -204,7 +218,10 @@ public final class EndToEndHarness {
 
     private MinecraftServer server;
     private ServerLevel level;
-    /** 0 setup + dispatch, 1–4 await drain + verify + dispatch, 5 halt. */
+    /**
+     * 0 setup + op-fill dispatch, 1–5 await drain + verify + next dispatch,
+     * 6 halt. Serialized: at most one job in flight at any time.
+     */
     private int phase;
     private int waitTicks;
     private int opFillRc;
@@ -233,6 +250,7 @@ public final class EndToEndHarness {
     private boolean undoCompleted;
     private boolean conflictMessage;
     private boolean conflictHint;
+    private boolean refusalNeutral;
     private boolean emptyKey;
     private CapturingSource opSource;
     private CapturingSource nonOpSource;
@@ -243,6 +261,8 @@ public final class EndToEndHarness {
     private CapturingSource retrySource;
     private CapturingSource emptySource;
     private ServerPlayer undoPlayer;
+    /** Pre-dispatch world state of the refused leg's box, keyed by position. */
+    private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
     /** Pre-fill world state of the undo box (chest included), keyed by position. */
     private final Map<BlockPos, BlockState> undoSnapshot = new HashMap<>();
     private CompoundTag chestSnapshot;
@@ -272,15 +292,26 @@ public final class EndToEndHarness {
                 // advance, so a drained scheduler implies it was sent.
                 if (OpScheduler.activeCount() != 0) {
                     if (++waitTicks > WAIT_TIMEOUT_TICKS) {
-                        fail("fill job still active after " + waitTicks + " ticks");
+                        fail("op fill job still active after " + waitTicks + " ticks");
                         phase = HALT_PHASE;
                     }
                 } else {
                     waitTicks = 0;
-                    phase = verifyFills() ? 2 : HALT_PHASE;
+                    phase = verifyOpLeg() ? 2 : HALT_PHASE;
                 }
             }
             case 2 -> {
+                if (OpScheduler.activeCount() != 0) {
+                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
+                        fail("undo fill job still active after " + waitTicks + " ticks");
+                        phase = HALT_PHASE;
+                    }
+                } else {
+                    waitTicks = 0;
+                    phase = verifyFill1() ? 3 : HALT_PHASE;
+                }
+            }
+            case 3 -> {
                 if (OpScheduler.activeCount() != 0) {
                     if (++waitTicks > WAIT_TIMEOUT_TICKS) {
                         fail("undo job still active after " + waitTicks + " ticks");
@@ -289,10 +320,10 @@ public final class EndToEndHarness {
                 } else {
                     waitTicks = 0;
                     phase = verifyUndoRestore("first") && verifyUndoKeys() && dispatchFill2()
-                            ? 3 : HALT_PHASE;
+                            ? 4 : HALT_PHASE;
                 }
             }
-            case 3 -> {
+            case 4 -> {
                 if (OpScheduler.activeCount() != 0) {
                     if (++waitTicks > WAIT_TIMEOUT_TICKS) {
                         fail("second fill job still active after " + waitTicks + " ticks");
@@ -300,10 +331,10 @@ public final class EndToEndHarness {
                     }
                 } else {
                     waitTicks = 0;
-                    phase = verifySecondFill() && conflictLeg() ? 4 : HALT_PHASE;
+                    phase = verifySecondFill() && conflictLeg() ? 5 : HALT_PHASE;
                 }
             }
-            case 4 -> {
+            case 5 -> {
                 if (OpScheduler.activeCount() != 0) {
                     if (++waitTicks > WAIT_TIMEOUT_TICKS) {
                         fail("retry undo job still active after " + waitTicks + " ticks");
@@ -352,9 +383,10 @@ public final class EndToEndHarness {
     }
 
     /**
-     * Sets up the fixtures and dispatches all three fills through the real
-     * dispatcher. Returns false on a dispatch error (the run halts next
-     * tick — there is no job to wait for).
+     * Sets up the fixtures and dispatches the operator fill (the run's only
+     * job at this point — every dispatch is serialized) plus the refused
+     * leg. Returns false on a dispatch error (the run halts next tick —
+     * there is no job to wait for).
      */
     private boolean run() {
         // Synchronous chunk loads: both proof boxes and their bleed collars
@@ -385,10 +417,22 @@ public final class EndToEndHarness {
             return false;
         }
         nonOpSource = new CapturingSource(server, level, nonOp, "DeltaE2ENonOp");
+        // The refused leg's box is snapshotted BEFORE any dispatch: the
+        // refusal must leave every position untouched (full-state
+        // comparison, not merely "no gold appeared").
+        for (int x = NO_MIN_X; x <= NO_MAX_X; x++) {
+            for (int y = NO_MIN_Y; y <= NO_MAX_Y; y++) {
+                for (int z = NO_MIN_Z; z <= NO_MAX_Z; z++) {
+                    BlockPos pos = new BlockPos(x, y, z);
+                    refusedSnapshot.put(pos, level.getBlockState(pos));
+                }
+            }
+        }
         // Undo fixture: a chest with items inside the undo box, snapshotted
         // (state + full-metadata NBT) before the player fill overwrites the
         // box. The inverse capture at apply time (#59) records the chest's
-        // NBT as a blob; the restore must return it byte-for-byte (§12).
+        // NBT as a blob; the restore must return it serialized
+        // byte-for-byte (§12).
         level.setBlock(CHEST_POS, Blocks.CHEST.defaultBlockState(), 0);
         if (!(level.getBlockEntity(CHEST_POS) instanceof ChestBlockEntity chest)) {
             fail("chest fixture did not materialise at " + CHEST_POS);
@@ -405,13 +449,10 @@ public final class EndToEndHarness {
                 }
             }
         }
-        undoFillSource = new CapturingSource(server, level, undoPlayer, "DeltaE2EUndo");
         try {
             opFillRc = server.getCommands().getDispatcher().execute(OP_FILL_COMMAND, opSource);
             nonOpFillRc = server.getCommands().getDispatcher().execute(NON_OP_FILL_COMMAND,
                     nonOpSource);
-            undoFillRc = server.getCommands().getDispatcher().execute(UNDO_FILL_COMMAND,
-                    undoFillSource);
         } catch (CommandSyntaxException e) {
             fail("dispatch: " + e.getMessage());
             return false;
@@ -420,10 +461,12 @@ public final class EndToEndHarness {
     }
 
     /**
-     * Phase 1: verifies the three fills (the existing proof plus the undo
-     * box all gold with a clean collar), then dispatches the bare undo.
+     * Phase 1: verifies the operator fill and the refused leg (box state
+     * against the pre-dispatch snapshot, collar, keys, rc codes), then
+     * dispatches the node-player fill #1 — serialized, so the op fill has
+     * drained and any job capacity ≥ 1 suffices.
      */
-    private boolean verifyFills() {
+    private boolean verifyOpLeg() {
         opMismatches = 0;
         for (int x = OP_MIN_X; x <= OP_MAX_X; x++) {
             for (int y = OP_MIN_Y; y <= OP_MAX_Y; y++) {
@@ -438,29 +481,65 @@ public final class EndToEndHarness {
                 }
             }
         }
-        // The refused leg must have changed nothing in its box.
-        refusedApplied = countGold(NO_MIN_X, NO_MIN_Y, NO_MIN_Z, NO_MAX_X, NO_MAX_Y, NO_MAX_Z);
+        // The refused leg must have changed NOTHING in its box — any state
+        // difference from the pre-dispatch snapshot counts, gold or not.
+        refusedApplied = 0;
+        for (Map.Entry<BlockPos, BlockState> entry : refusedSnapshot.entrySet()) {
+            if (!level.getBlockState(entry.getKey()).equals(entry.getValue())) {
+                refusedApplied++;
+            }
+        }
         // One-cell collar around the operator box: nothing bled out. Gold
         // never generates naturally, so any gold here is a patch overrun.
         bleed = collarGold(OP_MIN_X, OP_MIN_Y, OP_MIN_Z, OP_MAX_X, OP_MAX_Y, OP_MAX_Z);
-        // The undo box must be entirely gold after fill #1, with a clean collar.
-        undoMismatches = EXPECTED_OP_BLOCKS - countGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z,
-                UNDO_MAX_X, UNDO_MAX_Y, UNDO_MAX_Z);
-        undoBleed = collarGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z, UNDO_MAX_X, UNDO_MAX_Y,
-                UNDO_MAX_Z);
         accepted = opSource.sawKey(ACCEPTED_KEY);
         completed = opSource.sawKey(COMPLETED_KEY);
         refused = nonOpSource.sawKey(REFUSED_KEY);
         hinted = nonOpSource.sawKey(REFUSAL_HINT_KEY);
+        if (!(opMismatches == 0 && refusedApplied == 0 && bleed == 0
+                && opFillRc == 1 && nonOpFillRc == 0 && accepted && completed && refused
+                && hinted)) {
+            fail("operator/refused leg verification: opMismatches=" + opMismatches
+                    + " refusedApplied=" + refusedApplied + " bleed=" + bleed + " opFillRc="
+                    + opFillRc + " nonOpFillRc=" + nonOpFillRc + " accepted=" + accepted
+                    + " completed=" + completed + " refused=" + refused + " hinted=" + hinted);
+            return false;
+        }
+        return dispatchFill1();
+    }
+
+    /** Dispatches the node-player fill #1 (phase 1 tail). */
+    private boolean dispatchFill1() {
+        undoFillSource = new CapturingSource(server, level, undoPlayer, "DeltaE2EUndo");
+        try {
+            undoFillRc = server.getCommands().getDispatcher().execute(UNDO_FILL_COMMAND,
+                    undoFillSource);
+        } catch (CommandSyntaxException e) {
+            fail("undo fill dispatch: " + e.getMessage());
+            return false;
+        }
+        if (undoFillRc != 1) {
+            fail("undo fill rc=" + undoFillRc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 2: the undo box must be entirely gold after fill #1, with a
+     * clean collar and the fill's keys captured — then the bare undo goes
+     * out (serialized: fill #1 has drained).
+     */
+    private boolean verifyFill1() {
+        undoMismatches = EXPECTED_OP_BLOCKS - countGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z,
+                UNDO_MAX_X, UNDO_MAX_Y, UNDO_MAX_Z);
+        undoBleed = collarGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z, UNDO_MAX_X, UNDO_MAX_Y,
+                UNDO_MAX_Z);
         undoFillKeys = undoFillSource.sawKey(ACCEPTED_KEY)
                 && undoFillSource.sawKey(COMPLETED_KEY);
-        if (!(opMismatches == 0 && refusedApplied == 0 && bleed == 0 && undoMismatches == 0
-                && undoBleed == 0 && opFillRc == 1 && nonOpFillRc == 0 && undoFillRc == 1
-                && accepted && completed && refused && hinted && undoFillKeys)) {
-            fail("fill verification: opMismatches=" + opMismatches + " refusedApplied="
-                    + refusedApplied + " bleed=" + bleed + " undoMismatches=" + undoMismatches
-                    + " undoBleed=" + undoBleed + " opFillRc=" + opFillRc + " nonOpFillRc="
-                    + nonOpFillRc + " undoFillRc=" + undoFillRc + " undoFillKeys=" + undoFillKeys);
+        if (!(undoMismatches == 0 && undoBleed == 0 && undoFillRc == 1 && undoFillKeys)) {
+            fail("fill #1 verification: undoMismatches=" + undoMismatches + " undoBleed="
+                    + undoBleed + " undoFillRc=" + undoFillRc + " undoFillKeys=" + undoFillKeys);
             return false;
         }
         return dispatchBareUndo();
@@ -469,8 +548,8 @@ public final class EndToEndHarness {
     /**
      * Verifies an undo round trip restored the box exactly: every position
      * reads its pre-fill state (the chest position included — its state AND
-     * its NBT, byte-for-byte), and the collar is still clean. {@code stage}
-     * names the leg in the failure detail.
+     * its NBT, serialized byte-for-byte), and the collar is still clean.
+     * {@code stage} names the leg in the failure detail.
      */
     private boolean verifyUndoRestore(String stage) {
         undoMismatches = 0;
@@ -485,8 +564,17 @@ public final class EndToEndHarness {
         }
         undoBleed = collarGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z, UNDO_MAX_X, UNDO_MAX_Y,
                 UNDO_MAX_Z);
-        chestNbtMatch = level.getBlockEntity(CHEST_POS) instanceof ChestBlockEntity chest
-                && chestSnapshot.equals(chest.saveWithFullMetadata(level.registryAccess()));
+        if (level.getBlockEntity(CHEST_POS) instanceof ChestBlockEntity chest) {
+            try {
+                chestNbtMatch = Arrays.equals(nbtBytes(chestSnapshot),
+                        nbtBytes(chest.saveWithFullMetadata(level.registryAccess())));
+            } catch (IOException e) {
+                fail("chest NBT serialization (" + stage + "): " + e);
+                return false;
+            }
+        } else {
+            chestNbtMatch = false;
+        }
         if (!(undoMismatches == 0 && undoBleed == 0 && chestNbtMatch)) {
             fail("undo restore (" + stage + "): mismatches=" + undoMismatches + " first="
                     + undoFirstMismatch + " undoBleed=" + undoBleed + " chestNbtMatch="
@@ -496,7 +584,7 @@ public final class EndToEndHarness {
         return true;
     }
 
-    /** Phase 2: the bare undo's command + pipeline feedback keys. */
+    /** Phase 3: the bare undo's command + pipeline feedback keys. */
     private boolean verifyUndoKeys() {
         undoStarting = bareUndoSource.sawKey(UNDO_STARTING_KEY);
         undoAccepted = bareUndoSource.sawKey(UNDO_ACCEPTED_KEY);
@@ -509,7 +597,7 @@ public final class EndToEndHarness {
         return true;
     }
 
-    /** Phase 2 tail: the second node-player fill (re-arms history for the conflict leg). */
+    /** Phase 3 tail: the second node-player fill (re-arms history for the conflict leg). */
     private boolean dispatchFill2() {
         fill2Source = new CapturingSource(server, level, undoPlayer, "DeltaE2EUndo");
         try {
@@ -525,7 +613,7 @@ public final class EndToEndHarness {
         return true;
     }
 
-    /** Phase 3 head: the second fill repainted the box gold. */
+    /** Phase 4 head: the second fill repainted the box gold. */
     private boolean verifySecondFill() {
         undoMismatches = EXPECTED_OP_BLOCKS - countGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z,
                 UNDO_MAX_X, UNDO_MAX_Y, UNDO_MAX_Z);
@@ -539,12 +627,14 @@ public final class EndToEndHarness {
     }
 
     /**
-     * Phase 3 body: the §8.3 conflict leg. Diverge one position inside the
+     * Phase 4 body: the §8.3 conflict leg. Diverge one position inside the
      * box — the stored fingerprints describe the POST-edit state, so the
      * pre-check must refuse the whole batch with the typed E_CONFLICT and
-     * its hint, history intact. Repair the divergence back to the post-fill
-     * state and retry: the retry must be accepted (rc 1), which also proves
-     * the refusal left the history untouched.
+     * its hint. The refusal must be world-neutral: the box is verified
+     * still exactly as the divergence left it (511 gold + the diverged
+     * position) BEFORE the repair could mask any mutation. Repair to the
+     * post-fill state and retry: the retry must be accepted (rc 1), which
+     * also proves the refusal left the history untouched.
      */
     private boolean conflictLeg() {
         level.setBlock(DIVERGE_POS, Blocks.DIAMOND_BLOCK.defaultBlockState(), 0);
@@ -566,6 +656,17 @@ public final class EndToEndHarness {
             fail("conflict feedback keys: message=" + conflictMessage + " hint=" + conflictHint);
             return false;
         }
+        // The pre-check is a read-only scan: the refusal must have mutated
+        // nothing. Assert the divergence is still standing before repairing.
+        int goldAfterRefusal = countGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z, UNDO_MAX_X,
+                UNDO_MAX_Y, UNDO_MAX_Z);
+        refusalNeutral = goldAfterRefusal == EXPECTED_OP_BLOCKS - 1
+                && level.getBlockState(DIVERGE_POS).is(Blocks.DIAMOND_BLOCK);
+        if (!refusalNeutral) {
+            fail("conflict refusal mutated the world: gold=" + goldAfterRefusal + " neutral="
+                    + refusalNeutral);
+            return false;
+        }
         // Repair to the POST-fill state (the fingerprints' baseline), not the
         // pre-fill snapshot: the check compares against the edit's result.
         level.setBlock(DIVERGE_POS, Blocks.GOLD_BLOCK.defaultBlockState(), 0);
@@ -584,7 +685,7 @@ public final class EndToEndHarness {
         return true;
     }
 
-    /** Phase 4: the retry undo completed through the pipeline. */
+    /** Phase 5: the retry undo completed through the pipeline. */
     private boolean verifyRetryKeys() {
         undoStarting = undoStarting && retrySource.sawKey(UNDO_STARTING_KEY);
         undoCompleted = retrySource.sawKey(UNDO_COMPLETED_KEY);
@@ -595,7 +696,7 @@ public final class EndToEndHarness {
         return true;
     }
 
-    /** Phase 4 tail: the consumed history refuses the empty probe. */
+    /** Phase 5 tail: the consumed history refuses the empty probe. */
     private boolean emptyProbe() {
         emptySource = new CapturingSource(server, level, undoPlayer, "DeltaE2EUndo");
         try {
@@ -662,6 +763,13 @@ public final class EndToEndHarness {
             }
         }
         return gold;
+    }
+
+    /** Serializes a tag to its NBT bytes — the issue's "byte-for-byte" bar. */
+    private static byte[] nbtBytes(CompoundTag tag) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        NbtIo.write(tag, new DataOutputStream(out));
+        return out.toByteArray();
     }
 
     /** Records the first failure; the halt phase logs the FAIL line. */
