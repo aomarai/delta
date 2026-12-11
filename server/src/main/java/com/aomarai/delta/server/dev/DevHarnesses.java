@@ -8,7 +8,8 @@ import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * Registers the property-gated dev harnesses on the game bus during mod
- * setup (#45 proof; #46 command proof; #48 end-to-end proof). The {@code @EventBusSubscriber} scan
+ * setup (#45 proof; #46 command proof; #48 end-to-end proof; #70 benchmark).
+ * The {@code @EventBusSubscriber} scan
  * reaches this class through the same mechanism as
  * {@link com.aomarai.delta.server.PayloadRegistration}; the harnesses stay
  * off the bus unless their gate is set, so production runs register nothing
@@ -37,6 +38,11 @@ public final class DevHarnesses {
         if (e2eGate != null) {
             NeoForge.EVENT_BUS.register(new EndToEndHarness());
             DeltaMod.LOGGER.info("Delta end-to-end dev harness enabled (gate={})", e2eGate);
+        }
+        String benchGate = System.getProperty("delta.dev.bench", System.getenv("DELTA_DEV_BENCH"));
+        if (benchGate != null) {
+            NeoForge.EVENT_BUS.register(new BenchmarkHarness());
+            DeltaMod.LOGGER.info("Delta benchmark dev harness enabled (gate={})", benchGate);
         }
     }
 }

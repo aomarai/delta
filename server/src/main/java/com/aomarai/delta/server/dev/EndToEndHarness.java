@@ -8,18 +8,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Supplier;
-import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
@@ -28,14 +23,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionSet;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.Vec2;
-import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -889,43 +881,6 @@ public final class EndToEndHarness {
             failure = detail;
         }
         ok = false;
-    }
-
-    /**
-     * A {@link CommandSourceStack} that records every success/failure string
-     * the command path sends, then delegates to the real source (console
-     * sink) — capture proves the notification arrived at the source, the
-     * delegation keeps production behaviour intact.
-     */
-    private static final class CapturingSource extends CommandSourceStack {
-
-        private final List<String> sent = new ArrayList<>();
-
-        CapturingSource(MinecraftServer server, ServerLevel level, Entity entity, String name) {
-            super(server, Vec3.ZERO, Vec2.ZERO, level, LevelBasedPermissionSet.OWNER, name,
-                    Component.literal(name), server, entity);
-        }
-
-        @Override
-        public void sendSuccess(Supplier<Component> supplier, boolean overlay) {
-            sent.add(supplier.get().getString());
-            super.sendSuccess(supplier, overlay);
-        }
-
-        @Override
-        public void sendFailure(Component message) {
-            sent.add(message.getString());
-            super.sendFailure(message);
-        }
-
-        boolean sawKey(String key) {
-            for (String s : sent) {
-                if (s.contains(key)) {
-                    return true;
-                }
-            }
-            return false;
-        }
     }
 
     /**
