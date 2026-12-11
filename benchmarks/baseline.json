@@ -1,0 +1,39 @@
+{
+  "scenario": "m4-1m-fill",
+  "harness": "com.aomarai.delta.server.dev.BenchmarkHarness (#70, post-review harness)",
+  "recorded": "2026-12-11",
+  "runs": 3,
+  "seed": 123456,
+  "hardware": {
+    "cpu": "Intel Core Ultra 5 235 (4 cores, 4 threads, shared machine)",
+    "ramTotalMb": 5403,
+    "jvmMaxHeapMb": 1352,
+    "java": "OpenJDK 21.0.13.1",
+    "os": "Linux 7.0.0-44-generic x86_64",
+    "server": "NeoForge 21.11.48 dedicated dev server, fresh world per run, --no-daemon"
+  },
+  "throughputBasis": "end-to-end: blocks / wall ms, wall anchored before command execution (includes planning, cold-column loads, scheduler waits); the edit-loop rate (TickMetrics.blocksPerSecond, median 416962.04) is informational",
+  "figures": {
+    "wallMs": 4019,
+    "blocksPerSecond": 248818.11,
+    "tickP95Ms": 108.95,
+    "editWorkP95Ms": 98.45,
+    "maxTickGapMs": 247,
+    "spikes": 0
+  },
+  "gate": {
+    "metrics": [
+      "blocksPerSecond (down beyond tolerance)",
+      "tickP95Ms (up beyond tolerance)"
+    ],
+    "blocksPerSecondDownPct": 25,
+    "tickP95UpPct": 25,
+    "confirmation": "median of 3 fresh-world nightly runs (§17.7: confirmed by repeated runs)"
+  },
+  "notes": [
+    "Figures are medians of the three recorded runs (runs 10-12) in docs/benchmarks/m4-1m-fill.md.",
+    "Tolerances assume the same runner class; absolute numbers on shared runners are noisy (§17.14). Published figures wait for dedicated hardware (§17.14 open question: who owns the benchmark machine).",
+    "Baseline updates happen only through a reviewed PR with justification (§27.4)."
+  ],
+  "source": "docs/benchmarks/m4-1m-fill.md (#70)"
+}

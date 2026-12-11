@@ -1,0 +1,105 @@
+# Nightly benchmark regression gate (#71, design doc §17.7/§17.13/§27.4).
+# Runs the #70 benchmark harness on ubuntu-latest, uploads the full log plus
+# machine-readable results as an artifact, and compares the median of
+# repeated fresh-world runs against the committed baseline
+# (benchmarks/baseline.json). A regression fails the nightly and opens an
+# issue with the comparison attached (§17.7). This workflow NEVER gates
+# merges: it is not part of the issue #5 required-context list.
+#
+# Shared-runner caveat (§17.14): absolute numbers on hosted runners are
+# noisy; tolerances are generous and the gate compares the median of
+# repeated runs against the baseline relatively. Published figures wait
+# for dedicated hardware (§17.14 open question: who owns the benchmark
+# machine). Baseline updates happen only through a reviewed PR with
+# justification (§27.4). Harness threshold knobs keep their recorded
+# defaults here (origins in docs/benchmarks/m4-1m-fill.md); the nightly
+# retunes through DELTA_DEV_BENCH_* envs only if the record changes.
+name: Nightly Benchmark
+
+on:
+  schedule:
+    - cron: '17 3 * * *' # 03:17 UTC, off the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: nightly-benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Record runner hardware (§17.7)
+        run: |
+          { java -version 2>&1; nproc; free -m; lscpu; } > hardware.txt 2>&1 || true
+      - name: Seed the world (fixed seed; fresh world per run)
+        run: |
+          mkdir -p adapter/run/server
+          printf 'level-seed=123456\n' > adapter/run/server/server.properties
+      - name: Run the benchmark harness (3 fresh-world runs)
+        shell: bash
+        env:
+          DELTA_DEV_BENCH: '1'
+        run: |
+          set -o pipefail
+          : > results.txt
+          for i in 1 2 3; do
+            rm -rf adapter/run/server/world
+            echo "::group::nightly benchmark run $i"
+            if ./gradlew :adapter:runServer --no-daemon 2>&1 | tee "bench-$i.log"; then
+              rc=0
+            else
+              rc=1
+            fi
+            line=$({ grep -m1 "BENCH OK" "bench-$i.log" || grep -m1 "BENCH FAIL" "bench-$i.log"; } || true)
+            if [ -n "$line" ]; then
+              verdict=$(printf '%s\n' "$line" | grep -oE 'BENCH (OK|FAIL)' | awk '{print $2}')
+              wall=$(printf '%s\n' "$line" | grep -o 'wallMs=-\?[0-9.]*' | head -1 | cut -d= -f2)
+              bps=$(printf '%s\n' "$line" | grep -o ' bps=[0-9.]*' | head -1 | cut -d= -f2)
+              p95=$(printf '%s\n' "$line" | grep -o 'tickP95Ms=[0-9.]*' | head -1 | cut -d= -f2)
+              spikes=$(printf '%s\n' "$line" | grep -o 'spikes=[0-9]*' | head -1 | cut -d= -f2)
+              printf '%s rc=%s wallMs=%s bps=%s tickP95Ms=%s spikes=%s\n' \
+                "$verdict" "$rc" "$wall" "$bps" "$p95" "$spikes" >> results.txt
+            else
+              printf 'NO-PROOF-LINE rc=%s\n' "$rc" >> results.txt
+            fi
+            echo "::endgroup::"
+          done
+          cat results.txt
+      - name: Compare against baseline (§17.7, §27.4)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 benchmarks/compare_baseline.py
+      - name: Upload benchmark artifacts (§17.7 summary artifact)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-benchmark-results
+          path: |
+            bench-1.log
+            bench-2.log
+            bench-3.log
+            results.txt
+            hardware.txt
+            benchmark-summary.json
+          if-no-files-found: warn
