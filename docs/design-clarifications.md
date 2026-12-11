@@ -134,13 +134,91 @@ is revised, entries fold into it and are removed here.
   fits; an entry larger than the cap alone is not recorded. Every drop or rejection writes an
   audit record and sends the player a translated notice."
 
+## CL-6 — Undo semantics: consumption, atomic check, arrival gating (§8.1, §8.2, §8.3)
+
+- **Design text:** §8.1 requires inverse capture at apply time and says "undoing means
+  applying the inverse patch through the same budgeted pipeline"; §8.2 defines the per-player
+  stack with a byte cap; §8.3 wants a cheap fingerprint pre-check and, on mismatch, offers the
+  player partial / force / cancel choices.
+- **Gap:** Whether an undone entry leaves the stack (is redo a thing?); whether the §8.3 check
+  is per entry or atomic across a multi-entry undo; how a server-side command must behave
+  when §8.3's interactive offers need a client that M3 does not have; and how undo consumes
+  rate limiting and job-cap resources.
+- **What went wrong:** The #61 implementation had to settle all of them to ship `/edit undo` —
+  §8.3's offered choices assume an interactive client, and §8.2 never says whether an undone
+  entry leaves the stack.
+- **Resolved contract:**
+  - **Consumption:** an undone entry leaves the history — each entry is removed as its
+    inverse is successfully submitted, so a mid-batch pipeline rejection leaves the
+    remaining entries in place, and a FAILED undo job re-records its consumed entry
+    best-effort (an undo job otherwise records no history — redo retention is out of M3
+    scope; a revisit needs an ADR). Issue #61's "the forward patch is retained for a
+    later redo (out of scope here)" is ambiguous; the M3 reading is that retention
+    lands together with redo: the issue's own test list carries no retention case, and
+    retention needs its own storage design and cap accounting (CL-5, the ADR-08 split)
+    that AGENTS.md reserves for an ADR.
+  - **Atomic §8.3 check:** `/edit undo [n]` pre-checks EVERY entry's fingerprints against the
+    current world before ANY entry is consumed or submitted. Any mismatch refuses the whole
+    batch with the typed `E_CONFLICT` (§22.6) and the history stays intact — no partial undo.
+    §8.3's interactive choices (partial / force / cancel) are client-side UX; the M3 server
+    refuses with the typed code and its existing hint key.
+  - **Gate:** the `delta:editor.history.undo` node or an operator level of at least
+    `DEFAULT_OPERATOR_LEVEL`, WITHOUT the creative gate (§19.4 explicit grant, §19.5
+    trusted-operator default). The console is refused with `E_NOT_PERMITTED` — it has no stack
+    of its own (CL-1); undoing other players' history is M8 admin tooling
+    (`editor.history.others`).
+  - **Arrival gating:** one rate token per invocation, consumed on arrival regardless of the
+    outcome (§26.1 — the fill command's semantics); the `E_QUOTA` feedback waits behind the
+    busy checks, mirroring `decide()`'s order (permissions before resource caps). The batch
+    must fit BOTH the per-player cap and the global active-job cap before any submission —
+    `JobTracker.acquire` is uncapped, admission enforces the caps — and both checks run
+    before the conflict scan, so a refused batch never pays for the scan.
+  - **Check purity:** an unloaded section is unverifiable and refuses — the production
+    adapter answers per-section chunk presence, so a recorded air after-state can never pass
+    vacuously against an unloaded column the apply job would force-load and clobber. The
+    check is a point-in-time pre-check (§8.3 "cheap pre-check, not an audit"); the apply
+    window between check and job completion is inherent to the design, and the forward fill
+    path has no check at all — undo narrows the exposure without eliminating it. Per-unit
+    re-verification would need per-position expected post-descriptors (a capture format
+    change) — future design input. The apply loop's no-op skip excludes blob-only divergence
+    (CL-2's limit): a position whose current state already equals the restored state is
+    neither rewritten nor restored.
+  - **Same pipeline:** each entry applies through the same scheduler, budget, reply protocol
+    and slot accounting as any edit (§8.1), newest first — FIFO submission preserves order.
+  - **Dimension binding:** entries are recorded per world dimension; an entry from another
+    dimension refuses the batch with `E_CONFLICT` — the fingerprints describe that world,
+    not this one (§8.3's "undo anyway" is client-side UX over the typed code).
+  - **Overlapping batches:** per-section fingerprints cannot express chained expectations —
+    when two entries changed the same position, the batch falsely refuses (the newer
+    entry's post-state overwrote what the older entry's fingerprint expects). Sequential
+    single undoes, newest first, always work: each check sees its own entry's post-state.
+    §8.3's existing hint ("try a partial undo") is the design's own guidance; per-position
+    expected hashes would fix the batch case (capture growth per CL-5 accounting) — future
+    design input.
+  - **Explicit deny:** `PermissionSet.hasPermission` is boolean — an explicit deny is
+    indistinguishable from absence at the fact-extraction level, so §19.4's
+    deny-overrides precedence cannot be honored until the M8 permission adapter lands.
+    Every existing gate (`editor.use`, `editor.survival`) shares this property; undo
+    introduces no new inconsistency.
+- **Implementation:** `EditCommands.undo`, `UndoConflictCheck`, `HistoryStore.newest` /
+  `remove`, `OpPipeline.executePatch`, `OpJob.forUndo` / `reRecordUndoIfFailed` (#61); tests
+  `UndoConflictCheckTest`, `HistoryStoreTest`, `OpAdmissionTest`.
+- **Suggested design text (§8.3):** "Undo consumes entries as their inverses are submitted:
+  a multi-entry undo checks every entry against the current world — and its recorded
+  dimension — before consuming any; any mismatch refuses the whole batch with the typed
+  conflict code and the history stays intact. Each submitted entry is removed from the
+  stack; an undone edit is not otherwise re-recorded, and a job that fails mid-apply
+  re-records its entry best-effort. The partial / force / cancel offers are client-side UX
+  over the typed refusal. Undo consumes one rate-limit token per invocation on arrival; the
+  batch must fit the player's and the server's job caps before submission."
+
 ## Register cross-references
 
 - **ADR-08** (history persistence default and retention): split — retention concretized by CL-3
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1 and CL-4 deliberately carry no ADR:** they clarify existing design text (§8.2/§19.5
-  and §4.1/§22.6 respectively) rather than choosing between alternatives — ADRs record *new
-  decisions* per AGENTS.md. If a future milestone revisits either policy, the revisit gets an
-  ADR.
+- **CL-1, CL-4 and CL-6 deliberately carry no ADR:** they clarify existing design text
+  (§8.2/§19.5, §4.1/§22.6 and §8.2/§8.3 respectively) rather than choosing between
+  alternatives — ADRs record *new decisions* per AGENTS.md. If a future milestone revisits
+  any of these policies, the revisit gets an ADR.

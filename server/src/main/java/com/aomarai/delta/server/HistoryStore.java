@@ -2,7 +2,9 @@ package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaConfig;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.LongSupplier;
@@ -50,11 +52,18 @@ final class HistoryStore {
             () -> DeltaConfig.HISTORY_BYTES_PER_PLAYER.getAsInt());
 
     /**
-     * One recorded edit: what changed, for whom, when, and its byte cost
-     * under the cap accounting. The requestId, fingerprints, blobs and
-     * block count live on the capture itself.
+     * One recorded edit: what changed, for whom, in which dimension, when,
+     * and its byte cost under the cap accounting. The requestId,
+     * fingerprints, blobs and block count live on the capture itself. The
+     * dimension is a location string ({@code "minecraft:overworld"}):
+     * metadata only, not counted in sizeBytes (the store is in-memory, so
+     * the serialized-payload accounting is unaffected). Entries are
+     * dimension-bound (#61 review): an entry recorded in one dimension
+     * refuses an undo from another — the §8.3 fingerprints describe that
+     * world, not this one.
      */
-    record Entry(UUID owner, InverseCapture capture, long recordedNanos, long sizeBytes) {}
+    record Entry(UUID owner, InverseCapture capture, String dimension, long recordedNanos,
+            long sizeBytes) {}
 
     /** One player's stack plus its running byte total (no rescan per record). */
     private static final class PlayerStack {
@@ -77,17 +86,20 @@ final class HistoryStore {
      * larger than the cap alone is rejected without touching retained
      * history.
      *
+     * @param dimension the world the edit was recorded in — entries are
+     *        dimension-bound (#61 review); the undo command refuses a
+     *        cross-dimension batch with {@code E_CONFLICT}
      * @return how many entries were evicted (0 = nothing dropped), or
      *         {@link #NOT_RECORDED} when the new entry exceeded the cap
      */
-    int record(UUID owner, InverseCapture capture) {
+    int record(UUID owner, InverseCapture capture, String dimension) {
         long cap = capBytes.getAsLong();
         long size = sizeOf(capture);
         if (size > cap) {
             return NOT_RECORDED;
         }
         PlayerStack stack = byPlayer.computeIfAbsent(owner, k -> new PlayerStack());
-        stack.entries.addLast(new Entry(owner, capture, System.nanoTime(), size));
+        stack.entries.addLast(new Entry(owner, capture, dimension, System.nanoTime(), size));
         stack.totalBytes += size;
         int evicted = 0;
         while (stack.totalBytes > cap && !stack.entries.isEmpty()) {
@@ -104,6 +116,53 @@ final class HistoryStore {
     List<Entry> entries(UUID owner) {
         PlayerStack stack = byPlayer.get(owner);
         return stack == null ? List.of() : List.copyOf(stack.entries);
+    }
+
+    /**
+     * Newest-first peek of up to {@code n} entries WITHOUT removing them
+     * (#61): the undo command conflict-checks these against the current
+     * world (§8.3) before anything is consumed, so the pop must not have
+     * happened yet. Empty for an unknown player.
+     */
+    List<Entry> newest(UUID owner, int n) {
+        PlayerStack stack = byPlayer.get(owner);
+        if (stack == null || n <= 0) {
+            return List.of();
+        }
+        List<Entry> newestFirst = new ArrayList<>(Math.min(n, stack.entries.size()));
+        for (Iterator<Entry> it = stack.entries.descendingIterator();
+                newestFirst.size() < n && it.hasNext(); ) {
+            newestFirst.add(it.next());
+        }
+        return newestFirst;
+    }
+
+    /**
+     * Removes one entry by its capture request id (#61): undo consumes
+     * each entry as its inverse is successfully submitted, so a
+     * mid-batch rejection leaves the remaining entries in history — an
+     * atomic pop would mis-attribute the consumed entries when a middle
+     * one is rejected. The running total and the empty-stack removal
+     * mirror {@link #record}. False for an unknown id — never for an
+     * entry just peeked within the same server tick.
+     */
+    boolean remove(UUID owner, long requestId) {
+        PlayerStack stack = byPlayer.get(owner);
+        if (stack == null) {
+            return false;
+        }
+        for (Iterator<Entry> it = stack.entries.iterator(); it.hasNext(); ) {
+            Entry entry = it.next();
+            if (entry.capture().requestId() == requestId) {
+                it.remove();
+                stack.totalBytes -= entry.sizeBytes();
+                if (stack.entries.isEmpty()) {
+                    byPlayer.remove(owner); // never retain an empty stack (#60)
+                }
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Drops all history — called when a server session stops (#60). */

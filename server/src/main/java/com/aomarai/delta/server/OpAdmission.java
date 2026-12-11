@@ -91,6 +91,7 @@ public final class OpAdmission {
             int permissionLevelId,
             boolean hasEditorUseNode,
             boolean hasEditorSurvivalNode,
+            boolean hasEditorHistoryUndoNode,
             boolean creative,
             boolean bypassLimits,
             boolean bypassRegions) {}
@@ -218,6 +219,21 @@ public final class OpAdmission {
      */
     public static boolean hasEditorUse(PlayerFacts player) {
         return player.hasEditorUseNode()
+                || player.permissionLevelId() >= DEFAULT_OPERATOR_LEVEL;
+    }
+
+    /**
+     * Whether the facts grant the undo gate — the {@code
+     * delta:editor.history.undo} node or an operator level of at least
+     * {@link #DEFAULT_OPERATOR_LEVEL} (§19.4, §19.5: default operators).
+     * Undo is its own tool gate (#61): it does not reuse
+     * {@link #hasEditorUse} (undoing is a mutation of the actor's OWN
+     * history, not general editor use), and the creative gate does not
+     * apply — the node is an explicit grant (§19.4) and operator-level
+     * actors are the trusted-operator default.
+     */
+    public static boolean hasHistoryUndo(PlayerFacts player) {
+        return player.hasEditorHistoryUndoNode()
                 || player.permissionLevelId() >= DEFAULT_OPERATOR_LEVEL;
     }
 

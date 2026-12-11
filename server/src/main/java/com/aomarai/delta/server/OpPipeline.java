@@ -89,6 +89,47 @@ public final class OpPipeline {
         }
     }
 
+    /**
+     * Applies a captured inverse through the same budgeted pipeline —
+     * the undo path (#61, §8.1 "undoing means applying the inverse patch
+     * through the same budgeted pipeline"). The fill path's plan-phase
+     * validation does not apply (the inverse was produced from real old
+     * states at apply time, and its §8.3 conflict pre-check ran before
+     * submission), so states resolve here and the job runs through the
+     * same scheduler, budget, reply protocol and slot accounting. The
+     * capture's block-entity blobs are written back by the job (§8.1;
+     * §12 M3 exit), and {@code dimension} is the world the entry was
+     * recorded in — a failed job re-records it best-effort (OpJob).
+     *
+     * <p>Returns whether the job was submitted: a typed rejection here
+     * (e.g. an unresolvable descriptor after a mod removal) leaves the
+     * caller's history entry in place for a later retry.
+     */
+    public boolean executePatch(Level level, InverseCapture capture, String dimension,
+            Consumer<CustomPacketPayload> reply, UUID owner, long requestId) {
+        try {
+            Patch inverse = capture.inverse();
+            BlockState[] states = BlockStateResolver.resolveAll(inverse.descriptorTable());
+            long estimatedBlocks = estimateBlocks(inverse);
+            reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
+                    estimatedBlocks));
+            if (owner != null) {
+                JobTracker.INSTANCE.acquire(owner);
+            }
+            OpScheduler.submit(OpJob.forUndo(level, requestId, reply, owner, capture, dimension,
+                    states, estimatedBlocks));
+            return true;
+        } catch (DeltaException e) {
+            DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={}",
+                    requestId, e.code(), e.getMessage());
+            reject(reply, requestId, e.code());
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.error("Delta op pipeline failure: requestId={}", requestId, e);
+            reject(reply, requestId, ErrorCode.E_INTERNAL);
+        }
+        return false;
+    }
+
     /** Builds and validates the plan; throws typed {@link DeltaException}s. */
     private Plan plan(C2SOpRequest request) {
         if (request.flags() != 0) {

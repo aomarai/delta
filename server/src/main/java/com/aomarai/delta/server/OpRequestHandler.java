@@ -160,12 +160,15 @@ public final class OpRequestHandler {
         boolean hasEditorSurvivalNode = permissions.hasPermission(
                 Permission.Atom.create(
                         Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.survival")));
+        boolean hasEditorHistoryUndoNode = permissions.hasPermission(
+                Permission.Atom.create(
+                        Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.history.undo")));
         boolean creative = player.gameMode() == GameType.CREATIVE;
         // Bypass flags stay false until the claim/permission system lands
         // (M8, §19.4); admission already consumes them, and the paths are
         // unit-tested in OpAdmissionTest.
         return new PlayerFacts(permissionLevelId, hasEditorUseNode, hasEditorSurvivalNode,
-                creative, false, false);
+                hasEditorHistoryUndoNode, creative, false, false);
     }
 
     /**
