@@ -90,7 +90,7 @@ final class OpJob {
     private static final long NO_PARK_KEY = Long.MIN_VALUE;
 
     private final Level level;
-    private final long requestId;
+    final long requestId; // package-visible: scheduler drop log (#86 review)
     private final Consumer<CustomPacketPayload> reply;
     private final UUID owner; // null for console: no JobTracker slot
     private final Patch patch;
@@ -240,15 +240,22 @@ final class OpJob {
      * The shared terminal tail of a failed apply: flush this tick's
      * changes, keep partial captures undoable (#59), re-record the undo
      * entry consumed at submit (#61), and send the typed rejection — the
-     * only post-acceptance failure channel (§22.6). The caller marks the
-     * job finished first so a failing reply send can never strand the
-     * slot (§4.1).
+     * only post-acceptance failure channel (§22.6). A cleanup failure is
+     * logged and never suppresses the rejection; the caller marks the job
+     * finished first so a failing reply send can never strand the slot
+     * (§4.1), and OpScheduler drops the job if a throwable still escapes.
      */
     private void failTerminal(List<ChangedBlock> tickChanges, ErrorCode code) {
-        flush(tickChanges);
-        recordHistory(); // partial capture: applied units stay undoable
-        reRecordUndoIfFailed(); // undo jobs: the entry was consumed at submit
-        OpPipeline.reject(reply, requestId, code);
+        try {
+            flush(tickChanges);
+            recordHistory(); // partial capture: applied units stay undoable
+            reRecordUndoIfFailed(); // undo jobs: the entry was consumed at submit
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.error("Delta op failure tail cleanup failed: requestId={}",
+                    requestId, e);
+        } finally {
+            OpPipeline.reject(reply, requestId, code);
+        }
     }
 
     /**

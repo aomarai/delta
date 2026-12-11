@@ -130,23 +130,25 @@ public final class OpPipeline {
     /**
      * Takes the owner's job slot (when there is one) and transfers it to
      * the scheduler. Anything that throws between acquire and scheduler
-     * ownership — the job build or the queue itself — gives the slot
-     * straight back before the exception propagates: every failure path
-     * returns what it took (§26.1 in-flight accounting, hard rule).
+     * ownership — the job build or the queue itself, {@code RuntimeException}
+     * or {@code Error} — gives the slot straight back before it propagates:
+     * every failure path returns what it took (§26.1 in-flight accounting,
+     * hard rule).
      */
     static void submitUnderSlot(Supplier<OpJob> jobBuilder, UUID owner) {
         boolean slotTaken = false;
+        boolean handedOff = false;
         try {
             if (owner != null) {
                 JobTracker.INSTANCE.acquire(owner);
                 slotTaken = true;
             }
             OpScheduler.submit(jobBuilder.get());
-        } catch (RuntimeException e) {
-            if (slotTaken) {
+            handedOff = true;
+        } finally {
+            if (slotTaken && !handedOff) {
                 JobTracker.INSTANCE.release(owner);
             }
-            throw e;
         }
     }
 

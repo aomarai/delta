@@ -121,7 +121,19 @@ public final class OpScheduler {
             // loops"); removal shifts at most max_active_jobs entries.
             for (int i = 0; i < ACTIVE_JOBS.size(); i++) {
                 OpJob job = ACTIVE_JOBS.get(i);
-                if (job.advance(deadline)) {
+                boolean done;
+                try {
+                    done = job.advance(deadline);
+                } catch (RuntimeException e) {
+                    // A terminal-tail failure escaped advance (#86 review):
+                    // the job's finally already released its tickets and
+                    // slot, so it is terminal regardless — drop it instead
+                    // of stranding it in the queue for endless retries.
+                    DeltaMod.LOGGER.error("Delta op job dropped after escaped "
+                            + "failure: requestId={}", job.requestId, e);
+                    done = true;
+                }
+                if (done) {
                     // Completed jobs leave the queue here: bank their
                     // written positions before the removal loses them.
                     completedBlocks += job.blocksDone;
