@@ -212,13 +212,41 @@ is revised, entries fold into it and are removed here.
   over the typed refusal. Undo consumes one rate-limit token per invocation on arrival; the
   batch must fit the player's and the server's job caps before submission."
 
+## CL-7 — M4 milestone scope for the §26.4 metrics and the §21.10 adaptive budget (§26.4, §21.10, §12)
+
+- **Design text:** §26.4 lists the full observability set — "blocks applied per second, per job
+  and overall; milliseconds spent editing per tick (p50 and p95); server tick duration with and
+  without edit work; queue depth and oldest job age; retained bytes; allocation rate; rejection
+  counts by code; chunk loads" — and says it is "exposed through a command." §21.10 specifies an
+  adaptive budget "clamp(base × headroom_factor, min, max)" to be "tuned with the benchmark
+  harness." §12's M4 exit is "1M-block edit keeps p95 tick time under target; numbers recorded."
+- **Gap:** The design never milestone-scopes the observability build: it does not say which
+  §26.4 metrics must exist when the budgeted scheduler lands (M4), nor whether the adaptive
+  budget keys ship before the benchmark numbers that tune them exist.
+- **What went wrong:** Pre-emptive — an unscoped §26.4 reads as "all of it, in M4," and shipping
+  the adaptive keys first would put config that §21.10 itself says must be tuned by the M4
+  benchmark into the file un-tuned (dead config, against §26.1's read-at-use provenance rule).
+- **Resolved contract:** M4 (#68) lands the collector and the internal seams: tick duration with
+  and without edit work, per-tick edit ms (p50/p95 over a bounded window), blocks per second
+  overall, queue depth and oldest job age, and rejection counts by code. Deferred until the
+  benchmark numbers exist, per §21.10's own tuning dependency: the metrics command exposure,
+  allocation rate, chunk-load counters, and the adaptive-budget keys (`scheduler.min_budget_ms`,
+  `scheduler.max_budget_ms`, `integrated_server_factor`) with the clamp math. Already covered
+  elsewhere: per-job blocks/sec rides the completion payload (blocksDone + durationMs, §20.4);
+  retained bytes are accounted by `HistoryStore` (CL-5, #60).
+- **Implementation:** `TickMetrics` javadoc (`server`); issue #68's scope list.
+- **Suggested design text (§26.4):** "The metrics collector lands incrementally with the
+  budgeted scheduler; the command exposure, allocation rate and chunk-load counters land with a
+  later milestone. The adaptive budget's min/max keys and clamp math are enabled once the
+  benchmark-tuned defaults exist (§21.10)."
+
 ## Register cross-references
 
 - **ADR-08** (history persistence default and retention): split — retention concretized by CL-3
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1, CL-4 and CL-6 deliberately carry no ADR:** they clarify existing design text
-  (§8.2/§19.5, §4.1/§22.6 and §8.2/§8.3 respectively) rather than choosing between
-  alternatives — ADRs record *new decisions* per AGENTS.md. If a future milestone revisits
-  any of these policies, the revisit gets an ADR.
+- **CL-1, CL-4, CL-6 and CL-7 deliberately carry no ADR:** they clarify existing design text
+  (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3 and the §26.4/§21.10 milestone scope respectively)
+  rather than choosing between alternatives — ADRs record *new decisions* per AGENTS.md. If a
+  future milestone revisits any of these policies, the revisit gets an ADR.

@@ -213,6 +213,9 @@ public final class OpRequestHandler {
                 input.selection().minX(), input.selection().minY(), input.selection().minZ(),
                 input.selection().maxX(), input.selection().maxY(), input.selection().maxZ(),
                 input.parameterBytes(), input.inFlightJobs(), input.rateLimited());
+        // §26.4 rejection metric (#68): the admission funnel counts here,
+        // the post-acceptance funnel counts in OpPipeline.reject.
+        TickMetrics.INSTANCE.recordRejection(rejection.code());
         context.reply(new S2COpRejected(DeltaProtocol.PROTOCOL_VERSION, payload.requestId(),
                 rejection.code(), rejection.userMessageKey(),
                 Optional.ofNullable(rejection.hintKey())));

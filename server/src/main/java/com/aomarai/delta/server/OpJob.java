@@ -69,7 +69,7 @@ final class OpJob {
     private final List<SectionDelta> sections; // cached: sections() copies
     private final BlockState[] states;
     private final long blocksTotal; // plan estimate, for progress
-    private final long startNanos;
+    final long startNanos; // package-visible: scheduler oldest-job-age metric (#68)
     // Inverse capture (#59): player edits only — console edits record no
     // history (§19.5 trusted operator channel), so nothing is captured.
     private final InverseAccumulator capture;
@@ -87,7 +87,7 @@ final class OpJob {
     private final String undoDimension; // the dimension the entry was recorded in
 
     private int cursor; // next section index
-    private long blocksDone; // positions actually written so far
+    long blocksDone; // positions actually written so far; package-visible: scheduler throughput metric (#68)
     private long lastReported; // blocksDone at the last progress send
     private long lastProgressNanos;
     private boolean historyRecorded; // recordHistory runs at most once per job
