@@ -268,17 +268,18 @@ public final class EditCommands {
             return 0;
         }
         UUID owner = player.getUUID();
+        // One rate token per invocation, consumed on arrival regardless of
+        // the outcome (§26.1 — the fill command's semantics: OpRequestHandler
+        // consumes before decide()'s gates too); the E_QUOTA feedback still
+        // waits for the busy checks (decide()'s order: permissions before
+        // resource caps).
+        boolean rateLimited = !RequestRateLimiter.instance().tryConsume(owner, System.nanoTime());
         PlayerFacts facts = OpRequestHandler.playerFacts(player);
         if (!OpAdmission.hasHistoryUndo(facts)) {
             logUndoRejected(source, n, ErrorCode.E_NOT_PERMITTED, null);
             feedback(source, notPermitted());
             return 0;
         }
-        // One rate token per invocation, consumed on arrival regardless of
-        // the outcome (§26.1 — the fill command's semantics); the E_QUOTA
-        // feedback still waits for the busy checks (decide()'s order:
-        // permissions before resource caps).
-        boolean rateLimited = !RequestRateLimiter.instance().tryConsume(owner, System.nanoTime());
         Level level = source.getLevel();
         List<HistoryStore.Entry> entries = HistoryStore.INSTANCE.newest(owner, n);
         if (entries.isEmpty()) {
