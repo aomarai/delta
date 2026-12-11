@@ -339,8 +339,7 @@ public final class Patch {
             int y = c.readInt();
             int z = c.readInt();
             int encodingOrdinal = c.readVarint();
-            SectionDelta.Encoding[] encodings = SectionDelta.ENCODING_VALUES;
-            if (encodingOrdinal < 0 || encodingOrdinal >= encodings.length) {
+            if (encodingOrdinal < 0 || encodingOrdinal >= SectionDelta.encodingCount()) {
                 throw new DeltaException(ErrorCode.E_MALFORMED,
                         "unknown section encoding " + encodingOrdinal);
             }
@@ -360,8 +359,8 @@ public final class Patch {
                         "declared section body exceeds cap " + SectionDelta.MAX_BODY_BYTES);
             }
             byte[] bodyBytes = c.readBytes(bodyLength);
-            int[] states = SectionDelta.decodeStates(encodings[encodingOrdinal], bodyBytes,
-                    localSize);
+            int[] states = SectionDelta.decodeStates(
+                    SectionDelta.encodingAt(encodingOrdinal), bodyBytes, localSize);
             sections[i] = new SectionDelta(x, y, z, states, localToDescriptor);
         }
         Patch patch = new Patch(table, sections);
