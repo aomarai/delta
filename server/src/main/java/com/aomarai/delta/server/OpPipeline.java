@@ -45,8 +45,9 @@ import net.minecraft.world.level.block.state.BlockState;
  * post-finalize neighbor/shape updates are omitted in M2 (documented §4.3
  * deferral). A failure after acceptance replies {@code S2COpRejected} — the
  * only typed failure channel (§22.6) — and leaves any partial writes in the
- * world; rollback is M3's inverse capture (§21.5). The per-unit loop is the
- * seam M3 attaches inverse capture to.
+ * world; the recorded inverse (#59, §8.1) makes applied work undoable
+ * (§21.5): the per-unit loop captures old states, block-entity blobs and
+ * per-section conflict fingerprints as it writes.
  *
  * <p>Server thread only (hard rule, §AGENTS.md): the job slot is acquired
  * here at submission and released by the scheduler when the job completes

@@ -391,4 +391,114 @@ public final class Patch {
         }
         return BlockDescriptor.of(name, pairs);
     }
+
+    /**
+     * Old-state data for one forward section: input to {@link #invert}.
+     * Old states are only known at apply time (§8.1), so callers record
+     * them as the edit writes.
+     *
+     * @param changedLocals ascending local indices in
+     *     {@code [0, SECTION_VOLUME)} — a subset of the positions the
+     *     forward section changes (non-KEEP)
+     * @param oldDescriptors aligned with {@code changedLocals}: the
+     *     descriptor each changed position held before the forward apply
+     */
+    public record OldStates(int[] changedLocals, BlockDescriptor[] oldDescriptors) {
+
+        public OldStates {
+            changedLocals = changedLocals.clone();
+            oldDescriptors = oldDescriptors.clone();
+        }
+
+        @Override
+        public int[] changedLocals() {
+            return changedLocals.clone();
+        }
+
+        @Override
+        public BlockDescriptor[] oldDescriptors() {
+            return oldDescriptors.clone();
+        }
+    }
+
+    /**
+     * Builds the inverse of {@code forward} (§8.1, §4.1 step 4): the patch
+     * that restores the old state at every position forward changes, so
+     * applying it after forward restores the original world (AGENTS.md
+     * property law: "apply(invert(p)) after apply(p) restores the
+     * original").
+     *
+     * <p>Semantics: the inverse is non-KEEP exactly where forward is
+     * non-KEEP, carrying the recorded old descriptor there. Sections whose
+     * {@link OldStates} lists no changed locals produce no inverse section
+     * (an all-KEEP section is the identity, §20.3). The descriptor table is
+     * deduplicated in first-seen order across sections and section order
+     * follows {@code forward}, so the result is deterministic (§21.9) and
+     * canonical (enforced by the construction invariants).
+     *
+     * @param forward   the patch being inverted; its section order defines
+     *                  the {@code oldStates} order
+     * @param oldStates one entry per {@code forward} section, in section
+     *                  order
+     * @throws DeltaException E_MALFORMED on shape/range violations,
+     *     E_TOO_LARGE if the deduplicated table exceeds {@link #MAX_DESCRIPTORS}
+     */
+    public static Patch invert(Patch forward, List<OldStates> oldStates) {
+        SectionDelta[] fs = forward.sections;
+        if (oldStates.size() != fs.length) {
+            throw new DeltaException(ErrorCode.E_MALFORMED,
+                    "oldStates has " + oldStates.size() + " entries, expected one per section: "
+                            + fs.length);
+        }
+        HashMap<BlockDescriptor, Integer> index = new HashMap<>();
+        ArrayList<BlockDescriptor> table = new ArrayList<>();
+        ArrayList<SectionDelta> out = new ArrayList<>(fs.length);
+        for (int s = 0; s < fs.length; s++) {
+            SectionDelta f = fs[s];
+            OldStates old = oldStates.get(s);
+            int[] changed = old.changedLocals;
+            BlockDescriptor[] olds = old.oldDescriptors;
+            if (changed.length != olds.length) {
+                throw new DeltaException(ErrorCode.E_MALFORMED,
+                        "section " + s + ": changedLocals/oldDescriptors length mismatch: "
+                                + changed.length + " vs " + olds.length);
+            }
+            if (changed.length == 0) {
+                continue; // identity section: no inverse section (§20.3)
+            }
+            int[] states = f.states();
+            boolean[] forwardChanged = new boolean[SectionDelta.SECTION_VOLUME];
+            for (int i = 0; i < states.length; i++) {
+                forwardChanged[i] = states[i] != SectionDelta.KEEP;
+            }
+            int[] refs = new int[SectionDelta.SECTION_VOLUME];
+            Arrays.fill(refs, -1);
+            for (int k = 0; k < changed.length; k++) {
+                int i = changed[k];
+                if (i < 0 || i >= SectionDelta.SECTION_VOLUME) {
+                    throw new DeltaException(ErrorCode.E_MALFORMED,
+                            "section " + s + ": changed local " + i + " outside the section");
+                }
+                if (k > 0 && i <= changed[k - 1]) {
+                    throw new DeltaException(ErrorCode.E_MALFORMED,
+                            "section " + s + ": changedLocals must be strictly increasing: "
+                                    + i + " after " + changed[k - 1]);
+                }
+                if (!forwardChanged[i]) {
+                    throw new DeltaException(ErrorCode.E_MALFORMED,
+                            "section " + s + ": position " + i + " is KEEP in the forward patch");
+                }
+                Integer idx = index.get(olds[k]);
+                if (idx == null) {
+                    idx = table.size();
+                    index.put(olds[k], idx);
+                    table.add(olds[k]);
+                }
+                refs[i] = idx;
+            }
+            out.add(SectionDelta.fromDescriptorRefs(f.sectionX(), f.sectionY(), f.sectionZ(),
+                    refs));
+        }
+        return new Patch(table.toArray(new BlockDescriptor[0]), out.toArray(new SectionDelta[0]));
+    }
 }

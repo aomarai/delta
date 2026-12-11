@@ -100,6 +100,20 @@ class CorePropertyTest {
                 r.nextLong()).toPatch();
     }
 
+    // Old-state pool for the inverse laws (#59): the laws assert that the
+    // inverse restores the recorded old state at exactly the changed
+    // positions — not descriptor variety (unit tests cover dedup and
+    // ordering). A small fixed pool keeps per-trial cost near the
+    // fill-heavy baseline: building a fresh descriptor per changed
+    // position (up to 274,625 per trial) timed out PIT minions under
+    // mutation.
+    private static final BlockDescriptor[] OLD_POOL = {
+        BlockDescriptor.of("minecraft:stone"),
+        BlockDescriptor.of("minecraft:dirt"),
+        BlockDescriptor.of("minecraft:grass_block"),
+        BlockDescriptor.of("mymod:widget", "facing", "north"),
+        BlockDescriptor.of("mymod:gadget", "half", "top")};
+
     // §21.9 determinism: same inputs → identical deltas, across runs and
     // across seeds (v1 fill is seed-independent by design).
     @Test
@@ -308,5 +322,151 @@ class CorePropertyTest {
                 property + " (out-of-set read must poison)");
         assertTrue(world.isPoisoned(),
                 property + " (harness must flag the out-of-set read)");
+    }
+
+    // §8.1 / AGENTS.md property law: "apply(invert(p)) after apply(p)
+    // restores the original". The inverse builder is pure core, so the law
+    // runs here against synthetic old states: the inverse changes exactly
+    // the positions the fill changes, and each holds its recorded old
+    // descriptor after the inverse applies.
+    @Test
+    void inverseRestoresOriginalState() {
+        String property = "inverseRestoresOriginalState";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Patch p = randomFill(r);
+            List<SectionDelta> sections = p.sections();
+            List<Patch.OldStates> olds = new ArrayList<>(sections.size());
+            List<int[]> changedBySection = new ArrayList<>(sections.size());
+            List<BlockDescriptor[]> oldBySection = new ArrayList<>(sections.size());
+            for (SectionDelta s : sections) {
+                int[] states = s.states();
+                int changedCount = 0;
+                for (int st : states) {
+                    if (st != SectionDelta.KEEP) {
+                        changedCount++;
+                    }
+                }
+                int[] changed = new int[changedCount];
+                BlockDescriptor[] oldDescs = new BlockDescriptor[changedCount];
+                int k = 0;
+                for (int i = 0; i < states.length; i++) {
+                    if (states[i] == SectionDelta.KEEP) {
+                        continue;
+                    }
+                    changed[k] = i;
+                    oldDescs[k] = OLD_POOL[r.nextInt(OLD_POOL.length)];
+                    k++;
+                }
+                olds.add(new Patch.OldStates(changed, oldDescs));
+                changedBySection.add(changed);
+                oldBySection.add(oldDescs);
+            }
+            Patch inverse = Patch.invert(p, olds);
+            List<SectionDelta> invSections = inverse.sections();
+            assertEquals(sections.size(), invSections.size(),
+                    property + " trial " + t + " (section count)");
+            BlockDescriptor[] invTable = inverse.descriptorTable();
+            for (int s = 0; s < sections.size(); s++) {
+                SectionDelta f = sections.get(s);
+                SectionDelta iv = invSections.get(s);
+                assertEquals(f.sectionX(), iv.sectionX(), property + " trial " + t);
+                assertEquals(f.sectionY(), iv.sectionY(), property + " trial " + t);
+                assertEquals(f.sectionZ(), iv.sectionZ(), property + " trial " + t);
+                int[] iStates = iv.states();
+                int[] invChangedLocals = new int[changedBySection.get(s).length];
+                int m = 0;
+                for (int i = 0; i < iStates.length; i++) {
+                    if (iStates[i] != SectionDelta.KEEP) {
+                        invChangedLocals[m++] = i;
+                    }
+                }
+                // The inverse changes exactly the forward's positions...
+                assertArrayEquals(changedBySection.get(s), invChangedLocals,
+                        property + " trial " + t + " (changed-position set, section " + s + ")");
+                // ...and applying it there restores the recorded old state.
+                int[] iLocals = iv.localToDescriptor();
+                for (int k = 0; k < invChangedLocals.length; k++) {
+                    int i = invChangedLocals[k];
+                    assertEquals(oldBySection.get(s)[k], invTable[iLocals[iStates[i]]],
+                            property + " trial " + t + " (restored, section " + s + " pos " + i
+                                    + ")");
+                }
+            }
+            // Determinism (§21.9) is covered by
+            // doubleInverseReproducesForwardPatch's byte-exact comparison,
+            // which inverts twice — no second build needed here.
+        }
+    }
+
+    // Invertibility of the invert itself: inverting the inverse with the
+    // forward patch's own descriptors as "old states" reproduces the
+    // forward patch byte-for-byte (§8.1 inverse semantics; the redo seam
+    // and §8.3 conflict checks build on it).
+    @Test
+    void doubleInverseReproducesForwardPatch() {
+        String property = "doubleInverseReproducesForwardPatch";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Patch p = randomFill(r);
+            List<SectionDelta> sections = p.sections();
+            BlockDescriptor[] table = p.descriptorTable();
+            List<Patch.OldStates> olds = new ArrayList<>(sections.size());
+            for (SectionDelta s : sections) {
+                int[] states = s.states();
+                int changedCount = 0;
+                for (int st : states) {
+                    if (st != SectionDelta.KEEP) {
+                        changedCount++;
+                    }
+                }
+                int[] changed = new int[changedCount];
+                BlockDescriptor[] oldDescs = new BlockDescriptor[changedCount];
+                int k = 0;
+                for (int i = 0; i < states.length; i++) {
+                    if (states[i] == SectionDelta.KEEP) {
+                        continue;
+                    }
+                    changed[k] = i;
+                    oldDescs[k] = OLD_POOL[r.nextInt(OLD_POOL.length)];
+                    k++;
+                }
+                olds.add(new Patch.OldStates(changed, oldDescs));
+            }
+            Patch inverse = Patch.invert(p, olds);
+            // The "old states" seen by inverting the inverse: the forward
+            // patch's own new descriptor at each changed position.
+            List<SectionDelta> invSections = inverse.sections();
+            assertEquals(sections.size(), invSections.size(), property + " trial " + t);
+            List<Patch.OldStates> olds2 = new ArrayList<>(invSections.size());
+            for (int s = 0; s < invSections.size(); s++) {
+                SectionDelta f = sections.get(s);
+                SectionDelta iv = invSections.get(s);
+                int[] fStates = f.states();
+                int[] fLocals = f.localToDescriptor();
+                int[] iStates = iv.states();
+                int changedCount = 0;
+                for (int st : iStates) {
+                    if (st != SectionDelta.KEEP) {
+                        changedCount++;
+                    }
+                }
+                int[] changed = new int[changedCount];
+                BlockDescriptor[] descs = new BlockDescriptor[changedCount];
+                int k = 0;
+                for (int i = 0; i < iStates.length; i++) {
+                    if (iStates[i] == SectionDelta.KEEP) {
+                        continue;
+                    }
+                    changed[k] = i;
+                    descs[k] = table[fLocals[fStates[i]]];
+                    k++;
+                }
+                olds2.add(new Patch.OldStates(changed, descs));
+            }
+            Patch back = Patch.invert(inverse, olds2);
+            assertArrayEquals(p.serialize(), back.serialize(),
+                    property + " trial " + t + " (double inverse == forward)");
+        }
     }
 }

@@ -289,4 +289,63 @@ class PatchTest {
         byte[] truncated = Arrays.copyOf(bytes, bytes.length / 2);
         expectCode(ErrorCode.E_MALFORMED, truncated);
     }
+
+    @Test
+    void invertRestoresForwardChanges() {
+        int[] refs = refs();
+        refs[0] = 0;
+        Patch forward = patch(new BlockDescriptor[] {STONE}, sec(0, 0, 0, refs));
+        Patch inverse = Patch.invert(forward,
+                List.of(new Patch.OldStates(new int[] {0}, new BlockDescriptor[] {AIR})));
+        // The inverse is non-KEEP exactly where forward is, carrying the
+        // recorded old descriptor.
+        assertEquals(0, refAt(inverse, 0, 0, 0, 0));
+        assertArrayEquals(new BlockDescriptor[] {AIR}, inverse.descriptorTable());
+        // Inverting back with the original state reproduces forward's shape.
+        Patch round = Patch.invert(inverse,
+                List.of(new Patch.OldStates(new int[] {0}, new BlockDescriptor[] {STONE})));
+        assertEquals(0, refAt(round, 0, 0, 0, 0));
+        assertArrayEquals(new BlockDescriptor[] {STONE}, round.descriptorTable());
+    }
+
+    @Test
+    void invertSkipsSectionsWithoutRecordedChanges() {
+        int[] refs = refs();
+        refs[0] = 0;
+        Patch forward = patch(new BlockDescriptor[] {STONE}, sec(0, 0, 0, refs));
+        // No-op writes stay out of the inverse: a section whose recorded
+        // changes are empty contributes no inverse section (§20.3).
+        assertTrue(Patch.invert(forward,
+                List.of(new Patch.OldStates(new int[0], new BlockDescriptor[0]))).isEmpty());
+        assertTrue(Patch.invert(Patch.empty(), List.of()).isEmpty());
+    }
+
+    @Test
+    void invertValidationRejections() {
+        int[] refs = refs();
+        refs[0] = 0;
+        Patch forward = patch(new BlockDescriptor[] {STONE}, sec(0, 0, 0, refs));
+        int[] refsTwo = refs();
+        refsTwo[0] = 0;
+        refsTwo[1] = 0;
+        Patch forwardTwo = patch(new BlockDescriptor[] {STONE}, sec(0, 0, 0, refsTwo));
+        // oldStates count must match the forward section count.
+        assertThrows(DeltaException.class, () -> Patch.invert(forward, List.of()));
+        assertThrows(DeltaException.class, () -> Patch.invert(Patch.empty(),
+                List.of(new Patch.OldStates(new int[] {0}, new BlockDescriptor[] {AIR}))));
+        // changedLocals/oldDescriptors length mismatch.
+        assertThrows(DeltaException.class, () -> Patch.invert(forward,
+                List.of(new Patch.OldStates(new int[] {0, 1}, new BlockDescriptor[] {AIR}))));
+        // Local index outside the section.
+        assertThrows(DeltaException.class, () -> Patch.invert(forward,
+                List.of(new Patch.OldStates(new int[] {SectionDelta.SECTION_VOLUME},
+                        new BlockDescriptor[] {AIR}))));
+        // changedLocals must be strictly increasing.
+        assertThrows(DeltaException.class, () -> Patch.invert(forwardTwo,
+                List.of(new Patch.OldStates(new int[] {1, 0},
+                        new BlockDescriptor[] {AIR, AIR}))));
+        // Position the forward section does not change.
+        assertThrows(DeltaException.class, () -> Patch.invert(forward,
+                List.of(new Patch.OldStates(new int[] {5}, new BlockDescriptor[] {AIR}))));
+    }
 }
