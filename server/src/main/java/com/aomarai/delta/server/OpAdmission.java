@@ -1,6 +1,7 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.core.ErrorCode;
+import com.aomarai.delta.core.LimitDefaults;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.DeltaProtocol;
 import java.util.Optional;
@@ -55,7 +56,7 @@ public final class OpAdmission {
      * slipped past the codec; the config seam for #47 (§26.1 {@code
      * limits.max_selection_blocks}).
      */
-    public static final long MAX_SELECTION_BLOCKS = 1 << 28;
+    public static final long MAX_SELECTION_BLOCKS = LimitDefaults.MAX_SELECTION_BLOCKS;
 
     /**
      * Maximum parameter bytes, re-checked at admission (§hard rule 4).
@@ -68,7 +69,7 @@ public final class OpAdmission {
      * Maximum concurrent jobs per player (§26.1 {@code limits.max_jobs_per_player}
      * = 4, §20.12 "queued jobs ~4").
      */
-    public static final int MAX_JOBS_PER_PLAYER = 4;
+    public static final int MAX_JOBS_PER_PLAYER = LimitDefaults.MAX_JOBS_PER_PLAYER;
 
     /**
      * Maximum concurrent jobs server-wide — the global memory/backpressure
@@ -79,7 +80,7 @@ public final class OpAdmission {
      * multi-player use while keeping huge-paste memory bounded. Config
      * seam: §26.1 {@code limits.max_active_jobs} (#47).
      */
-    public static final int MAX_ACTIVE_JOBS = 16;
+    public static final int MAX_ACTIVE_JOBS = LimitDefaults.MAX_ACTIVE_JOBS;
 
     /**
      * Permission facts about the requesting player (§19.4, §26.1). The
