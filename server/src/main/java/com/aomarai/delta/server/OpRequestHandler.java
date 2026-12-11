@@ -109,7 +109,8 @@ public final class OpRequestHandler {
         // PacketDistributor on the player connection — context::reply is
         // only valid during this handler call and must never be captured
         // across the job's lifetime.
-        logAccepted(player, payload);
+        OpAudit.accepted("", player.getUUID().toString(), player.getName().getString(),
+                payload.requestId(), payload);
         PIPELINE.execute(player.level(), payload, deferredReply(player), player.getUUID());
     }
 
@@ -201,38 +202,13 @@ public final class OpRequestHandler {
         // Every rejection is logged with actor, request and the typed code
         // BEFORE the client is told anything; the log carries the detail
         // the player-facing keys must not (§22.7).
-        DeltaMod.LOGGER.warn(
-                "Delta op rejected: actor={} ({}) requestId={} code={} malformed={} "
-                        + "protocolVersion={} (server={}) typeId={} schemaVersion={} "
-                        + "registeredSchemaVersion={} selection=[{}, {}, {} -> {}, {}, {}] "
-                        + "parameterBytes={} inFlight={} rateLimited={}",
-                player.getUUID(), player.getName().getString(), payload.requestId(),
-                rejection.code(), input.malformed(), input.protocolVersion(),
-                DeltaProtocol.PROTOCOL_VERSION, input.operationTypeId(),
-                input.operationSchemaVersion(), input.registeredSchemaVersion(),
-                input.selection().minX(), input.selection().minY(), input.selection().minZ(),
-                input.selection().maxX(), input.selection().maxY(), input.selection().maxZ(),
-                input.parameterBytes(), input.inFlightJobs(), input.rateLimited());
+        OpAudit.rejected("", player.getUUID().toString(), player.getName().getString(),
+                payload.requestId(), input, rejection);
         // §26.4 rejection metric (#68): the admission funnel counts here,
         // the post-acceptance funnel counts in OpPipeline.reject.
         TickMetrics.INSTANCE.recordRejection(rejection.code());
         context.reply(new S2COpRejected(DeltaProtocol.PROTOCOL_VERSION, payload.requestId(),
                 rejection.code(), rejection.userMessageKey(),
                 Optional.ofNullable(rejection.hintKey())));
-    }
-
-    private static void logAccepted(ServerPlayer player, C2SOpRequest payload) {
-        Selection selection = payload.selection();
-        DeltaMod.LOGGER.info(
-                "Delta op request accepted: player={} typeId={} schemaVersion={} flags={} "
-                        + "selection=[{}, {}, {} -> {}, {}, {}] parameters={}B seed={} "
-                        + "declaredEstimate={}",
-                player.getName().getString(),
-                payload.operationTypeId(),
-                payload.operationSchemaVersion(),
-                payload.flags(),
-                selection.minX(), selection.minY(), selection.minZ(),
-                selection.maxX(), selection.maxY(), selection.maxZ(),
-                payload.parameters().length, payload.seed(), payload.declaredSizeEstimate());
     }
 }

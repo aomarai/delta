@@ -27,19 +27,8 @@ public interface ProtectionProvider {
                 Selection selection) {
             return false;
         }
-
-        @Override
-        public String sourceName() {
-            return "none";
-        }
     };
 
     /** True when the selection intersects a region protected for this player. */
     boolean isRegionProtected(ServerPlayer player, ServerLevel level, Selection selection);
-
-    /**
-     * Human-readable name of the protection source, for the audit log
-     * (§25.3) — the rejection names the source when available (§22.6).
-     */
-    String sourceName();
 }

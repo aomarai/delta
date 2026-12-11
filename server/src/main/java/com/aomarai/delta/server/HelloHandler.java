@@ -21,9 +21,10 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 public final class HelloHandler {
 
     /**
-     * Whether the server currently allows editor operations. Hardcoded
-     * until the server config lands (#46, #47); the decision logic itself
-     * is pure and already unit-tested.
+     * Whether the server currently allows editor operations. Always true:
+     * the server config (DeltaConfig) has landed but defines no
+     * editor-enabled key; adding one is a design decision left open. The
+     * decision logic itself is pure and already unit-tested.
      */
     private static final boolean EDITOR_ENABLED = true;
 
