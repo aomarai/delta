@@ -42,6 +42,11 @@ import net.minecraft.world.level.chunk.LevelChunk;
  * sections and a chunk that still cannot load fails the job with a typed
  * rejection (the only post-acceptance failure channel, §22.6).
  *
+ * <p>Two modes (#61): a forward job captures the inverse of what it
+ * writes; an undo job ({@link #forUndo}) applies a captured inverse and
+ * restores its block-entity blobs. A failed undo re-records its consumed
+ * history entry best-effort rather than losing it.
+ *
  * <p>The job owns its {@link JobTracker} slot: acquired by {@link
  * OpPipeline#execute} at submission, released here when the job completes,
  * fails, or is dropped because the server session ended (#60). Server
@@ -72,8 +77,14 @@ final class OpJob {
     // identity (null for console jobs, which never capture).
     private final HashMap<BlockState, BlockDescriptor> descriptorCache;
     // Undo blob write-back (#61): captured block-entity NBT by position,
-    // or null for a forward job (which captures instead of restoring).
+    // derived from the undo capture — null for a forward job (which
+    // captures instead of restoring).
     private final Map<BlockPos, CompoundTag> restoreBlobs;
+    // The captured inverse an undo job restores (#61) — null for a
+    // forward job. On failure the consumed history entry is re-recorded
+    // best-effort ({@link #reRecordUndoIfFailed}, #61 review).
+    private final InverseCapture undoCapture;
+    private final String undoDimension; // the dimension the entry was recorded in
 
     private int cursor; // next section index
     private long blocksDone; // positions actually written so far
@@ -83,29 +94,31 @@ final class OpJob {
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal) {
-        this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null);
+        this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null,
+                null);
     }
 
     /**
-     * Undo job (#61, §8.1): applies a captured inverse — the history entry
-     * was consumed by the pop before submission, so nothing is recorded
-     * back (redo retention is out of M3 scope), and the captured
-     * block-entity blobs are written back at their positions. A position
-     * whose current state already equals the restored state skips the
-     * write and its blob restore — the same no-op invariant as forward
-     * apply (content-only divergence is the documented cheap-fingerprint
-     * limit, CL-2).
+     * Undo job (#61, §8.1): applies a captured inverse through the same
+     * budgeted pipeline. The history entry was consumed when the inverse
+     * was submitted, so a FAILED job re-records it best-effort (#61
+     * review); a completed undo job records nothing (redo retention is
+     * out of M3 scope). The captured block-entity blobs are written back
+     * at their positions. A position whose current state already equals
+     * the restored state skips the write and its blob restore — the same
+     * no-op invariant as forward apply (content-only divergence is the
+     * documented cheap-fingerprint limit, CL-2).
      */
     static OpJob forUndo(Level level, long requestId, Consumer<CustomPacketPayload> reply,
-            UUID owner, Patch patch, BlockState[] states, long blocksTotal,
-            Map<BlockPos, CompoundTag> restoreBlobs) {
-        return new OpJob(level, requestId, reply, owner, patch, states, blocksTotal, false,
-                restoreBlobs);
+            UUID owner, InverseCapture capture, String dimension, BlockState[] states,
+            long blocksTotal) {
+        return new OpJob(level, requestId, reply, owner, capture.inverse(), states, blocksTotal,
+                false, capture, dimension);
     }
 
     private OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal, boolean captureEnabled,
-            Map<BlockPos, CompoundTag> restoreBlobs) {
+            InverseCapture undoCapture, String undoDimension) {
         this.level = level;
         this.requestId = requestId;
         this.reply = reply;
@@ -118,7 +131,9 @@ final class OpJob {
         this.lastProgressNanos = this.startNanos;
         this.capture = captureEnabled ? new InverseAccumulator(patch) : null;
         this.descriptorCache = captureEnabled ? new HashMap<>() : null;
-        this.restoreBlobs = restoreBlobs;
+        this.restoreBlobs = undoCapture == null ? null : undoCapture.blockEntities();
+        this.undoCapture = undoCapture;
+        this.undoDimension = undoDimension;
     }
 
     /**
@@ -157,12 +172,14 @@ final class OpJob {
             flush(tickChanges);
             finished = true;
             recordHistory(); // partial capture: applied units stay undoable
+            reRecordUndoIfFailed(); // undo jobs: the entry was consumed at submit
             OpPipeline.reject(reply, requestId, e.code());
         } catch (RuntimeException e) {
             DeltaMod.LOGGER.error("Delta op apply failure: requestId={}", requestId, e);
             flush(tickChanges);
             finished = true;
             recordHistory(); // partial capture: applied units stay undoable
+            reRecordUndoIfFailed(); // undo jobs: the entry was consumed at submit
             OpPipeline.reject(reply, requestId, ErrorCode.E_INTERNAL);
         } finally {
             if (finished) {
@@ -249,7 +266,15 @@ final class OpJob {
             if (restoreBlobs != null) {
                 // Undo (#61, §8.1 blobs): the position's captured contents
                 // go back with it — the write path removed the stale entity.
-                restoreBlockEntity(pos, target, restoreBlobs.get(pos));
+                // A failed blob restore is logged, never fatal: the state
+                // write is committed and must still reach clients through
+                // the per-tick fix-up (#61 review).
+                try {
+                    restoreBlockEntity(pos, target, restoreBlobs.get(pos));
+                } catch (RuntimeException e) {
+                    DeltaMod.LOGGER.error("Delta undo blob restore failed: requestId={} pos={}",
+                            requestId, pos, e);
+                }
             }
             if (capture != null) {
                 // Commit AFTER the write succeeded: a failed setBlock must
@@ -332,7 +357,8 @@ final class OpJob {
         try {
             InverseCapture built = capture.build(requestId);
             if (built.blocksChanged() > 0) {
-                int outcome = HistoryStore.INSTANCE.record(owner, built);
+                int outcome = HistoryStore.INSTANCE.record(owner, built,
+                        level.dimension().identifier().toString());
                 if (outcome == HistoryStore.NOT_RECORDED) {
                     notifyNotUndoable();
                 } else if (outcome > 0) {
@@ -341,6 +367,37 @@ final class OpJob {
             }
         } catch (RuntimeException e) {
             DeltaMod.LOGGER.error("Delta history recording failed: requestId={}", requestId, e);
+        }
+    }
+
+    /**
+     * Best-effort re-recording of a FAILED undo job's entry (#61 review):
+     * the entry was consumed when its inverse was submitted, so without
+     * this a mid-apply failure would destroy the only record of the edit.
+     * Re-recorded as newest — a multi-entry batch failure can reorder the
+     * remaining entries (documented limitation, CL-6); a retry after the
+     * world changed under it hits the §8.3 check and refuses, leaving the
+     * record for admin tooling (M8). Same failure contract as recording:
+     * never replaces the terminal reply; loss is logged and notified.
+     */
+    private void reRecordUndoIfFailed() {
+        if (undoCapture == null || owner == null) {
+            return;
+        }
+        try {
+            int evicted = HistoryStore.INSTANCE.record(owner, undoCapture, undoDimension);
+            if (evicted == HistoryStore.NOT_RECORDED) {
+                DeltaMod.LOGGER.error("Delta undo re-record rejected (entry over cap): "
+                        + "requestId={} owner={}", requestId, owner);
+                notifyNotUndoable();
+            } else {
+                DeltaMod.LOGGER.info("Delta undo entry re-recorded after job failure: "
+                        + "requestId={} owner={} evicted={}", requestId, owner, evicted);
+                notifyEviction(evicted);
+            }
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.error("Delta undo re-record failed: requestId={}", requestId, e);
+            notifyNotUndoable();
         }
     }
 

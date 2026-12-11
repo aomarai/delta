@@ -16,12 +16,13 @@ import org.junit.jupiter.api.Test;
 /**
  * The §8.3 conflict pre-check for undo (#61): pure descriptor-level — no
  * registry bootstrap and no level, the world arrives through a
- * {@link UndoConflictCheck.DescriptorAt} lambda, so index alignment,
- * local unpacking and fingerprint agreement are unit-testable (§21.9);
- * the Level adapter itself is proven by the e2e harness (#62). The
- * unchanged-world case also proves the shared mixing cannot drift:
- * fingerprints captured through {@link InverseAccumulator} recompute
- * exactly while the world still holds the recorded after-states.
+ * {@link UndoConflictCheck.DescriptorAt} adapter, so index alignment,
+ * local unpacking, fingerprint agreement and the unloaded-section refusal
+ * are unit-testable (§21.9); the Level adapter itself is proven by the
+ * e2e harness (#62). The unchanged-world case also proves the shared
+ * mixing cannot drift: fingerprints captured through {@link
+ * InverseAccumulator} recompute exactly while the world still holds the
+ * recorded after-states.
  */
 class UndoConflictCheckTest {
 
@@ -82,9 +83,17 @@ class UndoConflictCheckTest {
         InverseCapture cap = capture();
         List<BlockPos> queried = new ArrayList<>();
         Optional<InverseCapture.SectionFingerprint> mismatch =
-                UndoConflictCheck.firstMismatch(cap, pos -> {
-                    queried.add(pos);
-                    return AFTER;
+                UndoConflictCheck.firstMismatch(cap, new UndoConflictCheck.DescriptorAt() {
+                    @Override
+                    public BlockDescriptor descriptorAt(BlockPos pos) {
+                        queried.add(pos.immutable()); // the scan reuses one scratch
+                        return AFTER;
+                    }
+
+                    @Override
+                    public boolean isSectionLoaded(int sectionX, int sectionZ) {
+                        return true;
+                    }
                 });
         assertTrue(mismatch.isEmpty(), "recorded after-states still in the world");
         assertEquals(List.of(posAt(5), posAt(9)), queried); // ascending, exact positions
@@ -94,8 +103,17 @@ class UndoConflictCheckTest {
     void oneChangedPositionRefusesTheWholeUndo() {
         InverseCapture cap = capture();
         Optional<InverseCapture.SectionFingerprint> mismatch =
-                UndoConflictCheck.firstMismatch(cap,
-                        pos -> pos.equals(posAt(9)) ? BEFORE : AFTER);
+                UndoConflictCheck.firstMismatch(cap, new UndoConflictCheck.DescriptorAt() {
+                    @Override
+                    public BlockDescriptor descriptorAt(BlockPos pos) {
+                        return pos.equals(posAt(9)) ? BEFORE : AFTER;
+                    }
+
+                    @Override
+                    public boolean isSectionLoaded(int sectionX, int sectionZ) {
+                        return true;
+                    }
+                });
         assertTrue(mismatch.isPresent());
         assertEquals(1, mismatch.get().sectionX());
         assertEquals(2, mismatch.get().sectionY());
@@ -107,9 +125,17 @@ class UndoConflictCheckTest {
         InverseCapture cap = twoSectionCapture();
         assertEquals(2, cap.fingerprints().size());
         List<BlockPos> queried = new ArrayList<>();
-        assertTrue(UndoConflictCheck.firstMismatch(cap, pos -> {
-            queried.add(pos);
-            return AFTER;
+        assertTrue(UndoConflictCheck.firstMismatch(cap, new UndoConflictCheck.DescriptorAt() {
+            @Override
+            public BlockDescriptor descriptorAt(BlockPos pos) {
+                queried.add(pos.immutable());
+                return AFTER;
+            }
+
+            @Override
+            public boolean isSectionLoaded(int sectionX, int sectionZ) {
+                return true;
+            }
         }).isEmpty());
         // Fingerprint k aligns with section k: each section's local 5 is
         // queried at its own base — (16+5, 32, 48) then (16+5, 32, 64).
@@ -120,11 +146,42 @@ class UndoConflictCheckTest {
     void aLaterSectionsMismatchNamesThatSection() {
         InverseCapture cap = twoSectionCapture();
         Optional<InverseCapture.SectionFingerprint> mismatch =
-                UndoConflictCheck.firstMismatch(cap,
-                        pos -> pos.equals(new BlockPos(21, 32, 64)) ? BEFORE : AFTER);
+                UndoConflictCheck.firstMismatch(cap, new UndoConflictCheck.DescriptorAt() {
+                    @Override
+                    public BlockDescriptor descriptorAt(BlockPos pos) {
+                        return pos.equals(new BlockPos(21, 32, 64)) ? BEFORE : AFTER;
+                    }
+
+                    @Override
+                    public boolean isSectionLoaded(int sectionX, int sectionZ) {
+                        return true;
+                    }
+                });
         assertTrue(mismatch.isPresent());
         assertEquals(1, mismatch.get().sectionX());
         assertEquals(2, mismatch.get().sectionY());
         assertEquals(4, mismatch.get().sectionZ()); // the second section named
+    }
+
+    @Test
+    void anUnloadedSectionIsRefusedUnverifiable() {
+        InverseCapture cap = capture(); // section (1, 2, 3); AFTER matches everywhere
+        Optional<InverseCapture.SectionFingerprint> mismatch =
+                UndoConflictCheck.firstMismatch(cap, new UndoConflictCheck.DescriptorAt() {
+                    @Override
+                    public BlockDescriptor descriptorAt(BlockPos pos) {
+                        return AFTER;
+                    }
+
+                    @Override
+                    public boolean isSectionLoaded(int sectionX, int sectionZ) {
+                        return false; // the column is not loaded
+                    }
+                });
+        // A recorded air after-state must not pass vacuously against an
+        // unloaded column: the job would force-load and clobber it
+        // (#61 review, CL-6).
+        assertTrue(mismatch.isPresent());
+        assertEquals(3, mismatch.get().sectionZ());
     }
 }
