@@ -6,7 +6,8 @@ nightly-benchmark.yml), compares the median of the measured runs against
 benchmarks/baseline.json, writes benchmark-summary.json (the CI artifact),
 opens a deduplicated GitHub issue when anything regressed or failed, and
 exits non-zero unless every measured run passed and the medians stayed
-inside their tolerances.
+inside their tolerances — except in informational mode (a different or
+unrecorded CPU class), which exits 0 by design and records everything.
 
 Verdict semantics (§17.7 "confirmed by repeated runs"):
 - measured runs = lines with a BENCH OK/FAIL proof line; NO-PROOF-LINE
@@ -21,6 +22,12 @@ Verdict semantics (§17.7 "confirmed by repeated runs"):
   confirm against).
 - an issue is created ONLY after a successful lookup confirms none is
   open; a failed lookup warns and skips creation (dedup guard).
+- runner hardware class vs the baseline CPU (§17.14): a different (or
+  unrecorded) CPU class switches the gate to informational mode —
+  medians, per-run results and cross-hw notes are recorded in
+  benchmark-summary.json, but thresholds are not enforced, no issue is
+  created, and the nightly exits 0 (alarm noise otherwise). The same
+  class keeps the strict semantics above.
 
 Non-blocking for merges by construction: this runs only in the nightly
 workflow, which is not part of the branch-protection context list.
@@ -29,6 +36,7 @@ Baseline updates happen only through a reviewed PR (§27.4).
 
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -67,6 +75,62 @@ def fval(run, key):
         return None
 
 
+def _normalize_cpu(text):
+    """Lowercase, strip parenthetical suffixes, collapse whitespace."""
+    return " ".join(re.sub(r"\([^)]*\)", " ", text).lower().split())
+
+
+def extract_nightly_cpu(hardware_text):
+    """The lscpu 'Model name:' value from hardware.txt, or None."""
+    for line in hardware_text.splitlines():
+        if line.startswith("Model name:"):
+            model = line.split(":", 1)[1].strip()
+            if model:
+                return model
+    return None
+
+
+def same_hardware_class(hardware_text, baseline):
+    """True when the runner CPU matches the baseline CPU class (§17.14).
+
+    Comparison is on normalized model strings (parenthetical suffixes,
+    case and whitespace stripped) and must be exact: a substring match
+    could pair different CPU variants (e.g. "Core Ultra 5 235" vs
+    "Core Ultra 5 235V") and enforce thresholds calibrated for
+    different silicon. For strict mode on a dedicated runner class,
+    record the lscpu 'Model name:' verbatim in the baseline (a §27.4
+    reviewed PR). Missing hardware, an unparseable model, or an empty
+    baseline cpu string yields False: absolute numbers are not
+    comparable across hardware, and the caller falls back to
+    informational mode instead of enforcing thresholds it cannot
+    justify.
+    """
+    nightly = _normalize_cpu(extract_nightly_cpu(hardware_text) or "")
+    base = _normalize_cpu(str(baseline.get("hardware", {}).get("cpu", "") or ""))
+    if not nightly or not base:
+        return False
+    return nightly == base
+
+
+def hardware_class_reason(hardware_text, baseline):
+    """Why the runner is not the baseline class, or None when it is.
+
+    Distinguishes an unconfirmed class (hardware.txt missing or without
+    a 'Model name:' line, or an unrecorded baseline CPU) from a
+    confirmed model difference, so the informational summary tells the
+    truth about what could not be compared.
+    """
+    nightly = extract_nightly_cpu(hardware_text)
+    base_cpu = str(baseline.get("hardware", {}).get("cpu", "") or "")
+    if not nightly or not nightly.strip():
+        return "runner CPU unknown (hardware.txt missing or no 'Model name:' line)"
+    if not base_cpu.strip():
+        return "baseline CPU unrecorded"
+    if _normalize_cpu(nightly) == _normalize_cpu(base_cpu):
+        return None
+    return "CPU models differ: runner '{}' vs baseline '{}'".format(nightly, base_cpu.strip())
+
+
 def main():
     with open(BASELINE) as f:
         baseline = json.load(f)
@@ -76,6 +140,8 @@ def main():
     if os.path.exists(HARDWARE):
         with open(HARDWARE) as f:
             hardware = f.read()
+
+    same_class = same_hardware_class(hardware, baseline)
 
     run_url = "{}/{}/actions/runs/{}".format(
         os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
@@ -95,6 +161,11 @@ def main():
         "measuredRuns": len(measured),
         "failedRuns": len(failed),
         "baseline": baseline,
+        "hardwareClass": {
+            "nightlyCpu": extract_nightly_cpu(hardware),
+            "baselineCpu": baseline.get("hardware", {}).get("cpu"),
+            "sameClass": same_class,
+        },
     }
 
     if len(measured) < MIN_RUNS:
@@ -154,6 +225,41 @@ def main():
             "{}/{} measured runs did not pass (full reason lines in the "
             "bench-N.log artifacts): {}".format(len(failed), len(measured), detail)
         )
+
+    if not same_class:
+        reason = hardware_class_reason(hardware, baseline)
+        summary["verdict"] = "informational"
+        summary["informational"] = (
+            "{}; absolute numbers are not comparable across hardware "
+            "(§17.14) — medians, per-run results and notes recorded, "
+            "thresholds not enforced, no issue created. Cross-class FAIL "
+            "reasons are not classified (results.txt carries no mismatch "
+            "field; see the bench-N.log artifacts) — correctness is "
+            "covered by the per-PR gates".format(reason)
+        )
+        summary["crossHardwareNotes"] = regressions
+        summary["hardwareClass"]["reason"] = reason
+        if medians:
+            deltas = {}
+            for key in ("blocksPerSecond", "tickP95Ms", "wallMs"):
+                base_val = fig.get(key)
+                if base_val:
+                    deltas[key] = (medians[key] - base_val) / base_val * 100.0
+            summary["crossHardwareDeltas"] = deltas
+        with open(SUMMARY, "w") as f:
+            json.dump(summary, f, indent=2)
+        print("nightly benchmark: INFORMATIONAL — {}".format(reason))
+        print("  " + summary["informational"])
+        if medians:
+            print("medians (informational): bps={:.0f}, tick p95={:.2f} ms, "
+                  "wall={:.0f} ms over {} measured runs".format(
+                      medians["blocksPerSecond"], medians["tickP95Ms"],
+                      medians["wallMs"], len(measured)))
+            for key, pct in summary.get("crossHardwareDeltas", {}).items():
+                print("  delta {}: {:+.1f}% vs baseline".format(key, pct))
+        for note in regressions:
+            print("CROSS-HW NOTE: " + note)
+        return 0
 
     if not regressions:
         summary["verdict"] = "pass"
