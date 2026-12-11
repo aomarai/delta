@@ -58,13 +58,19 @@ is revised, entries fold into it and are removed here.
 - **Gap:** Whether history survives world switches and server restarts.
 - **What went wrong:** The #63 review flagged stale history leaking across worlds — the same
   player UUID in a different world would undo into the wrong world.
-- **Resolved contract:** History is per-world session state. An integrated server can open
-  another world in-process under the same player UUIDs, so the store clears when the server
-  session stops; a dedicated server runs one world per process, where the clear is a no-op.
-  Cross-restart persistence stays open under ADR-08 (§8.4).
-- **Implementation:** `OpScheduler.onServerStopped` → `HistoryStore.clear()` (#60, PR #64).
-- **Suggested design text (§8.2):** "The history stack is per-world session state: it is dropped
-  when the server session stops and never crosses worlds."
+- **Resolved contract:** History **and in-flight jobs** are per-world session state. An
+  integrated server can open another world in-process under the same player UUIDs, so when the
+  server session stops the store clears *and* every queued or running job is dropped — a
+  surviving job would otherwise advance under the next world's ticks and record an old-world
+  capture under the same UUID. Dropping releases each job's slot and writes its audit line; it
+  sends no terminal reply, because the session ended and there is no connection to reply on. A
+  dedicated server runs one world per process, where both steps are no-ops. Cross-restart
+  persistence stays open under ADR-08 (§8.4).
+- **Implementation:** `OpScheduler.onServerStopped` → `OpJob.dropAtServerStop()` per job, then
+  `HistoryStore.clear()` (#60, PR #64).
+- **Suggested design text (§8.2):** "The history stack and the in-flight job queue are
+  per-world session state: both are dropped when the server session stops and neither crosses
+  worlds."
 
 ## CL-4 — History-recording failure never displaces the terminal reply (§8.1, §22.6)
 
@@ -96,21 +102,28 @@ is revised, entries fold into it and are removed here.
     network carries) + block-entity blob sizes (`CompoundTag.sizeInBytes()`) + 8 bytes per section
     fingerprint. Changed positions are not stored separately: they are exactly the inverse's
     non-KEEP locals (§20.3 identity).
-  - **Eviction:** after appending, drop oldest entries until the stack fits the cap. An entry
-    larger than the cap evicts itself — the cap is absolute, and the notice says the edit is not
-    undoable.
+  - **Eviction:** after appending, drop oldest entries until the stack fits the cap; the running
+    per-player total makes this O(evicted), not O(retained). An entry larger than the cap alone
+    is **rejected without touching retained history** — the player is told that edit is not
+    undoable. An emptied stack is removed from the map.
+  - **Cap semantics:** the charged bytes are a *logical* accounting of serialized payload, not
+    heap retention. Per-entry object overhead (records, deque nodes, shared descriptor
+    references) rides on top as a small constant factor; the config key is documented as a
+    serialized-payload cap for that reason.
   - **Notice:** an audit line carrying the job id, plus a player-facing §22.7 translation key
-    (`delta.history.evicted`) sent as a system message. The player lookup is null-safe: a
-    disconnected player, or the dev harness's fabricated players, legitimately resolve to no
-    recipient.
+    sent as a system message — `delta.history.evicted` when older entries were dropped,
+    `delta.history.not_undoable` when the new entry itself exceeded the cap. The player lookup
+    is null-safe: a disconnected player, or the dev harness's fabricated players, legitimately
+    resolve to no recipient.
   - **Cap source:** read from configuration at every record (§26.1 request-time pattern), so
     editing `delta-common.toml` takes effect without a restart.
-- **Implementation:** `HistoryStore`, `OpJob.notifyEviction` (#60, PR #64); tests
-  `HistoryStoreTest`.
+- **Implementation:** `HistoryStore`, `OpJob.recordHistory` / `notifyEviction` /
+  `notifyNotUndoable` (#60, PR #64); tests `HistoryStoreTest`.
 - **Suggested design text (§8.2):** "An entry's size is its serialized inverse patch plus
-  block-entity blob bytes plus fingerprint slots. When the cap is exceeded, oldest entries are
-  dropped until the stack fits; an entry larger than the cap alone is dropped immediately. Every
-  drop writes an audit record and sends the player a translated notice."
+  block-entity blob bytes plus fingerprint slots — a logical accounting of serialized payload,
+  not of heap retention. When the cap is exceeded, oldest entries are dropped until the stack
+  fits; an entry larger than the cap alone is not recorded. Every drop or rejection writes an
+  audit record and sends the player a translated notice."
 
 ## Register cross-references
 
