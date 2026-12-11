@@ -48,7 +48,9 @@ import net.minecraft.world.level.block.state.BlockState;
  * within the park timeout fails the job with a typed
  * {@link ErrorCode#E_UNLOADED} (§22.6, the only post-acceptance failure
  * channel). Tickets are released when the job ends, completion and
- * failure alike.
+ * failure alike; the pin is shared between jobs parked on the same
+ * column by reference counting, so a finishing job never removes a pin
+ * another job still needs (#69 review).
  *
  * <p>Two modes (#61): a forward job captures the inverse of what it
  * writes; an undo job ({@link #forUndo}) applies a captured inverse and
@@ -79,6 +81,13 @@ final class OpJob {
      * key until the #70 benchmark says one is needed.
      */
     static final long CHUNK_PARK_TIMEOUT_NANOS = 5_000_000_000L;
+
+    /**
+     * Sentinel packed column key (#69): unreachable in practice — packing
+     * chunk coordinates needs chunk z = -2^31, far outside any world — so
+     * it marks "not parked" without ambiguity.
+     */
+    private static final long NO_PARK_KEY = Long.MIN_VALUE;
 
     private final Level level;
     private final long requestId;
@@ -111,14 +120,17 @@ final class OpJob {
     private long lastProgressNanos;
     private boolean historyRecorded; // recordHistory runs at most once per job
     /**
-     * Chunk columns this job has ticketed to drive their async load (#69,
-     * §21.13). The cursor is sequential, so a job parks on one column at a
-     * time; the set bounds what a job leaves behind and what release
-     * removes.
+     * Packed chunk keys whose shared ticket pin this job holds a share of
+     * (#69, §21.13). The cursor is sequential, so a job parks on one
+     * column at a time; the set bounds what a job leaves behind and what
+     * release drops. Keys are packed coordinates (primitive long) so the
+     * per-tick park check allocates nothing (AGENTS.md L74).
      */
-    private final HashSet<ChunkPos> ticketedColumns = new HashSet<>();
+    private final HashSet<Long> ticketedColumns = new HashSet<>();
     /** nanoTime when the current park began; 0 = not parked (#69). */
     private long parkedSinceNanos;
+    /** Packed key of the column this job is parked on; {@link #NO_PARK_KEY} when not (#69). */
+    private long parkedColumnKey = NO_PARK_KEY;
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal) {
@@ -232,14 +244,21 @@ final class OpJob {
 
     /**
      * Makes the section's chunk column available for its writes (#69,
-     * §21.13). A FULL column applies directly; a cold column gets a
-     * job-scoped load ticket that drives the distance manager's async load
-     * pipeline and the job parks — resuming from the same cursor when the
-     * column reaches FULL, never blocking the tick on a synchronous load
-     * (Spike B finding #6: up to ~1 s per column on a cold world). A column
-     * that still cannot load within {@link #CHUNK_PARK_TIMEOUT_NANOS} fails
-     * the job with the typed {@link ErrorCode#E_UNLOADED} (§22.6, the only
-     * post-acceptance failure channel).
+     * §21.13). A FULL column applies directly; a cold column gets this
+     * job's share of a load-ticket pin that drives the distance manager's
+     * async load pipeline, and the job parks — resuming from the same
+     * cursor when the column reaches FULL, never blocking the tick on a
+     * synchronous load (Spike B finding #6: up to ~1 s per column on a
+     * cold world). Pins are shared between jobs by reference counting
+     * ({@link #COLUMN_TICK_REFS}), so a job finishing next to another job
+     * parked on the same column cannot steal its pin. A column that still
+     * cannot load within {@link #CHUNK_PARK_TIMEOUT_NANOS} fails the job
+     * with the typed {@link ErrorCode#E_UNLOADED} (§22.6, the only
+     * post-acceptance failure channel). The timeout is evaluated each
+     * time the scheduler reaches this job — under the shared-budget
+     * priority order (§21.10), a job starved by earlier jobs simply
+     * reports its failure later; its pin keeps the column ready either
+     * way.
      *
      * @return true when the column is FULL and the section may apply; false
      *         when the job parked on this column this tick
@@ -250,41 +269,109 @@ final class OpJob {
         ServerChunkCache cache = (ServerChunkCache) level.getChunkSource();
         if (cache.getChunkNow(chunkX, chunkZ) != null) {
             parkedSinceNanos = 0L;
+            parkedColumnKey = NO_PARK_KEY;
             return true; // already FULL
         }
-        ChunkPos column = new ChunkPos(chunkX, chunkZ);
-        if (ticketedColumns.add(column)) {
-            // First park on this column: the ticket drives the load
-            // pipeline; start the timeout clock.
-            cache.addTicketWithRadius(LoadTicketHolder.INSTANCE, column, 0);
-            parkedSinceNanos = System.nanoTime();
+        long key = packChunkKey(chunkX, chunkZ);
+        if (key == parkedColumnKey) {
+            // Same park episode: this job's share is already held — only
+            // the timeout clock needs checking. Primitive compare only:
+            // a parked tick allocates nothing (AGENTS.md L74).
+            if (System.nanoTime() - parkedSinceNanos > CHUNK_PARK_TIMEOUT_NANOS) {
+                throw new DeltaException(ErrorCode.E_UNLOADED,
+                        "chunk (" + chunkX + ", " + chunkZ + ") could not be loaded");
+            }
             return false;
         }
-        if (System.nanoTime() - parkedSinceNanos > CHUNK_PARK_TIMEOUT_NANOS) {
-            throw new DeltaException(ErrorCode.E_UNLOADED,
-                    "chunk (" + chunkX + ", " + chunkZ + ") could not be loaded");
+        // New park episode: start the clock, then take this job's share of
+        // the pin. The ticket itself is added only when this share is the
+        // first one ({@link #addColumnRef}).
+        parkedColumnKey = key;
+        parkedSinceNanos = System.nanoTime();
+        if (ticketedColumns.add(key) && addColumnRef(key)) {
+            cache.addTicketWithRadius(LoadTicketHolder.INSTANCE, unpackColumn(key), 0);
         }
         return false; // still loading; the park consumes no budget
     }
 
     /**
-     * Removes every ticket this job added (#69). Tickets live for the job's
-     * duration — released from {@link #advance}'s finally block, so
-     * completion and failure alike free them. They are NOT released in
-     * {@link #dropAtServerStop}: the tickets live in the level's
-     * TicketStorage (no FLAG_PERSIST → never persisted), die with the
-     * world, and calling into a stopping level's distance manager would
-     * only risk a shutdown race.
+     * Drops every pin share this job holds (#69). Shares live for the
+     * job's duration — released from {@link #advance}'s finally block, so
+     * completion and failure alike free them; the ticket itself is removed
+     * only when the last share leaves ({@link #removeColumnRef}), so a job
+     * finishing beside another job parked on the same column cannot
+     * steal its pin. Shares are NOT dropped in {@link #dropAtServerStop}:
+     * the tickets live in the level's TicketStorage (no FLAG_PERSIST →
+     * never persisted), die with the world, and calling into a stopping
+     * level's distance manager would only risk a shutdown race — the
+     * shared counts reset with the world in {@link
+     * OpScheduler#onServerStopped} instead.
      */
     private void releaseTickets() {
         if (ticketedColumns.isEmpty()) {
             return;
         }
         ServerChunkCache cache = (ServerChunkCache) level.getChunkSource();
-        for (ChunkPos column : ticketedColumns) {
-            cache.removeTicketWithRadius(LoadTicketHolder.INSTANCE, column, 0);
+        for (Long key : ticketedColumns) {
+            if (removeColumnRef(key)) {
+                // Last share of this column: the pin goes with it.
+                cache.removeTicketWithRadius(LoadTicketHolder.INSTANCE, unpackColumn(key), 0);
+            }
         }
         ticketedColumns.clear();
+        parkedColumnKey = NO_PARK_KEY;
+    }
+
+    /**
+     * Packs chunk coordinates into one primitive key (#69): the per-tick
+     * park check compares keys without allocating a {@link ChunkPos} or
+     * boxing (AGENTS.md L74). Bijective over int pairs; unpacking happens
+     * on episode transitions only.
+     */
+    private static long packChunkKey(int chunkX, int chunkZ) {
+        return ((long) chunkZ << 32) | (chunkX & 0xFFFFFFFFL);
+    }
+
+    /** Unpacks a packed column key (#69) — ticket add/remove transitions only. */
+    private static ChunkPos unpackColumn(long key) {
+        return new ChunkPos((int) key, (int) (key >>> 32));
+    }
+
+    /**
+     * Shared column-ticket pins (#69 review): tickets are keyed by
+     * (type, column), so two jobs parked on the same column share one pin
+     * — the first to finish must not remove it while the other still
+     * needs it. Each job's {@link #ticketedColumns} holds its own share;
+     * this map counts the shares, the ticket is added with the first and
+     * removed with the last. Server-thread only (§AGENTS.md) — plain
+     * HashMap, no locks. Keys are packed chunk keys, like the job sets.
+     */
+    private static final HashMap<Long, Integer> COLUMN_TICK_REFS = new HashMap<>();
+
+    /** Takes this job's share of a column (#69); true when the pin must be added. */
+    static boolean addColumnRef(long key) {
+        return COLUMN_TICK_REFS.merge(key, 1, Integer::sum) == 1;
+    }
+
+    /** Drops this job's share (#69); true when the last share left and the pin must go. */
+    static boolean removeColumnRef(long key) {
+        int refs = COLUMN_TICK_REFS.get(key) - 1;
+        if (refs <= 0) {
+            COLUMN_TICK_REFS.remove(key);
+            return true;
+        }
+        COLUMN_TICK_REFS.put(key, refs);
+        return false;
+    }
+
+    /**
+     * Drops every shared pin count — server stop (#69 review): tickets die
+     * with the world, and stale counts would suppress ticket adds in the
+     * next world opened in-process (§8.2). Called from {@link
+     * OpScheduler#onServerStopped}.
+     */
+    static void clearColumnTicketRefs() {
+        COLUMN_TICK_REFS.clear();
     }
 
     /** Client fix-up (§4.3): batch this tick's writes so clients see one

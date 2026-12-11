@@ -150,7 +150,10 @@ public final class OpScheduler {
      * under the same UUIDs, so they are dropped here — no terminal reply
      * (the session ended; the log line is the audit record, §25.3) with
      * their job slots released, and the tick-metrics windows reset with
-     * them (#68). A dedicated server runs one world per process, so
+     * them (#68). Shared column-ticket counts reset too (#69 review) —
+     * the world that held the pins is gone, and stale counts would
+     * suppress ticket adds in the next world. A dedicated server runs one
+     * world per process, so
      * these steps are no-ops there. Server thread only, like the tick
      * handler above.
      */
@@ -162,5 +165,6 @@ public final class OpScheduler {
         ACTIVE_JOBS.clear();
         HistoryStore.INSTANCE.clear();
         TickMetrics.INSTANCE.clear();
+        OpJob.clearColumnTicketRefs();
     }
 }

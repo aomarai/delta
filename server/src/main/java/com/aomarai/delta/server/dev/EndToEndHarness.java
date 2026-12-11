@@ -162,6 +162,10 @@ public final class EndToEndHarness {
     private static final int PARK_MAX_Y = -52;
     private static final int PARK_MAX_Z = 231;
 
+    /** Chunk column of the park box, derived from the origin (#69). */
+    private static final int PARK_CHUNK_X = PARK_MIN_X >> 4;
+    private static final int PARK_CHUNK_Z = PARK_MIN_Z >> 4;
+
     /** Chest fixture inside the undo box: the BE byte-fidelity proof (§12). */
     private static final BlockPos CHEST_POS = new BlockPos(75, -59, 75);
 
@@ -377,9 +381,20 @@ public final class EndToEndHarness {
                     verifyUndoRestore("retry");
                     verifyRetryKeys();
                     emptyProbe();
-                    // #69: the park leg dispatches last — every earlier job
-                    // has drained, so the fresh-column fill runs alone.
-                    phase = dispatchParkFill() ? 6 : HALT_PHASE;
+                    // #69 park-leg precondition: the column must be COLD at
+                    // dispatch — beyond the natural load distance and never
+                    // preloaded — so only the ticket path can make it FULL.
+                    // OpJob holds no synchronous load call at all, which
+                    // makes the completion below proof of park-and-resume.
+                    if (level.getChunkSource().getChunkNow(PARK_CHUNK_X, PARK_CHUNK_Z) != null) {
+                        fail("park leg precondition: column (" + PARK_CHUNK_X + ", "
+                                + PARK_CHUNK_Z + ") unexpectedly loaded before dispatch");
+                        phase = HALT_PHASE;
+                    } else {
+                        // #69: the park leg dispatches last — every earlier job
+                        // has drained, so the fresh-column fill runs alone.
+                        phase = dispatchParkFill() ? 6 : HALT_PHASE;
+                    }
                 }
             }
             case 6 -> {
