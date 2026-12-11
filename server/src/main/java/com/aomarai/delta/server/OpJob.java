@@ -12,6 +12,7 @@ import com.aomarai.delta.network.S2CProgress;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
@@ -70,6 +71,9 @@ final class OpJob {
     // Exact-descriptor cache for capture, keyed by canonical BlockState
     // identity (null for console jobs, which never capture).
     private final HashMap<BlockState, BlockDescriptor> descriptorCache;
+    // Undo blob write-back (#61): captured block-entity NBT by position,
+    // or null for a forward job (which captures instead of restoring).
+    private final Map<BlockPos, CompoundTag> restoreBlobs;
 
     private int cursor; // next section index
     private long blocksDone; // positions actually written so far
@@ -79,6 +83,29 @@ final class OpJob {
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal) {
+        this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null);
+    }
+
+    /**
+     * Undo job (#61, §8.1): applies a captured inverse — the history entry
+     * was consumed by the pop before submission, so nothing is recorded
+     * back (redo retention is out of M3 scope), and the captured
+     * block-entity blobs are written back at their positions. A position
+     * whose current state already equals the restored state skips the
+     * write and its blob restore — the same no-op invariant as forward
+     * apply (content-only divergence is the documented cheap-fingerprint
+     * limit, CL-2).
+     */
+    static OpJob forUndo(Level level, long requestId, Consumer<CustomPacketPayload> reply,
+            UUID owner, Patch patch, BlockState[] states, long blocksTotal,
+            Map<BlockPos, CompoundTag> restoreBlobs) {
+        return new OpJob(level, requestId, reply, owner, patch, states, blocksTotal, false,
+                restoreBlobs);
+    }
+
+    private OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
+            Patch patch, BlockState[] states, long blocksTotal, boolean captureEnabled,
+            Map<BlockPos, CompoundTag> restoreBlobs) {
         this.level = level;
         this.requestId = requestId;
         this.reply = reply;
@@ -89,8 +116,9 @@ final class OpJob {
         this.blocksTotal = blocksTotal;
         this.startNanos = System.nanoTime();
         this.lastProgressNanos = this.startNanos;
-        this.capture = owner != null ? new InverseAccumulator(patch) : null;
-        this.descriptorCache = owner != null ? new HashMap<>() : null;
+        this.capture = captureEnabled ? new InverseAccumulator(patch) : null;
+        this.descriptorCache = captureEnabled ? new HashMap<>() : null;
+        this.restoreBlobs = restoreBlobs;
     }
 
     /**
@@ -218,6 +246,11 @@ final class OpJob {
                 blob = snapshotBlockEntity(pos);
             }
             level.setBlock(pos, target, 0);
+            if (restoreBlobs != null) {
+                // Undo (#61, §8.1 blobs): the position's captured contents
+                // go back with it — the write path removed the stale entity.
+                restoreBlockEntity(pos, target, restoreBlobs.get(pos));
+            }
             if (capture != null) {
                 // Commit AFTER the write succeeded: a failed setBlock must
                 // not poison the partial inverse.
@@ -240,6 +273,25 @@ final class OpJob {
     private CompoundTag snapshotBlockEntity(BlockPos pos) {
         BlockEntity be = level.getBlockEntity(pos);
         return be == null ? null : be.saveWithFullMetadata(level.registryAccess());
+    }
+
+    /**
+     * Writes a captured block-entity blob back at a restored position
+     * (#61, §8.1 blobs): undo makes the world exactly what the capture
+     * saw, contents included (§12 M3 exit). The blob is copied — loading
+     * can consume tag material, and the stored capture stays read-only by
+     * contract — and an unresolvable entity type leaves the position at
+     * the restored block state. The per-tick §4.3 fix-up pass carries the
+     * client view of both the state and the entity.
+     */
+    private void restoreBlockEntity(BlockPos pos, BlockState target, CompoundTag blob) {
+        if (blob == null) {
+            return;
+        }
+        BlockEntity be = BlockEntity.loadStatic(pos, target, blob.copy(), level.registryAccess());
+        if (be != null) {
+            level.setBlockEntity(be);
+        }
     }
 
     /**

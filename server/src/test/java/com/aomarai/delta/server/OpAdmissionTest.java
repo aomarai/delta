@@ -48,7 +48,7 @@ class OpAdmissionTest {
         return new OpAdmission.Input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, selection,
                 0, 0, 0, false,
-                new OpAdmission.PlayerFacts(1, false, false, true, bypassLimits, false),
+                new OpAdmission.PlayerFacts(1, false, false, false, true, bypassLimits, false),
                 overworld(), limits);
     }
 
@@ -65,19 +65,19 @@ class OpAdmissionTest {
     }
 
     private static OpAdmission.PlayerFacts operatorCreative() {
-        return new OpAdmission.PlayerFacts(1, false, false, true, false, false);
+        return new OpAdmission.PlayerFacts(1, false, false, false, true, false, false);
     }
 
     private static OpAdmission.PlayerFacts operatorSurvival(boolean survivalNode) {
-        return new OpAdmission.PlayerFacts(1, false, survivalNode, false, false, false);
+        return new OpAdmission.PlayerFacts(1, false, survivalNode, false, false, false, false);
     }
 
     private static OpAdmission.PlayerFacts nonOpCreative(boolean useNode) {
-        return new OpAdmission.PlayerFacts(0, useNode, false, true, false, false);
+        return new OpAdmission.PlayerFacts(0, useNode, false, false, true, false, false);
     }
 
     private static OpAdmission.PlayerFacts nonOpSurvival() {
-        return new OpAdmission.PlayerFacts(0, false, false, false, false, false);
+        return new OpAdmission.PlayerFacts(0, false, false, false, false, false, false);
     }
 
     private static OpAdmission.WorldFacts overworld() {
@@ -250,7 +250,7 @@ class OpAdmissionTest {
         assertEquals("delta.op_rejected.e_protected", r.userMessageKey());
 
         OpAdmission.PlayerFacts claimHolder =
-                new OpAdmission.PlayerFacts(1, false, false, true, false, true);
+                new OpAdmission.PlayerFacts(1, false, false, false, true, false, true);
         assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
                 claimHolder, protectedWorld)).isEmpty(),
@@ -278,7 +278,7 @@ class OpAdmissionTest {
         // Level 2 (GAMEMASTERS) passes the operator gate too; creative so
         // this isolates the gate from the survival one (tested below).
         OpAdmission.PlayerFacts moderator =
-                new OpAdmission.PlayerFacts(2, false, false, true, false, false);
+                new OpAdmission.PlayerFacts(2, false, false, false, true, false, false);
         assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
                 moderator, overworld())).isEmpty());
@@ -293,6 +293,22 @@ class OpAdmissionTest {
         assertEquals(ErrorCode.E_NOT_PERMITTED, OpAdmission.decide(input(false, PROTOCOL,
                 FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
                 SMALL, 0, 0, false, nonOpCreative(false), overworld())).orElseThrow().code());
+    }
+
+    @Test
+    void historyUndoGateAcceptsNodeOrOperatorLevel() {
+        // #61: undo is its own gate — the delta:editor.history.undo node
+        // or a vanilla operator level, WITHOUT the creative gate
+        // (§19.4 explicit grant, §19.5 trusted-operator default).
+        assertTrue(OpAdmission.hasHistoryUndo(
+                new OpAdmission.PlayerFacts(0, false, false, true, false, false, false)),
+                "node holder at level 0 must pass");
+        assertTrue(OpAdmission.hasHistoryUndo(
+                new OpAdmission.PlayerFacts(1, false, false, false, false, false, false)),
+                "level-1 operator without the node must pass");
+        assertFalse(OpAdmission.hasHistoryUndo(
+                new OpAdmission.PlayerFacts(0, false, false, false, true, false, false)),
+                "level 0 without the node fails even in creative");
     }
 
     @Test

@@ -11,9 +11,12 @@ import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpRejected;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -79,6 +82,39 @@ public final class OpPipeline {
             }
             OpScheduler.submit(new OpJob(level, requestId, reply, owner,
                     plan.patch(), plan.states(), plan.estimatedBlocks()));
+        } catch (DeltaException e) {
+            DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={}",
+                    requestId, e.code(), e.getMessage());
+            reject(reply, requestId, e.code());
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.error("Delta op pipeline failure: requestId={}", requestId, e);
+            reject(reply, requestId, ErrorCode.E_INTERNAL);
+        }
+    }
+
+    /**
+     * Applies an already-built patch through the same budgeted pipeline —
+     * the undo path (#61, §8.1 "undoing means applying the inverse patch
+     * through the same budgeted pipeline"). The fill path's plan-phase
+     * validation does not apply (the inverse was produced from real old
+     * states at apply time, and its §8.3 conflict pre-check ran before
+     * submission), so states resolve here and the job runs through the
+     * same scheduler, budget, reply protocol and slot accounting.
+     * {@code restoreBlobs} carries the captured block-entity NBT the job
+     * writes back (§8.1 blobs; §12 M3 exit), or null for a plain patch.
+     */
+    public void executePatch(Level level, Patch patch, Map<BlockPos, CompoundTag> restoreBlobs,
+            Consumer<CustomPacketPayload> reply, UUID owner, long requestId) {
+        try {
+            BlockState[] states = BlockStateResolver.resolveAll(patch.descriptorTable());
+            long estimatedBlocks = estimateBlocks(patch);
+            reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
+                    estimatedBlocks));
+            if (owner != null) {
+                JobTracker.INSTANCE.acquire(owner);
+            }
+            OpScheduler.submit(OpJob.forUndo(level, requestId, reply, owner, patch, states,
+                    estimatedBlocks, restoreBlobs));
         } catch (DeltaException e) {
             DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={}",
                     requestId, e.code(), e.getMessage());

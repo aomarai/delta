@@ -20,7 +20,10 @@ import com.aomarai.delta.server.OpAdmission.WorldFacts;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import net.minecraft.commands.CommandBuildContext;
@@ -34,6 +37,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -41,10 +45,11 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 /**
  * Operator commands (§19.5): the server-side, client-mod-free surface —
- * {@code /edit fill}, {@code /edit status} and {@code /edit cancel} —
- * registered on the server so players without the client mod and the server
- * console can use the permitted ones. Every command works from the console,
- * with audit entries attributed to the console (§19.5, §25.3).
+ * {@code /edit fill}, {@code /edit status}, {@code /edit cancel} and
+ * {@code /edit undo} — registered on the server so players without the
+ * client mod and the server console can use the permitted ones.
+ * Every command works from the console, with audit entries attributed to
+ * the console (§19.5, §25.3).
  *
  * <p>Single decision convention: the command path funnels through the SAME
  * pure {@link OpAdmission} decision and the SAME stateless {@link OpPipeline}
@@ -73,7 +78,7 @@ public final class EditCommands {
      * false anyway.
      */
     private static final PlayerFacts CONSOLE_FACTS =
-            new PlayerFacts(PermissionLevel.OWNERS.id(), true, true, true, false, false);
+            new PlayerFacts(PermissionLevel.OWNERS.id(), true, true, true, true, false, false);
 
     /** Stateless single-tick apply pipeline (#45); the command path's own instance. */
     private static final OpPipeline PIPELINE = new OpPipeline();
@@ -94,10 +99,10 @@ public final class EditCommands {
     }
 
     /**
-     * The command tree (§19.5): {@code /edit fill|status|cancel}. The M2
-     * surface is the three commands the milestone needs; the undo/redo,
-     * admin and dry-run rows of the §19.5 table land with M3/M4/M5 and the
-     * permission system.
+     * The command tree (§19.5): {@code /edit fill|status|cancel|undo}. The
+     * surface grows per milestone — fill/status/cancel (M2), undo (M3,
+     * #61); the redo, admin and dry-run rows of the §19.5 table land with
+     * later milestones and the permission system.
      */
     static void register(CommandDispatcher<CommandSourceStack> dispatcher,
             CommandBuildContext context) {
@@ -117,7 +122,12 @@ public final class EditCommands {
                         .executes(ctx -> cancel(ctx, null))
                         .then(Commands.argument("job", IntegerArgumentType.integer())
                                 .executes(ctx -> cancel(ctx,
-                                        IntegerArgumentType.getInteger(ctx, "job"))))));
+                                        IntegerArgumentType.getInteger(ctx, "job")))))
+                .then(Commands.literal("undo")
+                        .executes(ctx -> undo(ctx, 1))
+                        .then(Commands.argument("count", IntegerArgumentType.integer(1))
+                                .executes(ctx -> undo(ctx,
+                                        IntegerArgumentType.getInteger(ctx, "count"))))));
     }
 
     /**
@@ -226,6 +236,125 @@ public final class EditCommands {
         return 1;
     }
 
+    /**
+     * {@code /edit undo [n]} (§19.5, #61): undo n entries from the actor's
+     * own history, newest first — an n larger than the available history
+     * undoes what exists. The §8.3 conflict pre-check runs against the
+     * current world BEFORE anything is popped or submitted, so a mismatch
+     * refuses the whole batch with the typed {@code E_CONFLICT} (§22.6)
+     * and the history stays intact. §8.3's interactive choices (partial /
+     * force / cancel) are client-side UX — the M3 server refuses with the
+     * typed code and its existing hint. Undoed entries leave the history;
+     * the forward patch is retained for a later redo, out of M3 scope.
+     * Each entry goes through the same budgeted pipeline as any edit
+     * (§8.1), newest first — the scheduler's FIFO preserves that order.
+     */
+    private static int undo(CommandContext<CommandSourceStack> ctx, int n) {
+        CommandSourceStack source = ctx.getSource();
+        ServerPlayer player = playerOf(source);
+        if (player == null) {
+            // No own history exists for the console, and undoing over
+            // other players is M8 admin tooling (§19.4, editor.history.others).
+            logUndoRejected(source, n, ErrorCode.E_NOT_PERMITTED, null);
+            feedback(source, notPermitted());
+            return 0;
+        }
+        UUID owner = player.getUUID();
+        PlayerFacts facts = OpRequestHandler.playerFacts(player);
+        if (!OpAdmission.hasHistoryUndo(facts)) {
+            logUndoRejected(source, n, ErrorCode.E_NOT_PERMITTED, null);
+            feedback(source, notPermitted());
+            return 0;
+        }
+        // One rate token per invocation, consumed on arrival regardless of
+        // the outcome (§26.1 — the fill command's semantics); the E_QUOTA
+        // feedback still waits for the busy check (decide()'s order:
+        // permissions before resource caps).
+        boolean rateLimited = !RequestRateLimiter.instance().tryConsume(owner, System.nanoTime());
+        Level level = source.getLevel();
+        List<HistoryStore.Entry> entries = HistoryStore.INSTANCE.newest(owner, n);
+        if (entries.isEmpty()) {
+            DeltaMod.LOGGER.info("Delta undo refused (command): actor={} ({}) requested={} "
+                    + "reason=empty-history", actorId(source), source.getTextName(), n);
+            source.sendFailure(Component.translatable("delta.command.undo.empty"));
+            return 0;
+        }
+        // §8.3: every entry must still match the world before ANY of them
+        // is consumed — the refusal is atomic and the history stays
+        // intact. The check is pure over a position→descriptor adapter;
+        // an unloaded chunk reads as air, mismatches, and refuses (CL-6).
+        UndoConflictCheck.DescriptorAt current = pos ->
+                BlockStateResolver.descriptorOf(level.getBlockState(pos));
+        for (HistoryStore.Entry entry : entries) {
+            Optional<InverseCapture.SectionFingerprint> mismatch =
+                    UndoConflictCheck.firstMismatch(entry.capture(), current);
+            if (mismatch.isPresent()) {
+                logUndoRejected(source, n, ErrorCode.E_CONFLICT, mismatch.get());
+                feedback(source, new Rejection(ErrorCode.E_CONFLICT,
+                        DeltaMessages.messageKey(ErrorCode.E_CONFLICT),
+                        DeltaMessages.hintKey(ErrorCode.E_CONFLICT)));
+                return 0;
+            }
+        }
+        Limits limits = OpRequestHandler.limitsFromConfig();
+        if (JobTracker.INSTANCE.inFlight(owner) + entries.size() > limits.maxJobsPerPlayer()) {
+            // JobTracker.acquire is uncapped — admission enforces the cap,
+            // so the batch checks it fits before popping anything.
+            logUndoRejected(source, n, ErrorCode.E_BUSY, null);
+            feedback(source, new Rejection(ErrorCode.E_BUSY,
+                    DeltaMessages.messageKey(ErrorCode.E_BUSY),
+                    DeltaMessages.hintKey(ErrorCode.E_BUSY)));
+            return 0;
+        }
+        if (rateLimited) {
+            logUndoRejected(source, n, ErrorCode.E_QUOTA, null);
+            feedback(source, new Rejection(ErrorCode.E_QUOTA,
+                    DeltaMessages.messageKey(ErrorCode.E_QUOTA),
+                    DeltaMessages.hintKey(ErrorCode.E_QUOTA)));
+            return 0;
+        }
+        // Consume the checked entries, then submit newest-first.
+        List<HistoryStore.Entry> undone = HistoryStore.INSTANCE.popNewest(owner, entries.size());
+        List<Long> requestIds = new ArrayList<>(undone.size());
+        for (HistoryStore.Entry entry : undone) {
+            requestIds.add(NEXT_REQUEST_ID.incrementAndGet());
+        }
+        DeltaMod.LOGGER.info("Delta undo submitted (command): actor={} ({}) entries={} "
+                + "requestIds={}", actorId(source), source.getTextName(), undone.size(),
+                requestIds);
+        source.sendSuccess(() -> Component.translatable("delta.command.undo.starting",
+                undone.size()), false);
+        Consumer<CustomPacketPayload> reply =
+                payload -> feedbackPayload(source, payload, "delta.command.undo.");
+        for (int i = 0; i < undone.size(); i++) {
+            InverseCapture capture = undone.get(i).capture();
+            PIPELINE.executePatch(level, capture.inverse(), capture.blockEntities(), reply,
+                    owner, requestIds.get(i));
+        }
+        return 1;
+    }
+
+    /** The typed E_NOT_PERMITTED rejection (§22.6 catalog + §22.7 keys). */
+    private static Rejection notPermitted() {
+        return new Rejection(ErrorCode.E_NOT_PERMITTED,
+                DeltaMessages.messageKey(ErrorCode.E_NOT_PERMITTED),
+                DeltaMessages.hintKey(ErrorCode.E_NOT_PERMITTED));
+    }
+
+    /**
+     * Undo refusal audit (§25.3), mirroring the op-rejection lines; the
+     * conflicting section is appended when the refusal is a §8.3 mismatch.
+     */
+    private static void logUndoRejected(CommandSourceStack source, int requested,
+            ErrorCode code, InverseCapture.SectionFingerprint mismatch) {
+        DeltaMod.LOGGER.warn("Delta undo rejected (command): actor={} ({}) requested={} code={} "
+                        + "section={}",
+                actorId(source), source.getTextName(), requested, code,
+                mismatch == null ? "-"
+                        : "[" + mismatch.sectionX() + ", " + mismatch.sectionY()
+                                + ", " + mismatch.sectionZ() + "]");
+    }
+
     /** The query gate ({@code editor.use} or operator level), or null when granted. */
     private static Rejection queryDenial(CommandSourceStack source) {
         ServerPlayer player = playerOf(source);
@@ -246,16 +375,22 @@ public final class EditCommands {
         }
     }
 
-    /** Maps pipeline replies into command feedback (§22.7 keys only). */
-    private static void feedbackPayload(CommandSourceStack source, CustomPacketPayload reply) {
+    /**
+     * Maps pipeline replies into command feedback (§22.7 keys only). The
+     * payload types are shared across commands; {@code keyPrefix} selects
+     * the per-command wording ({@code delta.command.fill.} vs
+     * {@code delta.command.undo.}, #61).
+     */
+    private static void feedbackPayload(CommandSourceStack source, CustomPacketPayload reply,
+            String keyPrefix) {
         if (reply instanceof S2COpAccepted accepted) {
-            source.sendSuccess(() -> Component.translatable("delta.command.fill.accepted",
+            source.sendSuccess(() -> Component.translatable(keyPrefix + "accepted",
                     accepted.estimatedCostBlocks()), false);
         } else if (reply instanceof S2CProgress progress) {
-            source.sendSuccess(() -> Component.translatable("delta.command.fill.progress",
+            source.sendSuccess(() -> Component.translatable(keyPrefix + "progress",
                     progress.blocksDone(), progress.blocksTotal()), false);
         } else if (reply instanceof S2COpCompleted completed) {
-            source.sendSuccess(() -> Component.translatable("delta.command.fill.completed",
+            source.sendSuccess(() -> Component.translatable(keyPrefix + "completed",
                     completed.blocksChanged(), completed.elapsedMillis()), false);
         } else if (reply instanceof S2COpRejected rejected) {
             source.sendFailure(Component.translatable(rejected.userMessage()));
@@ -271,7 +406,8 @@ public final class EditCommands {
      */
     private static void runPipeline(CommandSourceStack source, ServerPlayer player,
             C2SOpRequest request) {
-        Consumer<CustomPacketPayload> reply = payload -> feedbackPayload(source, payload);
+        Consumer<CustomPacketPayload> reply =
+                payload -> feedbackPayload(source, payload, "delta.command.fill.");
         if (player == null) {
             // Console: no job slot and no rate token — the trusted operator
             // channel (§19.5).

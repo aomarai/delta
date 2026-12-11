@@ -29,7 +29,12 @@
   "delta.command.fill.completed": "Fill complete: %s blocks changed in %s ms.",
   "delta.command.status.queue": "Delta jobs in flight: %s.",
   "delta.command.status.limits": "Delta limits: %s blocks per selection, %s parameter bytes, %s concurrent jobs.",
-    "delta.command.cancel.noop": "Job cancellation is not available yet; the request was logged.",
-    "delta.history.evicted": "Delta history: %s older edit(s) were discarded to stay under the per-player cap.",
-    "delta.history.not_undoable": "Delta history: this edit was too large to record and cannot be undone."
+  "delta.command.cancel.noop": "Job cancellation is not available yet; the request was logged.",
+  "delta.history.evicted": "Delta history: %s older edit(s) were discarded to stay under the per-player cap.",
+  "delta.history.not_undoable": "Delta history: this edit was too large to record and cannot be undone.",
+  "delta.command.undo.starting": "Undo: %s recorded edit(s) queued, newest first.",
+  "delta.command.undo.empty": "Nothing recorded to undo.",
+  "delta.command.undo.accepted": "Undo accepted: %s blocks.",
+  "delta.command.undo.progress": "Undo progress: %s of %s blocks.",
+  "delta.command.undo.completed": "Undo complete: %s blocks restored in %s ms."
 }

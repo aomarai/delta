@@ -111,14 +111,27 @@ final class InverseAccumulator {
         oldStates.add(new Patch.OldStates(Arrays.copyOf(changedLocals, fill),
                 Arrays.copyOf(oldDescriptors, fill)));
         if (fill > 0) {
-            long h = FINGERPRINT_ORIGIN;
-            for (int k = 0; k < fill; k++) {
-                h = h * 31 + changedLocals[k];
-                h = h * 31 + afterHashes[k];
-            }
+            long h = sectionFingerprint(changedLocals, fill, afterHashes);
             fingerprints.add(new InverseCapture.SectionFingerprint(openX, openY, openZ, h));
             blocksChanged += fill;
         }
+    }
+
+    /**
+     * The §8.3 section fingerprint from per-position material: changed
+     * locals in write (ascending-index) order, each mixed with its
+     * after-state descriptor hash. Shared by capture ({@link #endSection})
+     * and the undo conflict pre-check ({@link UndoConflictCheck}, #61) so
+     * the two sides can never drift — a fingerprint recomputed over
+     * unchanged-world material is exactly the stored one.
+     */
+    static long sectionFingerprint(int[] changedLocals, int len, long[] afterHashes) {
+        long h = FINGERPRINT_ORIGIN;
+        for (int k = 0; k < len; k++) {
+            h = h * 31 + changedLocals[k];
+            h = h * 31 + afterHashes[k];
+        }
+        return h;
     }
 
     /**

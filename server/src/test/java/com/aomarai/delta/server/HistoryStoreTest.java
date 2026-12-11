@@ -76,6 +76,42 @@ class HistoryStoreTest {
     }
 
     @Test
+    void newestPeeksNewestFirstWithoutRemoving() {
+        HistoryStore store = store(Long.MAX_VALUE);
+        store.record(ALICE, capture(1L));
+        store.record(ALICE, capture(2L));
+        store.record(ALICE, capture(3L));
+        List<HistoryStore.Entry> newest = store.newest(ALICE, 2);
+        assertEquals(2, newest.size());
+        assertEquals(3L, newest.get(0).capture().requestId()); // newest first
+        assertEquals(2L, newest.get(1).capture().requestId());
+        assertEquals(3, store.entries(ALICE).size()); // a peek removes nothing
+        assertEquals(3, store.newest(ALICE, 5).size()); // clamped to available
+        assertTrue(store.newest(ALICE, 0).isEmpty());
+        assertTrue(store.newest(UUID.randomUUID(), 1).isEmpty());
+    }
+
+    @Test
+    void popNewestRemovesNewestFirstAndClampsToAvailable() {
+        HistoryStore store = store(Long.MAX_VALUE);
+        store.record(ALICE, capture(1L));
+        store.record(ALICE, capture(2L));
+        store.record(BOB, capture(3L));
+        List<HistoryStore.Entry> popped = store.popNewest(ALICE, 5); // clamped to 2
+        assertEquals(2, popped.size());
+        assertEquals(2L, popped.get(0).capture().requestId()); // newest first
+        assertEquals(1L, popped.get(1).capture().requestId());
+        assertTrue(store.entries(ALICE).isEmpty());
+        assertTrue(store.newest(ALICE, 1).isEmpty());
+        // Popping never touches another player's history, and the emptied
+        // stack is dropped from the map entirely.
+        assertEquals(1, store.entries(BOB).size());
+        assertEquals(3L, store.entries(BOB).get(0).capture().requestId());
+        assertTrue(store.popNewest(ALICE, 1).isEmpty()); // already empty
+        assertTrue(store.popNewest(UUID.randomUUID(), 1).isEmpty());
+    }
+
+    @Test
     void sizeAccountingMatchesSerializedParts() {
         HistoryStore store = store(Long.MAX_VALUE);
         InverseCapture cap = capture(7L);

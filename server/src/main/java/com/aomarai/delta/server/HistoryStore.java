@@ -2,7 +2,9 @@ package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaConfig;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.LongSupplier;
@@ -104,6 +106,48 @@ final class HistoryStore {
     List<Entry> entries(UUID owner) {
         PlayerStack stack = byPlayer.get(owner);
         return stack == null ? List.of() : List.copyOf(stack.entries);
+    }
+
+    /**
+     * Newest-first peek of up to {@code n} entries WITHOUT removing them
+     * (#61): the undo command conflict-checks these against the current
+     * world (§8.3) before anything is consumed, so the pop must not have
+     * happened yet. Empty for an unknown player.
+     */
+    List<Entry> newest(UUID owner, int n) {
+        PlayerStack stack = byPlayer.get(owner);
+        if (stack == null || n <= 0) {
+            return List.of();
+        }
+        List<Entry> newestFirst = new ArrayList<>(Math.min(n, stack.entries.size()));
+        for (Iterator<Entry> it = stack.entries.descendingIterator();
+                newestFirst.size() < n && it.hasNext(); ) {
+            newestFirst.add(it.next());
+        }
+        return newestFirst;
+    }
+
+    /**
+     * Removes and returns up to {@code n} newest entries, newest first
+     * (#61): an undone edit leaves the history — retaining the forward
+     * patch for a later redo is out of M3 scope. The running total and the
+     * empty-stack removal mirror {@link #record}.
+     */
+    List<Entry> popNewest(UUID owner, int n) {
+        PlayerStack stack = byPlayer.get(owner);
+        if (stack == null || n <= 0) {
+            return List.of();
+        }
+        List<Entry> popped = new ArrayList<>(Math.min(n, stack.entries.size()));
+        while (popped.size() < n && !stack.entries.isEmpty()) {
+            Entry entry = stack.entries.removeLast();
+            stack.totalBytes -= entry.sizeBytes();
+            popped.add(entry);
+        }
+        if (stack.entries.isEmpty()) {
+            byPlayer.remove(owner); // never retain an empty stack (#60)
+        }
+        return popped;
     }
 
     /** Drops all history — called when a server session stops (#60). */
