@@ -18,8 +18,9 @@ import net.minecraft.nbt.CompoundTag;
  * own size exceeds the cap is never recorded — retained history survives —
  * and the caller notices that this edit is not undoable.
  *
- * <p>Byte accounting per entry: the serialized inverse patch (the same
- * FormatIO wire bytes the network carries) + block-entity blob sizes
+ * <p>Byte accounting per entry: the serialized inverse patch (FormatIO
+ * output — §20.3's canonical serialization; today's wire protocol carries
+ * selections and parameters, not patches) + block-entity blob sizes
  * ({@link CompoundTag#sizeInBytes()}) + 8 bytes per section fingerprint.
  * Changed positions are not stored separately: they are exactly the
  * inverse patch's non-KEEP locals (§20.3 identity). The cap is thus a
