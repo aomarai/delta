@@ -8,7 +8,8 @@ import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * Registers the property-gated dev harnesses on the game bus during mod
- * setup (#45 proof; #46 command proof; #48 end-to-end proof; #70 benchmark).
+ * setup (#45 proof; #46 command proof; #48 end-to-end proof; #70 benchmark;
+ * #109 agreement proof).
  * The {@code @EventBusSubscriber} scan
  * reaches this class through the same mechanism as
  * {@link com.aomarai.delta.server.PayloadRegistration}; the harnesses stay
@@ -27,8 +28,12 @@ public final class DevHarnesses {
         String commandGate = System.getProperty("delta.dev.commands",
                 System.getenv("DELTA_DEV_COMMANDS"));
         String e2eGate = System.getProperty("delta.dev.e2e", System.getenv("DELTA_DEV_E2E"));
+        String agreementGate =
+                System.getProperty("delta.dev.agreement", System.getenv("DELTA_DEV_AGREEMENT"));
         String benchGate = System.getProperty("delta.dev.bench", System.getenv("DELTA_DEV_BENCH"));
-        if (benchGate != null && (gate != null || commandGate != null || e2eGate != null)) {
+        if (benchGate != null
+                && (gate != null || commandGate != null || e2eGate != null
+                        || agreementGate != null)) {
             // The benchmark needs exclusive control of the scheduler and the
             // world: one job, cold measured columns, and a process halt when
             // done. Overlapping harnesses contaminate the measurement.
@@ -46,6 +51,10 @@ public final class DevHarnesses {
         if (e2eGate != null) {
             NeoForge.EVENT_BUS.register(new EndToEndHarness());
             DeltaMod.LOGGER.info("Delta end-to-end dev harness enabled (gate={})", e2eGate);
+        }
+        if (agreementGate != null) {
+            NeoForge.EVENT_BUS.register(new AgreementHarness());
+            DeltaMod.LOGGER.info("Delta agreement dev harness enabled (gate={})", agreementGate);
         }
         if (benchGate != null) {
             NeoForge.EVENT_BUS.register(new BenchmarkHarness());

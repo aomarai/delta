@@ -9,6 +9,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Fill op tests (§21.3, §21.9): bulk path for inside sections, canonical
@@ -36,23 +37,31 @@ class FillOperationTest {
     }
 
     @Test
-    void registrationUsesTypeIdAndSchemaVersion() {
-        List<int[]> registered = new ArrayList<>();
+    void registrationUsesTypeIdSchemaVersionAndDeterminism() {
+        List<Object[]> registered = new ArrayList<>();
         OperationRegistry registry = new OperationRegistry() {
             @Override
-            public void register(int typeId, int schemaVersion) {
-                registered.add(new int[] {typeId, schemaVersion});
+            public void register(int typeId, int schemaVersion, Determinism determinism) {
+                registered.add(new Object[] {typeId, schemaVersion, determinism});
             }
 
             @Override
             public boolean isRegistered(int typeId) {
                 return true;
             }
+
+            @Override
+            public @Nullable Determinism determinismOf(int typeId) {
+                return registered.isEmpty() ? null : (Determinism) registered.get(0)[2];
+            }
         };
         FillOperation.register(registry);
         assertEquals(1, registered.size());
         assertEquals(FillOperation.TYPE_ID, registered.get(0)[0]);
         assertEquals(FillOperation.SCHEMA_VERSION, registered.get(0)[1]);
+        // The registry flag the §6.1 agreement check consumes (#109):
+        // fill is deterministic (§21.9 — golden-hash stable).
+        assertEquals(Determinism.DETERMINISTIC, registry.determinismOf(FillOperation.TYPE_ID));
     }
 
     @Test

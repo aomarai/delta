@@ -57,9 +57,14 @@ public final class FillOperation {
         this.seed = seed;
     }
 
-    /** Registers this op in the given registry (§data model). */
+    /**
+     * Registers this op in the given registry (§data model): deterministic
+     * — the patch depends only on (target, selection); the seed is stored
+     * for the operation record (§20.4) and identical inputs are
+     * golden-hash stable (§21.9).
+     */
     public static void register(OperationRegistry registry) {
-        registry.register(TYPE_ID, SCHEMA_VERSION);
+        registry.register(TYPE_ID, SCHEMA_VERSION, Determinism.DETERMINISTIC);
     }
 
     public BlockDescriptor target() {
