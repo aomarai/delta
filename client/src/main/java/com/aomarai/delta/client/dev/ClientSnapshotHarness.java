@@ -2,20 +2,29 @@ package com.aomarai.delta.client.dev;
 
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.client.preview.GhostMeshEngine;
+import com.aomarai.delta.client.preview.PreviewCounts;
 import com.aomarai.delta.client.preview.PreviewOverlay;
+import com.aomarai.delta.core.FillOperation;
+import com.aomarai.delta.core.Selection;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.Set;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ScreenshotEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,9 +40,11 @@ import org.slf4j.LoggerFactory;
  * harness only has to observe. Unset, every handler is a no-op.
  *
  * <p>State machine (client thread — {@link ClientTickEvent.Post} fires
- * there): wait for world ready (level + player) → settle N ticks so chunks
- * load, the {@code DELTA_DEV_PREVIEW} demo seeds and the ghost mesh job
- * completes → grab a screenshot through the vanilla
+ * there): wait for world ready (level + player), anchor the scene at the
+ * world's stored spawn with a pinned rotation (join placement is not
+ * deterministic across runs), settle N ticks so chunks load and the
+ * {@code DELTA_DEV_PREVIEW} demo seeds, wait for session convergence
+ * (mesh job queue idle + counts stable) → grab a screenshot through the vanilla
  * {@link Screenshot#grab} path (which fires {@link ScreenshotEvent}) →
  * wait for the PNG write to land (non-zero, stable size — the event
  * precedes the async write, see COLLECT) → decode-validate → copy to a
@@ -84,8 +95,25 @@ public final class ClientSnapshotHarness {
     private static final int WORLD_READY_TIMEOUT_TICKS = 2400;
     /** Chunks + demo seed + mesh submit/build after the world is ready. */
     private static final int SETTLE_TICKS = 200;
-    /** How long to wait for the demo's mesh job stats before shooting anyway. */
-    private static final int STATS_TIMEOUT_TICKS = 120;
+    /** How long to wait for convergence before shooting anyway. */
+    private static final int STATS_TIMEOUT_TICKS = 240;
+    /** Ticks of (jobId, counts) stability required before the shot. */
+    private static final int CONVERGE_TICKS = 10;
+    /**
+     * DayTime modulus the shot waits for: dayTime advances one per tick and
+     * the convergence length varies between runs, so the raw shot tick
+     * drifts and sun/cloud/water phase with it (measured 2026-12-12 —
+     * pristine runs jittered at mean 1.42/255 per pixel). Waiting for the
+     * next boundary pins the rendered phase across runs.
+     */
+    private static final long SHOT_PHASE_TICKS = 100L;
+    /**
+     * Pinned camera rotation: join yaw is not deterministic across runs
+     * (measured 2026-12-12 — two pristine fixture runs differed in
+     * viewpoint; 69% of pixels). A visual baseline needs one viewpoint.
+     */
+    private static final float CAMERA_Y_ROT = 0f;
+    private static final float CAMERA_X_ROT = 0f;
     /** GPU readback completion (ScreenshotEvent) after the grab. */
     private static final int COLLECT_TIMEOUT_TICKS = 240;
     /** PNG write stability: non-zero size unchanged for this many ticks. */
@@ -103,6 +131,10 @@ public final class ClientSnapshotHarness {
     /** Size-polling state for the COLLECT phase (client thread only). */
     private static long lastLen = -1;
     private static int stable;
+    /** Convergence state for WAIT_STATS (client thread only). */
+    private static long lastJobId = -1L;
+    private static PreviewCounts.Counts lastCounts;
+    private static int converged;
 
     private ClientSnapshotHarness() {}
 
@@ -124,9 +156,20 @@ public final class ClientSnapshotHarness {
         switch (phase) {
             case WAIT_WORLD -> {
                 if (mc.level != null && mc.player != null) {
+                    // Deterministic scene staging BEFORE anything observes
+                    // the scene: anchor the player at the world's stored
+                    // spawn and pin the rotation. Join placement itself is
+                    // not deterministic (measured 2026-12-12 — the same
+                    // pristine fixture placed the player at (-10,69,-6)
+                    // and (4,66,-6) on consecutive runs), and the demo
+                    // box is player-centered.
+                    stageDeterministicScene(mc);
                     phase = Phase.SETTLE;
                     ticks = 0;
                     LOGGER.info("Delta client smoke: world joined, settling");
+                    LOGGER.info("Delta client smoke: diag pin pos={} yaw={} pitch={}",
+                            mc.player.blockPosition().toShortString(),
+                            mc.player.getYRot(), mc.player.getXRot());
                 } else if (++ticks > WORLD_READY_TIMEOUT_TICKS) {
                     fail("world-not-ready",
                             "screen=" + (mc.screen == null ? "none"
@@ -140,17 +183,50 @@ public final class ClientSnapshotHarness {
                 }
             }
             case WAIT_STATS -> {
-                stats = PreviewOverlay.meshEngine().lastStats();
-                if (stats != null) {
-                    phase = Phase.SHOOT;
-                } else if (++ticks > STATS_TIMEOUT_TICKS) {
-                    phase = Phase.SHOOT; // shoot anyway; proof says stats=none
+                // Convergence, not a fixed budget: the shot must land after
+                // chunk delivery settles the counts (measured 2026-12-12 —
+                // unknown flickered 9<->0 between pristine runs, an
+                // unloaded-column race against the shot) and after the mesh
+                // job queue is idle. A timeout still shoots: the proof line
+                // carries the real state and the workflow's greps judge it.
+                GhostMeshEngine.JobStats s = PreviewOverlay.meshEngine().lastStats();
+                PreviewCounts.Counts c = PreviewOverlay.session().counts();
+                boolean settled = s != null && c != null
+                        && s.jobId() == lastJobId && c.equals(lastCounts);
+                if (settled) {
+                    if (++converged >= CONVERGE_TICKS
+                            && mc.level.getDayTime() % SHOT_PHASE_TICKS == 0) {
+                        stats = s;
+                        phase = Phase.SHOOT;
+                    }
+                } else {
+                    converged = 0;
+                    lastJobId = s == null ? -1L : s.jobId();
+                    lastCounts = c;
+                    if (++ticks > STATS_TIMEOUT_TICKS) {
+                        stats = s; // shoot anyway; proof says stats=none
+                        phase = Phase.SHOOT;
+                    }
                 }
             }
             case SHOOT -> {
                 capturedFile = null;
                 lastLen = -1;
                 stable = 0;
+                // Cross-run variance attribution: the shooter state and the
+                // seeded box, straight from the session.
+                FillOperation op = PreviewOverlay.session().operation();
+                LOGGER.info("Delta client smoke: diag shot pos={} yaw={} pitch={} counts={} job={}",
+                        mc.player.blockPosition().toShortString(),
+                        mc.player.getYRot(), mc.player.getXRot(),
+                        describeCounts(PreviewOverlay.session().counts()),
+                        stats == null ? "none" : "job" + stats.jobId());
+                if (op != null && op.selection() != null) {
+                    Selection sel = op.selection();
+                    LOGGER.info("Delta client smoke: diag box {} {} {} .. {} {} {}",
+                            sel.minX(), sel.minY(), sel.minZ(),
+                            sel.maxX(), sel.maxY(), sel.maxZ());
+                }
                 try {
                     // grab() expects the GAME DIRECTORY: it appends the
                     // screenshots/ subdirectory itself (mkdir in the grab
@@ -245,6 +321,73 @@ public final class ClientSnapshotHarness {
             return;
         }
         Runtime.getRuntime().halt(0);
+    }
+
+    /** Space-free changed,unknown pairs for the diag lines. */
+    private static String describeCounts(PreviewCounts.Counts c) {
+        return c == null ? "none" : c.changed() + "," + c.unknown();
+    }
+
+    /**
+     * Client-side half of the deterministic anchor: move the player to the
+     * world's stored spawn and pin the rotation, so the player-centered
+     * demo box seeds at the anchor and the camera starts there. Join
+     * placement itself varies across runs (measured 2026-12-12 — the same
+     * pristine fixture placed the player at (-10,69,-6) and (4,66,-6) on
+     * consecutive runs), and the demo box seeds from
+     * {@code player.blockPosition()}.
+     *
+     * <p>The server's copy of the player is anchored by
+     * {@link #onServerTickPost}: without that half the integrated server
+     * rubber-bands this one back to its own (varying) placement — measured
+     * 2026-12-12: a client-side setPos alone left the camera 3 blocks off
+     * the anchor at shot time.
+     */
+    private static void stageDeterministicScene(Minecraft mc) {
+        LevelData.RespawnData rd = mc.level.getRespawnData();
+        if (rd != null && rd.pos() != null) {
+            anchorPos = rd.pos();
+            mc.player.setPos(anchorPos.getX() + 0.5, anchorPos.getY(),
+                    anchorPos.getZ() + 0.5);
+            mc.player.setDeltaMovement(Vec3.ZERO);
+            LOGGER.info("Delta client smoke: diag anchor={} clientSet=true",
+                    anchorPos.toShortString());
+        } else {
+            LOGGER.warn("Delta client smoke: no respawn anchor; spawn lottery remains");
+        }
+        mc.player.setYRot(CAMERA_Y_ROT);
+        mc.player.setXRot(CAMERA_X_ROT);
+    }
+
+    /** The anchor the client pinned; consumed by the server-side half. */
+    private static BlockPos anchorPos;
+
+    /** True once the server-side anchor teleport has run (server thread). */
+    private static boolean serverAnchored;
+
+    /**
+     * Server-side half of the deterministic anchor: teleport the server's
+     * copy of the player to the same stored-spawn anchor, so no position
+     * correction pulls the client off it. {@code ServerTickEvent.Post}
+     * fires on the server thread; entity mutation stays there. Retries
+     * until login completes (the player may not be in the list yet).
+     */
+    @SubscribeEvent
+    public static void onServerTickPost(ServerTickEvent.Post event) {
+        if (serverAnchored || anchorPos == null) {
+            return; // the client pin tick has not run yet; retry next tick
+        }
+        ServerPlayer serverPlayer = event.getServer().getPlayerList().getPlayers()
+                .stream().findFirst().orElse(null);
+        if (serverPlayer == null) {
+            return; // login not complete yet; retry next tick
+        }
+        serverPlayer.teleportTo(event.getServer().overworld(),
+                anchorPos.getX() + 0.5, anchorPos.getY(), anchorPos.getZ() + 0.5,
+                Set.of(), CAMERA_Y_ROT, CAMERA_X_ROT, false);
+        serverAnchored = true;
+        LOGGER.info("Delta client smoke: diag server-anchor={} applied",
+                anchorPos.toShortString());
     }
 
     /** Space-free key:value pairs so the proof line stays greppable. */

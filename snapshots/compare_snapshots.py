@@ -54,12 +54,19 @@ SUMMARY = "snapshot-summary.json"
 HARDWARE = "hardware.txt"
 ISSUE_TITLE_PREFIX = "Nightly preview regression"
 
-# §17.14: identical CPU class ⇒ identical llvmpipe code path ⇒ rendering
-# should be pixel-exact. The tolerance only absorbs driver-level jitter
-# (a mesa bump inside the runner image between nights). A real preview
-# regression — missing ghost mesh or outline, wrong tint, HUD drift —
-# changes orders of magnitude more pixels than this.
-TOLERANCE_PCT = 0.1
+# §17.14's noise caveat, measured: identical CPU class ⇒ identical
+# llvmpipe code path, but rendered frames are not tick-exact — the
+# animated water/sky phase rides the render clock and harness
+# convergence pacing varies a few ticks between runs. Two pristine
+# local runs of the anchored harness (2026-12-12) differ in 1.74% of
+# pixels at mean 0.04/255 — phase jitter, not content. A real preview
+# regression changes orders of magnitude more: the pre-fix viewpoint
+# lottery alone moved 57-88% of pixels, and a missing ghost mesh moves
+# 5-15% (the box surface is a large frame fraction). 3.0 absorbs the
+# measured noise with headroom and still fails content regressions by
+# a wide margin; the workflow's quads/bytes greps keep structural
+# coverage independent of pixels.
+TOLERANCE_PCT = 3.0
 
 
 def pixel_diff_pct(snapshot_path, baseline_path):

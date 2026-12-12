@@ -264,6 +264,18 @@ public final class PreviewOverlay {
         if (level == null || player == null) {
             return; // world not ready yet — retried on the next frame
         }
+        if (!player.onGround()) {
+            // Join placement varies (measured 2026-12-12 on the identical
+            // fixture world: the player landed at (-10,69,-6) and (4,66,-6)
+            // on consecutive runs; readouts 1,934/9 vs 1,984/0) and the
+            // first render opportunity can catch the player mid-fall —
+            // either makes the box, and every count and pixel that
+            // depends on it, a function of frame pacing. Tick physics is
+            // deterministic, so waiting for the landing makes the demo
+            // box deterministic too (nightly-baseline precondition,
+            // §17.13/§17.14).
+            return;
+        }
         BlockPos at = player.blockPosition();
         int x = at.getX();
         int y = at.getY();
