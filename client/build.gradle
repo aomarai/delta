@@ -3,7 +3,7 @@
 
 plugins {
     id 'java-library'
-    id 'net.neoforged.gradle.userdev' version '7.1.39'
+    alias(libs.plugins.neoforged)
 }
 
 dependencies {
@@ -11,8 +11,4 @@ dependencies {
     implementation project(':adapter')
     implementation libs.neoforge
     implementation project(':network')
-}
-
-tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'
 }

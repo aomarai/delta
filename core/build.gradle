@@ -29,11 +29,6 @@ dependencies {
     benchmarkImplementation libs.junit
 }
 
-// Gradle discovers Jupiter tests only through the JUnit Platform.
-tasks.withType(Test).configureEach {
-    useJUnitPlatform()
-}
-
 // PIT mutation testing — local gate, intentionally NOT in CI (runs are too
 // slow for PR checks; see AGENTS.md). Injects bytecode mutants into core
 // and reports the kill rate. Measured, not gated: the gated number is line
@@ -106,7 +101,6 @@ tasks.register('boundaryCheck') {
 }
 
 tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'
     // Nullness enforcement (§28.2, issue #17): core packages are @NullMarked
     // (JSpecify); NullAway fails compilation at ERROR severity on violations.
     options.errorprone {

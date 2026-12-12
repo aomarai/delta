@@ -1,0 +1,23 @@
+# Shared Gradle job environment (#91): the pinned-SHA checkout + JDK 21
+# (temurin) + Gradle cache triplet every Gradle job in pr-checks.yml and
+# nightly-benchmark.yml used to repeat byte-identically. Job names in the
+# workflows stay byte-identical — branch protection keys required contexts
+# on job names; only the steps are shared here.
+name: gradle-env
+description: Checkout + JDK 21 (temurin) + Gradle cache — the shared pinned-SHA triplet.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+        restore-keys: |
+          ${{ runner.os }}-gradle-
