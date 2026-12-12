@@ -39,6 +39,12 @@ public class DeltaMod {
         // delta-common.toml are read at request time (#47), so tuning them
         // needs no code change.
         modContainer.registerConfig(ModConfig.Type.COMMON, DeltaConfig.SPEC, "delta-common.toml");
+        // CLIENT config (§26.2): the preview mesh budgets and quality
+        // ceiling (§5.2/§5.4, #106) — loaded on client distributions only;
+        // a dedicated server never reads delta-client.toml (the E2E server
+        // run proves the registration is harmless server-side).
+        modContainer.registerConfig(ModConfig.Type.CLIENT, DeltaClientConfig.SPEC,
+                "delta-client.toml");
         modEventBus.addListener(this::commonSetup);
 
         // Register for server/game events we respond to directly (this class
