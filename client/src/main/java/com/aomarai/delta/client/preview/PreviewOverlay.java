@@ -50,10 +50,9 @@ public final class PreviewOverlay {
     static final int OUTLINE_COLOR = 0xFF38B6FF;
 
     /**
-     * Lang key for the HUD readout (§22.7: resolved client-side). The lang
-     * entry intentionally ships with the #108 client lang packaging — until
-     * then the dev HUD shows the key path verbatim; a duplicate
-     * namespace+locale lang file across modules is deliberately not added.
+     * Lang key for the HUD readout (§22.7: resolved client-side). The entry
+     * lives in the client module's lang file (#108) — lang ships with
+     * {@code :client}, the module that renders it.
      */
     static final String READOUT_KEY = "delta.preview.readout";
 
