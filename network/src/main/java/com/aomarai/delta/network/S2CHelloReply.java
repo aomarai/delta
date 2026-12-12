@@ -1,6 +1,6 @@
 package com.aomarai.delta.network;
 
-import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.DeltaIds;
 import java.util.Optional;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -18,7 +18,10 @@ public record S2CHelloReply(
         Optional<RejectReason> rejectReason) implements CustomPacketPayload {
 
     public static final Type<S2CHelloReply> TYPE =
-            new Type<>(Identifier.fromNamespaceAndPath(DeltaMod.MODID, "s2c_hello_reply"));
+            new Type<>(Identifier.fromNamespaceAndPath(DeltaIds.MODID, "s2c_hello_reply"));
+
+    /** Cached for the decode path — {@code values()} clones per call (AGENTS.md L74). */
+    private static final RejectReason[] REJECT_REASONS = RejectReason.values();
 
     public static final StreamCodec<FriendlyByteBuf, S2CHelloReply> CODEC = StreamCodec.of(
             (buf, msg) -> {
@@ -32,7 +35,7 @@ public record S2CHelloReply(
                 boolean accepted = buf.readBoolean();
                 boolean hasReason = buf.readBoolean();
                 Optional<RejectReason> reason =
-                        hasReason ? Optional.of(Wire.readEnum(buf, RejectReason.class)) : Optional.empty();
+                        hasReason ? Optional.of(Wire.readEnum(buf, REJECT_REASONS)) : Optional.empty();
                 return new S2CHelloReply(protocolVersion, accepted, reason);
             });
 

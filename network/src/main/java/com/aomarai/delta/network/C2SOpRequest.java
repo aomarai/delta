@@ -1,6 +1,6 @@
 package com.aomarai.delta.network;
 
-import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.DeltaIds;
 import com.aomarai.delta.core.Selection;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -52,7 +52,7 @@ public record C2SOpRequest(
     public static final int FLAG_MALFORMED = 8;
 
     public static final Type<C2SOpRequest> TYPE =
-            new Type<>(Identifier.fromNamespaceAndPath(DeltaMod.MODID, "c2s_op_request"));
+            new Type<>(Identifier.fromNamespaceAndPath(DeltaIds.MODID, "c2s_op_request"));
 
     public static final StreamCodec<FriendlyByteBuf, C2SOpRequest> CODEC = StreamCodec.of(
             (buf, msg) -> {

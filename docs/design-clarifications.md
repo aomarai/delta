@@ -263,6 +263,27 @@ is revised, entries fold into it and are removed here.
   release hook as completion and failure. Shared column tickets are refcounted, so a cancelled
   job releases only its own shares."
 
+## CL-10 — S2COpRejected's derivable key strings stay on the wire until the first protocol bump (§20.5, §22.7)
+
+- **Design text:** §20.5 makes the typed `ErrorCode` the rejection channel, and §22.7 requires
+  player-facing text to travel as translation keys resolved client-side in the client's locale.
+- **Gap:** `S2COpRejected` also carries `userMessage` and `hint` strings. They are keys
+  (`delta.op_rejected.<CODE>` / `delta.op_hint.<CODE>`, composed server-side by
+  `DeltaMessages`), but they are fully derivable from the `ErrorCode` already on the wire —
+  redundant bytes on every rejection, and a second place the key layout can drift. The payload
+  javadoc already documents the strings as keys-only (§22.7).
+- **What went wrong:** The #89 network cleanup (audit) flagged the duplication while removing
+  the module cycle. Trimming the fields is a breaking wire-format change: schema, codec, and
+  every consumer shift at once, and `PROTOCOL_VERSION` must bump (§6.1).
+- **Resolved contract (deferred):** The fields stay until the first protocol bump — M5, whose
+  client is the first real consumer of rejections, lands against the trimmed payload. No client
+  exists before M5, so nothing in-repo breaks in the interim.
+- **Implementation:** `S2COpRejected` (`network`); server-side composition via
+  `DeltaMessages.messageKey`/`hintKey` at the reject paths (`OpPipeline`, `OpAdmission`,
+  `EditCommands`).
+- **Suggested design text (§20.5):** "Rejections carry the typed ErrorCode only; player-facing
+  text is resolved client-side from lang keys derived from the code."
+
 ## CL-11 — Non-player command sources keep console trust and the console label until M8 (§19.5, §25.3)
 
 - **Design text:** §19.5 defines the `/edit` command tree as runnable from the server console —
@@ -289,8 +310,8 @@ is revised, entries fold into it and are removed here.
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1, CL-4, CL-6, CL-7, CL-8 and CL-11 deliberately carry no ADR:** they clarify existing
-  design text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10, §21.15/§21.13 and
-  §19.5/§25.3 milestone scopes respectively) rather than choosing between alternatives — ADRs
-  record *new decisions* per AGENTS.md. If a future milestone revisits any of these policies,
-  the revisit gets an ADR.
+- **CL-1, CL-4, CL-6, CL-7, CL-8, CL-10 and CL-11 deliberately carry no ADR:** they clarify
+  existing design text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10, §21.15/§21.13,
+  §20.5/§22.7 and §19.5/§25.3 milestone scopes respectively) rather than choosing between
+  alternatives — ADRs record *new decisions* per AGENTS.md. If a future milestone revisits any
+  of these policies, the revisit gets an ADR.
