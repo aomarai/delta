@@ -6,6 +6,7 @@ import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.PatchHash;
 import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpCompleted;
@@ -215,8 +216,11 @@ final class OpJob {
             finished = true; // terminal: mark done before replying so a
             // failed send can never strand the job slot (§4.1).
             recordHistory();
+            // §6.1 dev-build agreement: one digest per job at the terminal
+            // reply — serialize + SHA-256 is a one-shot cost, never per tick.
             reply.accept(new S2COpCompleted(DeltaProtocol.PROTOCOL_VERSION, requestId,
-                    blocksDone, (System.nanoTime() - startNanos) / 1_000_000L));
+                    blocksDone, (System.nanoTime() - startNanos) / 1_000_000L,
+                    PatchHash.hexOf(patch)));
         } catch (DeltaException e) {
             DeltaMod.LOGGER.warn("Delta op failed mid-apply: requestId={} code={} reason={}",
                     requestId, e.code(), e.getMessage());

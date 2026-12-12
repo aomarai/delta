@@ -121,17 +121,13 @@ class PayloadCodecTest {
     }
 
     @Test
-    void opRejectedRoundTripsWithHint() {
-        S2COpRejected rejected = new S2COpRejected(1, 9L, ErrorCode.E_MALFORMED, "bad request",
-                Optional.of("shrink the selection"));
+    void opRejectedRoundTrips() {
+        // Protocol v3 (§6.1 CL-10): the typed code IS the payload — no
+        // derivable strings travel on the wire.
+        S2COpRejected rejected = new S2COpRejected(1, 9L, ErrorCode.E_MALFORMED);
         assertEquals(rejected, roundTrip(S2COpRejected.CODEC, rejected));
-    }
-
-    @Test
-    void opRejectedRoundTripsWithoutHint() {
-        S2COpRejected rejected = new S2COpRejected(1, 9L, ErrorCode.E_VERSION, "version",
-                Optional.empty());
-        assertEquals(rejected, roundTrip(S2COpRejected.CODEC, rejected));
+        S2COpRejected version = new S2COpRejected(2, 11L, ErrorCode.E_VERSION);
+        assertEquals(version, roundTrip(S2COpRejected.CODEC, version));
     }
 
     @Test
@@ -142,7 +138,9 @@ class PayloadCodecTest {
 
     @Test
     void opCompletedRoundTrips() {
-        S2COpCompleted completed = new S2COpCompleted(1, 42L, 512L, 1234L);
+        // patchHash: hex SHA-256 of the committed patch's bytes (§21.9, #107)
+        String hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        S2COpCompleted completed = new S2COpCompleted(1, 42L, 512L, 1234L, hash);
         assertEquals(completed, roundTrip(S2COpCompleted.CODEC, completed));
     }
 }

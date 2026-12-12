@@ -482,8 +482,16 @@ public final class EditCommands {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "completed",
                     completed.blocksChanged(), completed.elapsedMillis()), false);
         } else if (reply instanceof S2COpRejected rejected) {
-            source.sendFailure(Component.translatable(rejected.userMessage()));
-            rejected.hint().ifPresent(hint -> source.sendFailure(Component.translatable(hint)));
+            // Protocol v3 (§6.1 CL-10): the wire carries the typed code
+            // only; the keys derive from it here at render time (§22.7) —
+            // the same DeltaMessages layout the server-side Rejection
+            // composes, one source, no drift.
+            source.sendFailure(Component.translatable(
+                    DeltaMessages.messageKey(rejected.errorCode())));
+            String hintKey = DeltaMessages.hintKey(rejected.errorCode());
+            if (hintKey != null) {
+                source.sendFailure(Component.translatable(hintKey));
+            }
         }
     }
 
