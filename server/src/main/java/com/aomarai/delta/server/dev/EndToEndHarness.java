@@ -318,75 +318,40 @@ public final class EndToEndHarness {
                 // wait for the scheduler to drain before verifying. The
                 // completed notification fires inside the job's final
                 // advance, so a drained scheduler implies it was sent.
-                if (OpScheduler.activeCount() != 0) {
-                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
-                        fail("op fill job still active after " + waitTicks + " ticks");
-                        phase = HALT_PHASE;
-                    }
-                } else {
-                    waitTicks = 0;
-                    phase = verifyOpLeg() ? 2 : HALT_PHASE;
-                }
+                if (!drained("op fill job")) return;
+                phase = verifyOpLeg() ? 2 : HALT_PHASE;
             }
             case 2 -> {
-                if (OpScheduler.activeCount() != 0) {
-                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
-                        fail("undo fill job still active after " + waitTicks + " ticks");
-                        phase = HALT_PHASE;
-                    }
-                } else {
-                    waitTicks = 0;
-                    phase = verifyFill1() ? 3 : HALT_PHASE;
-                }
+                if (!drained("undo fill job")) return;
+                phase = verifyFill1() ? 3 : HALT_PHASE;
             }
             case 3 -> {
-                if (OpScheduler.activeCount() != 0) {
-                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
-                        fail("undo job still active after " + waitTicks + " ticks");
-                        phase = HALT_PHASE;
-                    }
-                } else {
-                    waitTicks = 0;
-                    phase = verifyUndoRestore("first") && verifyUndoKeys() && dispatchFill2()
-                            ? 4 : HALT_PHASE;
-                }
+                if (!drained("undo job")) return;
+                phase = verifyUndoRestore("first") && verifyUndoKeys() && dispatchFill2()
+                        ? 4 : HALT_PHASE;
             }
             case 4 -> {
-                if (OpScheduler.activeCount() != 0) {
-                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
-                        fail("second fill job still active after " + waitTicks + " ticks");
-                        phase = HALT_PHASE;
-                    }
-                } else {
-                    waitTicks = 0;
-                    phase = verifySecondFill() && conflictLeg() ? 5 : HALT_PHASE;
-                }
+                if (!drained("second fill job")) return;
+                phase = verifySecondFill() && conflictLeg() ? 5 : HALT_PHASE;
             }
             case 5 -> {
-                if (OpScheduler.activeCount() != 0) {
-                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
-                        fail("retry undo job still active after " + waitTicks + " ticks");
-                        phase = HALT_PHASE;
-                    }
+                if (!drained("retry undo job")) return;
+                verifyUndoRestore("retry");
+                verifyRetryKeys();
+                emptyProbe();
+                // #69 park-leg precondition: the column must be COLD at
+                // dispatch — beyond the natural load distance and never
+                // preloaded — so only the ticket path can make it FULL.
+                // OpJob holds no synchronous load call at all, which
+                // makes the completion below proof of park-and-resume.
+                if (level.getChunkSource().getChunkNow(PARK_CHUNK_X, PARK_CHUNK_Z) != null) {
+                    fail("park leg precondition: column (" + PARK_CHUNK_X + ", "
+                            + PARK_CHUNK_Z + ") unexpectedly loaded before dispatch");
+                    phase = HALT_PHASE;
                 } else {
-                    waitTicks = 0;
-                    verifyUndoRestore("retry");
-                    verifyRetryKeys();
-                    emptyProbe();
-                    // #69 park-leg precondition: the column must be COLD at
-                    // dispatch — beyond the natural load distance and never
-                    // preloaded — so only the ticket path can make it FULL.
-                    // OpJob holds no synchronous load call at all, which
-                    // makes the completion below proof of park-and-resume.
-                    if (level.getChunkSource().getChunkNow(PARK_CHUNK_X, PARK_CHUNK_Z) != null) {
-                        fail("park leg precondition: column (" + PARK_CHUNK_X + ", "
-                                + PARK_CHUNK_Z + ") unexpectedly loaded before dispatch");
-                        phase = HALT_PHASE;
-                    } else {
-                        // #69: the park leg dispatches last — every earlier job
-                        // has drained, so the fresh-column fill runs alone.
-                        phase = dispatchParkFill() ? 6 : HALT_PHASE;
-                    }
+                    // #69: the park leg dispatches last — every earlier job
+                    // has drained, so the fresh-column fill runs alone.
+                    phase = dispatchParkFill() ? 6 : HALT_PHASE;
                 }
             }
             case 6 -> {
@@ -397,16 +362,9 @@ public final class EndToEndHarness {
                 // a park that never resumes fails the job with the typed
                 // E_UNLOADED after the timeout instead of completing (the
                 // wait budget is 10 s, above the 5 s park timeout).
-                if (OpScheduler.activeCount() != 0) {
-                    if (++waitTicks > WAIT_TIMEOUT_TICKS) {
-                        fail("park fill job still active after " + waitTicks + " ticks");
-                        phase = HALT_PHASE;
-                    }
-                } else {
-                    waitTicks = 0;
-                    verifyParkLeg();
-                    phase = HALT_PHASE;
-                }
+                if (!drained("park fill job")) return;
+                verifyParkLeg();
+                phase = HALT_PHASE;
             }
             default -> {
                 // One extra tick so the run's log lines land and the tick
@@ -873,6 +831,24 @@ public final class EndToEndHarness {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         NbtIo.write(tag, new DataOutputStream(out));
         return out.toByteArray();
+    }
+
+    /**
+     * Drain-wait skeleton shared by the six job phases (#88): true once the
+     * scheduler is drained (waitTicks reset). On timeout it records the
+     * failure under the phase's label, moves to the halt phase and returns
+     * false — the caller returns; the halt phase logs the FAIL line.
+     */
+    private boolean drained(String what) {
+        if (OpScheduler.activeCount() != 0) {
+            if (++waitTicks > WAIT_TIMEOUT_TICKS) {
+                fail(what + " still active after " + waitTicks + " ticks");
+                phase = HALT_PHASE;
+            }
+            return false;
+        }
+        waitTicks = 0;
+        return true;
     }
 
     /** Records the first failure; the halt phase logs the FAIL line. */
