@@ -40,8 +40,8 @@ import org.slf4j.Logger;
  *
  * <p>The box (x,z 4..35, y −59..−28) is entirely stone/bedrock underground
  * in a fresh world, so every cell changes — exercising the write + fix-up
- * paths rather than the skip path. Termination follows ApplyPathSpike's
- * documented pattern: {@code Runtime.halt} without shutdown hooks
+ * paths rather than the skip path. Termination follows the halt pattern
+ * Spike B established: {@code Runtime.halt} without shutdown hooks
  * (stopServer() hangs the dev server; System.exit deadlocks NeoForge
  * shutdown hooks holding port 25565 and world/session.lock). World
  * persistence is irrelevant for a proof run.
@@ -94,7 +94,7 @@ public final class FillApplyHarness {
             }
             default -> {
                 // One extra tick so the run's log lines land and the tick
-                // completes before halting (ApplyPathSpike's documented
+                // completes before halting (Spike B's documented
                 // shutdown-deadlock rationale).
                 Runtime.getRuntime().halt(ok ? 0 : 1);
             }

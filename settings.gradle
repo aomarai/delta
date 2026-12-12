@@ -9,7 +9,4 @@ plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
 
-// ':benchmarks' is the JMH spike/benchmark module (§18.7/§31.9): in-repo by
-// decision, NOT a dependency of any shipped artifact (recorded in
-// docs/spikes/spike-a-core-compute.md).
-include ':core', ':adapter', ':server', ':client', ':network', ':benchmarks'
+include ':core', ':adapter', ':server', ':client', ':network'
