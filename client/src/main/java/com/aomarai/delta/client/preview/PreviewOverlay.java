@@ -7,6 +7,8 @@ import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.Selection;
+import java.text.NumberFormat;
+import java.util.Locale;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -125,8 +127,23 @@ public final class PreviewOverlay {
         GuiGraphics gui = event.getGuiGraphics();
         Font font = Minecraft.getInstance().font;
         Component text = Component.translatable(
-                READOUT_KEY, counts.changed(), counts.unknown());
+                READOUT_KEY, formatCount(counts.changed()), formatCount(counts.unknown()));
         gui.drawString(font, text, 8, 8, 0xFFFFFFFF, true);
+    }
+
+    /**
+     * Locale-formats a count for the HUD readout (§22.7: "number and unit
+     * formatting follows the player's locale"). Vanilla renders non-Component
+     * translatable arguments with plain {@code Object.toString()} — no
+     * NumberFormat in the chat argument path — so raw longs would show
+     * ungrouped digits in every locale. Grouping per the player's selected
+     * language keeps the lang file's %s style; the per-draw formatter is
+     * bounded by the HUD, not by patch size (AGENTS L74).
+     */
+    private static String formatCount(long count) {
+        String tag = Minecraft.getInstance().getLanguageManager().getSelected();
+        return NumberFormat.getInstance(Locale.forLanguageTag(tag.replace('_', '-')))
+                .format(count);
     }
 
     /**
