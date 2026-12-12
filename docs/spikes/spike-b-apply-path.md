@@ -10,6 +10,10 @@ NeoForge 21.11.48 dedicated dev server (`:adapter:runServer`), world seed
 fixed via `level-seed=123456`, `level-type=normal`, `generate-structures=true`.
 One run per variant; no confidence intervals (single-sample spike).
 
+**Note (#90):** the harness described below (`ApplyPathSpike`, gated by `delta.spike.b`/
+`DELTA_SPIKE_B`) was removed with the completed spike — this document is the historical
+record of how the measurement was run, not runnable instructions.
+
 ## Harness
 
 - Location: `adapter/src/main/java/com/aomarai/delta/spike/ApplyPathSpike.java`
