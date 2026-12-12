@@ -76,6 +76,22 @@ runs {
     }
 }
 
+// FML's InDevFolderLocator serves every MOD_CLASSES directory as part of
+// the mod's virtual jar (JarContents.ofPaths) — classes AND resources — and
+// NeoGradle's own MOD_CLASSES convention pairs each source set's
+// resourcesDir with its classesDirs. Sibling entries must do the same:
+// without a module's resourcesDir its assets never reach the dev run's mod
+// container — :client's lang file (#108) would render raw keys in runClient.
+// The source-tree check is configuration-time stable; the output directory
+// is populated by processResources before the run launches.
+def siblingOutputDirs = { proj ->
+    def dirs = proj.sourceSets.main.output.classesDirs.files.toList()
+    if (proj.file('src/main/resources').exists()) {
+        dirs.add(proj.sourceSets.main.output.resourcesDir)
+    }
+    dirs
+}
+
 // FML's dev discovery groups MOD_CLASSES entries by key and merges every
 // entry sharing a key into ONE virtual jar. Appending the sibling modules'
 // output directories under this project's key packs their classes into the
@@ -86,9 +102,9 @@ runs {
 // plugin applied, i.e. before this script body), so this put lands last.
 // Client-only classes join the client run alone (§hard rule 2).
 project.afterEvaluate {
-    def networkDirs = project(':network').sourceSets.main.output.classesDirs.files
-    def clientDirs = project(':client').sourceSets.main.output.classesDirs.files
-    def serverDirs = project(':server').sourceSets.main.output.classesDirs.files
+    def networkDirs = siblingOutputDirs(project(':network'))
+    def clientDirs = siblingOutputDirs(project(':client'))
+    def serverDirs = siblingOutputDirs(project(':server'))
     runs.each { run ->
         def current = run.environmentVariables.get().get('MOD_CLASSES')
         if (current == null) {
