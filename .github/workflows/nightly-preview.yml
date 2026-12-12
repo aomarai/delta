@@ -1,0 +1,25 @@
+name: Nightly Preview
+
+# Skeleton registration: GitHub only resolves workflow_dispatch against
+# workflows registered on the default branch, so this file must exist on
+# main before any feature-branch dispatch can run. The real lane (client
+# smoke + committed-baseline compare, #110) replaces this file with PR
+# #121 and runs its first recording dispatch from that branch.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-preview
+  cancel-in-progress: false
+
+jobs:
+  placeholder:
+    name: Placeholder
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "nightly-preview skeleton — real lane lands with PR #121 (#110)"
