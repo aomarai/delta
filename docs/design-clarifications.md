@@ -263,6 +263,27 @@ is revised, entries fold into it and are removed here.
   release hook as completion and failure. Shared column tickets are refcounted, so a cancelled
   job releases only its own shares."
 
+## CL-9 — The standalone palette wire format is removed; §20.2's concept is realized by SectionDelta (§20.2, M1)
+
+- **Design text:** §20.2 ("Block state descriptors and the session palette") realizes the
+  palette as a small local palette per section delta, backed by the global descriptor
+  table; the M1 core list (design L796) names "block palette" among its deliverables.
+- **Gap:** The M1 list produced `BlockPalette` — a standalone open-addressing state-id
+  table with its own MAGIC/CRC wire framing (252 lines). By M4 it had zero production
+  consumers: the §20.2 concept is realized inside `SectionDelta` local palettes plus the
+  global `BlockDescriptor` table, and no section encoding references a standalone palette
+  class. The sibling dead surface `PatchSink` (zero implementations; the server applies
+  patches directly through `OpJob`) shared the same fate.
+- **What went wrong:** The audit (#83) found both files referenced only by their own test
+  (BlockPalette) or not at all (PatchSink) — dead surface shipping in `:core` for three
+  milestones.
+- **Resolved contract:** `BlockPalette`, `BlockPaletteTest` and `PatchSink` are deleted.
+  The §20.2 concept stands as written — section-local palettes carry the per-section state
+  set and the global descriptor table carries identity. If a future milestone needs a
+  standalone palette wire format (schematics, world-gen export), reintroduce it per §20.2;
+  the design text is unchanged.
+- **Implementation:** deletions in `core` (#83).
+
 ## CL-10 — S2COpRejected's derivable key strings stay on the wire until the first protocol bump (§20.5, §22.7)
 
 - **Design text:** §20.5 makes the typed `ErrorCode` the rejection channel, and §22.7 requires
@@ -310,8 +331,8 @@ is revised, entries fold into it and are removed here.
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1, CL-4, CL-6, CL-7, CL-8, CL-10 and CL-11 deliberately carry no ADR:** they clarify
+- **CL-1, CL-4, CL-6, CL-7, CL-8, CL-9, CL-10 and CL-11 deliberately carry no ADR:** they clarify
   existing design text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10, §21.15/§21.13,
-  §20.5/§22.7 and §19.5/§25.3 milestone scopes respectively) rather than choosing between
+  §20.2/M1, §20.5/§22.7 and §19.5/§25.3 milestone scopes respectively) rather than choosing between
   alternatives — ADRs record *new decisions* per AGENTS.md. If a future milestone revisits any
   of these policies, the revisit gets an ADR.
