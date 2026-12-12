@@ -217,7 +217,8 @@ final class OpJob {
             // failed send can never strand the job slot (§4.1).
             recordHistory();
             // §6.1 dev-build agreement: one digest per job at the terminal
-            // reply — serialize + SHA-256 is a one-shot cost, never per tick.
+            // reply — PatchHash.hexOf streams the body through SHA-256 with
+            // no full-size copy (AGENTS L74), one-shot, never per tick.
             reply.accept(new S2COpCompleted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     blocksDone, (System.nanoTime() - startNanos) / 1_000_000L,
                     PatchHash.hexOf(patch)));

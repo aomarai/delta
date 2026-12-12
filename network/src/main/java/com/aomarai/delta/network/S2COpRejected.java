@@ -13,7 +13,10 @@ import net.minecraft.resources.Identifier;
  * player-facing translation keys ({@code delta.op_rejected.<code>} /
  * {@code delta.op_hint.<code>}) are fully derivable from the code and
  * resolved client-side in the client's locale (§22.7) — no strings
- * travel on the wire, so the key layout cannot drift.
+ * travel on the wire, so the key layout cannot drift. The command channel
+ * renders the derived keys server-side ({@code EditCommands}); the network
+ * channel's player-facing display lands with the M6 editor UI — until then
+ * {@code S2COpsLogger} keeps dev runs observable.
  */
 public record S2COpRejected(
         int protocolVersion,
