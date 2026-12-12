@@ -2,7 +2,7 @@
 
 plugins {
     id 'java-library'
-    id 'net.neoforged.gradle.userdev' version '7.1.39'
+    alias(libs.plugins.neoforged)
 }
 
 dependencies {
@@ -14,14 +14,8 @@ dependencies {
     testRuntimeOnly libs.junitLauncher
 }
 
-tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'
-}
-
-// Gradle discovers Jupiter tests only through the JUnit Platform. The
-// schema-snapshot regeneration switch (#43) is forwarded from the Gradle
+// The schema-snapshot regeneration switch (#43) is forwarded from the Gradle
 // command line: ./gradlew :network:test -Ddelta.schema.update=true
 tasks.withType(Test).configureEach {
-    useJUnitPlatform()
     systemProperty 'delta.schema.update', System.getProperty('delta.schema.update', 'false')
 }

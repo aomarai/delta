@@ -1,0 +1,24 @@
+# Shared Gradle job environment (#91): the JDK 21 (temurin) + Gradle cache
+# steps every Gradle job in pr-checks.yml and nightly-benchmark.yml used to
+# repeat byte-identically. Callers MUST run actions/checkout first: a local
+# action resolves from the workspace, so the checkout that puts the files
+# there cannot live inside this action. The pinned checkout line stays in the
+# workflows; job names remain byte-identical — branch protection keys
+# required contexts on job names; only the steps are shared here.
+name: gradle-env
+description: JDK 21 (temurin) + Gradle cache — shared pinned setup; run actions/checkout first.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**.toml', 'gradle.properties', 'gradlew') }}
+        restore-keys: |
+          ${{ runner.os }}-gradle-

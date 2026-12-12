@@ -3,7 +3,7 @@
 
 plugins {
     id 'java-library'
-    id 'net.neoforged.gradle.userdev' version '7.1.39'
+    alias(libs.plugins.neoforged)
 }
 
 dependencies {
@@ -17,13 +17,4 @@ dependencies {
     // and tested without a game runtime (§20.5).
     testImplementation libs.junit
     testRuntimeOnly libs.junitLauncher
-}
-
-tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'
-}
-
-// Gradle discovers Jupiter tests only through the JUnit Platform.
-tasks.withType(Test).configureEach {
-    useJUnitPlatform()
 }

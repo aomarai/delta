@@ -3,7 +3,7 @@
 
 plugins {
     id 'java-library'
-    id 'net.neoforged.gradle.userdev' version '7.1.39'
+    alias(libs.plugins.neoforged)
 }
 
 // The afterEvaluate block below reads sibling modules' source sets, so they
@@ -130,8 +130,4 @@ tasks.withType(ProcessResources).configureEach {
     filesMatching(['META-INF/neoforge.mods.toml']) {
         expand replaceProperties
     }
-}
-
-tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'
 }

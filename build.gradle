@@ -11,6 +11,9 @@ plugins {
     // Mutation testing (PIT), applied in core only — local quality gate,
     // intentionally not wired into CI (full runs are too slow for PR checks).
     alias(libs.plugins.pitest) apply false
+    // NeoGradle userdev (§12) — applied per-module (adapter/client/network/
+    // server); the catalog pins the version so it lives in one place (#91).
+    alias(libs.plugins.neoforged) apply false
 }
 
 tasks.named('wrapper', Wrapper).configure {
@@ -34,6 +37,17 @@ subprojects {
         java {
             toolchain.languageVersion = JavaLanguageVersion.of(21)
         }
+    }
+
+    // Shared compiler/test configuration (#91): UTF-8 sources everywhere and
+    // the JUnit platform for every module's test tasks — previously repeated
+    // per module.
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+    }
+
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
     }
 
     apply plugin: 'com.diffplug.spotless'
