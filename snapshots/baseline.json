@@ -1,0 +1,8 @@
+{
+  "subject": "DELTA_DEV_PREVIEW demo on world delta-nightly (seed 123456): 16x4x16 stone box at world spawn (0,68,0) — outline slice (#105) + ghost mesh (#106) + HUD readout 1,024 changed / 0 unknown; anchored player, pinned camera (yaw 0, pitch 0), dayTime-phase-quantized shot",
+  "recorded": "2026-12-12",
+  "hardware": {
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+  },
+  "dimensions": [854, 480]
+}
