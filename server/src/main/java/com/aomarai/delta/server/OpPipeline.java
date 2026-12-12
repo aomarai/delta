@@ -12,7 +12,6 @@ import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpRejected;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -185,14 +184,13 @@ public final class OpPipeline {
     }
 
     /**
-     * Builds the typed rejection reply (§22.6 catalog + §22.7 keys) and
-     * counts it toward the §26.4 rejection metric (#68).
+     * Builds the typed rejection reply (§22.6 catalog; protocol v3 carries
+     * the code only — §22.7 keys derive from it client-side) and counts it
+     * toward the §26.4 rejection metric (#68).
      */
     static void reject(Consumer<CustomPacketPayload> reply, long requestId,
             ErrorCode code) {
         TickMetrics.INSTANCE.recordRejection(code);
-        reply.accept(new S2COpRejected(DeltaProtocol.PROTOCOL_VERSION, requestId, code,
-                DeltaMessages.messageKey(code),
-                Optional.ofNullable(DeltaMessages.hintKey(code))));
+        reply.accept(new S2COpRejected(DeltaProtocol.PROTOCOL_VERSION, requestId, code));
     }
 }

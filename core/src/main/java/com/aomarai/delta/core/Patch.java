@@ -221,21 +221,31 @@ public final class Patch {
     public byte[] serialize() {
         ByteArrayOutputStream body = new ByteArrayOutputStream(
                 64 + descriptorTable.length * 32 + sections.length * 64);
-        FormatIO.writeInt(body, MAGIC);
-        FormatIO.writeInt(body, FORMAT_VERSION);
-        FormatIO.writeInt(body, 0); // flags: none defined in v1
-        FormatIO.writeInt(body, 0); // data version: world-format independent
-        FormatIO.writeInt(body, sections.length);
-        FormatIO.writeInt(body, 0); // block-entity count: BE policy is M6
-        FormatIO.writeInt(body, descriptorTable.length);
-        FormatIO.writeInt(body, 0); // metadata length: deferred
+        writeBody(body);
+        return FormatIO.withCrcFooter(body.toByteArray());
+    }
+
+    /**
+     * Writes the §20.3 body — header, descriptor table, sections — to
+     * {@code out}. Package-visible so {@link PatchHash} can stream the
+     * same bytes through a digest without materializing the payload; the
+     * golden fixtures pin the resulting {@link #serialize()} bytes.
+     */
+    void writeBody(ByteArrayOutputStream out) {
+        FormatIO.writeInt(out, MAGIC);
+        FormatIO.writeInt(out, FORMAT_VERSION);
+        FormatIO.writeInt(out, 0); // flags: none defined in v1
+        FormatIO.writeInt(out, 0); // data version: world-format independent
+        FormatIO.writeInt(out, sections.length);
+        FormatIO.writeInt(out, 0); // block-entity count: BE policy is M6
+        FormatIO.writeInt(out, descriptorTable.length);
+        FormatIO.writeInt(out, 0); // metadata length: deferred
         for (BlockDescriptor d : descriptorTable) {
-            writeDescriptor(body, d);
+            writeDescriptor(out, d);
         }
         for (SectionDelta s : sections) {
-            writeSection(body, s);
+            writeSection(out, s);
         }
-        return FormatIO.withCrcFooter(body.toByteArray());
     }
 
     private static void writeDescriptor(ByteArrayOutputStream out, BlockDescriptor d) {

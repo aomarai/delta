@@ -140,11 +140,11 @@ public final class OpAdmission {
             Limits limits) {}
 
     /**
-     * Why a request was refused (§22.6): the typed code plus the
-     * player-facing translation keys. {@code hintKey} is null when the code
-     * has no standard hint ({@link DeltaMessages#hintKey}).
+     * Why a request was refused (§22.6): the typed code alone. Player-facing
+     * keys derive from it at the render sites ({@link DeltaMessages}, §22.7;
+     * CL-10 protocol v3 stores nothing composed).
      */
-    public record Rejection(ErrorCode code, String userMessageKey, String hintKey) {}
+    public record Rejection(ErrorCode code) {}
 
     private OpAdmission() {}
 
@@ -239,6 +239,6 @@ public final class OpAdmission {
     }
 
     private static Rejection reject(ErrorCode code) {
-        return new Rejection(code, DeltaMessages.messageKey(code), DeltaMessages.hintKey(code));
+        return new Rejection(code);
     }
 }

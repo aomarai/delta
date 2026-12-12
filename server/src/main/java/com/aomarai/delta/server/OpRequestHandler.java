@@ -40,8 +40,9 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
  *
  * <p>Everything the decision needs is gathered BEFORE any reply or job
  * slot: bounds, permissions and world geometry are checked before
- * allocation or queueing (§hard rule 4), and the rejection payload carries
- * translation keys, never concatenated text (§22.7).
+ * allocation or queueing (§hard rule 4), and the rejection wire payload
+ * carries the typed code only — player-facing keys derive from it
+ * client-side (§22.7, §6.1 CL-10 protocol v3).
  */
 public final class OpRequestHandler {
 
@@ -204,8 +205,9 @@ public final class OpRequestHandler {
         // §26.4 rejection metric (#68): the admission funnel counts here,
         // the post-acceptance funnel counts in OpPipeline.reject.
         TickMetrics.INSTANCE.recordRejection(rejection.code());
+        // Protocol v3 (§6.1 CL-10): the wire carries the typed code only;
+        // the player-facing keys derive from it client-side (§22.7).
         context.reply(new S2COpRejected(DeltaProtocol.PROTOCOL_VERSION, payload.requestId(),
-                rejection.code(), rejection.userMessageKey(),
-                Optional.ofNullable(rejection.hintKey())));
+                rejection.code()));
     }
 }

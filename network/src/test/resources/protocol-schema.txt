@@ -1,6 +1,6 @@
 # Delta wire protocol schema snapshot. Generated from DeltaPayloads.PAYLOADS;
 # regenerate with './gradlew :network:test -Ddelta.schema.update=true'.
-protocolVersion: 2
+protocolVersion: 3
 caps:
   maxC2sBytes: 8192
   maxS2cBytes: 1048576
@@ -41,8 +41,6 @@ payloads:
     field: int protocolVersion
     field: long requestId
     field: com.aomarai.delta.core.ErrorCode errorCode
-    field: java.lang.String userMessage
-    field: java.util.Optional<java.lang.String> hint
   - channel: delta:s2c_progress
     direction: TO_CLIENT
     class: com.aomarai.delta.network.S2CProgress
@@ -57,3 +55,4 @@ payloads:
     field: long requestId
     field: long blocksChanged
     field: long elapsedMillis
+    field: java.lang.String patchHash
