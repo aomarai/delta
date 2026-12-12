@@ -1,4 +1,4 @@
-// Network: protocol/payload module. Depends inward on core and adapter.
+// Network: protocol/payload module. Depends inward on core only.
 
 plugins {
     id 'java-library'
@@ -7,7 +7,6 @@ plugins {
 
 dependencies {
     implementation project(':core')
-    implementation project(':adapter')
     implementation libs.neoforge
     // Unit tests run on the JUnit platform; the wire protocol is tested
     // without a game runtime (§6.3).

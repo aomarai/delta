@@ -6,9 +6,10 @@
  * <p>This module is side-neutral shared code: it must never reference
  * client-only packages (§hard rule 2 — a dedicated server must never load
  * client classes). The client-only join sender lives in the {@code client}
- * module; the server-side handlers live here because they contain no
- * client references, and move to the {@code server} module when the
- * operation pipeline lands (#44, #45).
+ * module; the server-side operation pipeline landed in the {@code server}
+ * module (#44, #45). What remains client-facing here — {@link
+ * HelloReplyHandler} and {@link S2COpsLogger} — is side-safe: both touch
+ * only common API.
  *
  * <p>Every payload carries the protocol version as its first field, and the
  * schema snapshot test (§12) fails when the schema changes without a

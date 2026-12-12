@@ -1,6 +1,6 @@
 package com.aomarai.delta.network;
 
-import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.DeltaIds;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -20,7 +20,7 @@ public record S2CProgress(
         long blocksTotal) implements CustomPacketPayload {
 
     public static final Type<S2CProgress> TYPE =
-            new Type<>(Identifier.fromNamespaceAndPath(DeltaMod.MODID, "s2c_progress"));
+            new Type<>(Identifier.fromNamespaceAndPath(DeltaIds.MODID, "s2c_progress"));
 
     public static final StreamCodec<FriendlyByteBuf, S2CProgress> CODEC = StreamCodec.of(
             (buf, msg) -> {

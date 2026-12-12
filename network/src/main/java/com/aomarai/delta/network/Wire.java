@@ -38,18 +38,21 @@ final class Wire {
     }
 
     /**
-     * Reads an enum by ordinal, rejecting values outside the declaration
-     * range instead of throwing {@code ArrayIndexOutOfBoundsException}.
+     * Reads an enum by ordinal from a caller-cached constants array —
+     * {@code getEnumConstants()} clones defensively per call, and the
+     * decode path must not pay that per packet (AGENTS.md L74). Rejects
+     * values outside the declaration range instead of throwing
+     * {@code ArrayIndexOutOfBoundsException}.
      *
      * @throws DeltaException {@link ErrorCode#E_MALFORMED} for unknown
      *         ordinals
      */
-    static <E extends Enum<E>> E readEnum(FriendlyByteBuf buf, Class<E> type) {
+    static <E extends Enum<E>> E readEnum(FriendlyByteBuf buf, E[] constants) {
         int ordinal = buf.readVarInt();
-        E[] constants = type.getEnumConstants();
         if (ordinal < 0 || ordinal >= constants.length) {
             throw new DeltaException(ErrorCode.E_MALFORMED,
-                    "unknown " + type.getSimpleName() + " ordinal " + ordinal);
+                    "unknown " + constants.getClass().getComponentType().getSimpleName()
+                            + " ordinal " + ordinal);
         }
         return constants[ordinal];
     }

@@ -3,6 +3,7 @@ package com.aomarai.delta;
 import org.slf4j.Logger;
 
 import com.mojang.logging.LogUtils;
+import com.aomarai.delta.core.DeltaIds;
 import com.aomarai.delta.spike.ApplyPathSpike;
 
 import net.neoforged.bus.api.IEventBus;
@@ -24,8 +25,8 @@ import net.neoforged.neoforge.event.server.ServerStartingEvent;
 @Mod(DeltaMod.MODID)
 public class DeltaMod {
 
-    /** Mod id matching META-INF/neoforge.mods.toml. */
-    public static final String MODID = "delta";
+    /** Mod id matching META-INF/neoforge.mods.toml; sourced from core (#89). */
+    public static final String MODID = DeltaIds.MODID;
 
     /** Logger shared across sided code (§structured logs carry job id later). */
     public static final Logger LOGGER = LogUtils.getLogger();

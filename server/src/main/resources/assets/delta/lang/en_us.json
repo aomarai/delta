@@ -36,5 +36,10 @@
   "delta.command.undo.empty": "Nothing recorded to undo.",
   "delta.command.undo.accepted": "Undo accepted: %s blocks.",
   "delta.command.undo.progress": "Undo progress: %s of %s blocks.",
-  "delta.command.undo.completed": "Undo complete: %s blocks restored in %s ms."
+  "delta.command.undo.completed": "Undo complete: %s blocks restored in %s ms.",
+  "delta.handshake_rejected.version_mismatch": "Delta handshake rejected: the client and server editor protocol versions differ.",
+  "delta.handshake_rejected.not_permitted": "Delta handshake rejected: you do not have permission to use the world editor.",
+  "delta.handshake_rejected.server_disabled": "Delta handshake rejected: the world editor is disabled on this server.",
+  "delta.handshake_rejected.rate_limited": "Delta handshake rejected: you are sending requests too quickly.",
+  "delta.handshake_rejected.malformed": "Delta handshake rejected: the handshake message was malformed."
 }

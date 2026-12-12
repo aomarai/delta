@@ -1,6 +1,6 @@
 package com.aomarai.delta.network;
 
-import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.DeltaIds;
 import com.aomarai.delta.core.ErrorCode;
 import java.util.Optional;
 import net.minecraft.network.FriendlyByteBuf;
@@ -29,7 +29,10 @@ public record S2COpRejected(
         Optional<String> hint) implements CustomPacketPayload {
 
     public static final Type<S2COpRejected> TYPE =
-            new Type<>(Identifier.fromNamespaceAndPath(DeltaMod.MODID, "s2c_op_rejected"));
+            new Type<>(Identifier.fromNamespaceAndPath(DeltaIds.MODID, "s2c_op_rejected"));
+
+    /** Cached for the decode path — {@code values()} clones per call (AGENTS.md L74). */
+    private static final ErrorCode[] ERROR_CODES = ErrorCode.values();
 
     public static final StreamCodec<FriendlyByteBuf, S2COpRejected> CODEC = StreamCodec.of(
             (buf, msg) -> {
@@ -43,7 +46,7 @@ public record S2COpRejected(
             buf -> {
                 int protocolVersion = buf.readVarInt();
                 long requestId = buf.readVarLong();
-                ErrorCode errorCode = Wire.readEnum(buf, ErrorCode.class);
+                ErrorCode errorCode = Wire.readEnum(buf, ERROR_CODES);
                 String userMessage = buf.readUtf();
                 boolean hasHint = buf.readBoolean();
                 Optional<String> hint = hasHint ? Optional.of(buf.readUtf()) : Optional.empty();

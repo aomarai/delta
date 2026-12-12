@@ -1,6 +1,6 @@
 package com.aomarai.delta.network;
 
-import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.DeltaIds;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -15,7 +15,7 @@ import net.minecraft.resources.Identifier;
 public record C2SHello(int protocolVersion) implements CustomPacketPayload {
 
     public static final Type<C2SHello> TYPE =
-            new Type<>(Identifier.fromNamespaceAndPath(DeltaMod.MODID, "c2s_hello"));
+            new Type<>(Identifier.fromNamespaceAndPath(DeltaIds.MODID, "c2s_hello"));
 
     public static final StreamCodec<FriendlyByteBuf, C2SHello> CODEC = StreamCodec.of(
             (buf, msg) -> buf.writeVarInt(msg.protocolVersion()),
