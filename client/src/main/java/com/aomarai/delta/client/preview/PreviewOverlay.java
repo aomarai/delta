@@ -109,6 +109,16 @@ public final class PreviewOverlay {
         return session;
     }
 
+    /**
+     * Dev-only accessor (#110 nightly snapshot lane): the live mesh engine,
+     * so the client smoke harness can record the §26.4 mesh counters
+     * (vertices, build time, mesh memory) on its proof line. Never called
+     * from production paths; the engine stays inert until recompute().
+     */
+    public static GhostMeshEngine meshEngine() {
+        return meshEngine;
+    }
+
     /** Outline pass (§5.1): selection bbox edges + recompute when dirty. */
     @SubscribeEvent
     static void onRenderLevel(RenderLevelStageEvent.AfterOpaqueBlocks event) {
