@@ -18,9 +18,9 @@ import org.jspecify.annotations.NullMarked;
  *
  * <p>Determinism (§21.9 checklist):
  * <ul>
- *   <li>read set is empty — the op never touches the world; old states are
- *       captured at apply time (§21.5), so the poisoning harness's empty
- *       declared read set applies;</li>
+ *   <li>read set is empty ({@link #declaredReadSet()}) — the op never
+ *       touches the world; old states are captured at apply time
+ *       (§21.5);</li>
  *   <li>no clocks, thread ids or environment reads;</li>
  *   <li>integer math only; iteration order is the documented stable order
  *       (sections y → z → x, positions y-major x-minor), which is exactly
@@ -72,6 +72,16 @@ public final class FillOperation {
 
     public long seed() {
         return seed;
+    }
+
+    /**
+     * Declared position-level read set (AGENTS hard rule 5, §21.5): empty
+     * by design — fill never reads the world; old states are captured at
+     * apply time. The poisoning harness (core tests) validates reads
+     * against this declaration.
+     */
+    public long[] declaredReadSet() {
+        return new long[0];
     }
 
     /**

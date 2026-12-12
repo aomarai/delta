@@ -1,5 +1,6 @@
 package com.aomarai.delta.server;
 
+import com.aomarai.delta.BlockStateResolver;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
