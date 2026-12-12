@@ -1,25 +1,124 @@
+# Nightly client smoke + preview visual snapshots (#110, design doc
+# §17.13 "M5 client smoke test, preview visual snapshots (nightly,
+# non-blocking)", §19 "visual regression snapshots, client profiling").
+#
+# Boots a real game client headless (Xvfb + software GL), quick-plays the
+# committed snapshot fixture world (snapshots/world-delta-nightly), waits
+# for the DELTA_DEV_PREVIEW demo preview (outline + ghost mesh + HUD
+# readout, #105/#106) to settle, collects the framebuffer as a PNG via the
+# gated ClientSnapshotHarness, records the §26.4 mesh counters next to the
+# hardware details (§17.7 pattern), and compares the PNG against the
+# committed baseline (snapshots/compare_snapshots.py, #71 precedent). A
+# confirmed regression fails the nightly and opens a deduplicated issue.
+# This workflow NEVER gates merges: it is not part of the issue #5
+# required-context list.
+#
+# Smoke-lane decision (§17.13 "implementer's judgment", MEASURED —
+# L78): FULL-WINDOW BOOT is achievable on ubuntu-latest-class runners.
+# Xvfb + llvmpipe provides GL 4.6 Core on the dev VM; the mod constructs,
+# atlases build, and the client reaches a playable world and stays stable
+# (evidence: issue #110/#119 comments, PR #120 probe). The real client is
+# smoke-tested; the bootstrap/classpath fallback is NOT needed.
+#
+# §17.14 caveat: software-GL pixels are only comparable within one CPU
+# class — the comparator enforces that guard exactly like the benchmark
+# gate (informational mode, no issue, when classes differ). Baseline
+# updates happen only through a reviewed PR (§27.4 pattern).
 name: Nightly Preview
 
-# Skeleton registration: GitHub only resolves workflow_dispatch against
-# workflows registered on the default branch, so this file must exist on
-# main before any feature-branch dispatch can run. The real lane (client
-# smoke + committed-baseline compare, #110) replaces this file with PR
-# #121 and runs its first recording dispatch from that branch.
-
 on:
+  schedule:
+    - cron: '47 3 * * *' # 03:47 UTC — offset from the benchmark's 03:17
   workflow_dispatch:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: nightly-preview
   cancel-in-progress: false
 
 jobs:
-  placeholder:
-    name: Placeholder
+  preview:
+    name: nightly-preview
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
-      - run: echo "nightly-preview skeleton — real lane lands with PR #121 (#110)"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/gradle-env
+      - name: Record runner hardware (§17.7)
+        run: |
+          { java -version 2>&1; nproc; free -m; lscpu; } > hardware.txt 2>&1 || true
+      - name: Install Xvfb (software-GL lane)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri
+      - name: Stage the fixture world into the client saves
+        run: |
+          mkdir -p adapter/run/client/saves
+          rm -rf adapter/run/client/saves/delta-nightly
+          cp -r snapshots/world-delta-nightly adapter/run/client/saves/delta-nightly
+          # A stale lock from a prior run would make the client refuse the
+          # world ("already being used").
+          rm -f adapter/run/client/saves/delta-nightly/session.lock
+      - name: Prime client options (skip first-launch onboarding)
+        run: |
+          mkdir -p adapter/run/client
+          # A fresh game dir defaults onboardAccessibility=true, which raises
+          # the AccessibilityOnboardingScreen and blocks the quick-play join
+          # (Minecraft.addInitialScreens). The "finished" flag is FALSE —
+          # Options.onboardingAccessibilityFinished() — so prime it before the
+          # first boot. MC merges the partial file with its defaults.
+          printf 'onboardAccessibility:false\n' > adapter/run/client/options.txt
+      - name: Run the client smoke + snapshot lane
+        env:
+          DELTA_DEV_PREVIEW: '1'
+          # Same env drives the build's --quickPlaySingleplayer arg and the
+          # in-mod harness gate (ClientSnapshotHarness).
+          DELTA_DEV_CLIENT_SNAPSHOT: delta-nightly
+        run: |
+          set -o pipefail
+          timeout 1500 xvfb-run -a ./gradlew :adapter:runClient --no-daemon 2>&1 | tee client.log
+          rc=$?
+          echo "client-run rc=$rc"
+          grep -q "Delta: sent hello" client.log || {
+            echo "::error::hello proof line missing — handshake sender never fired"; exit 1; }
+          grep -q "CLIENT SNAPSHOT OK" client.log || {
+            echo "::error::CLIENT SNAPSHOT OK proof line missing"; exit 1; }
+          # §26.4: the proof line must carry a real mesh job — zero quads
+          # means the ghost pipeline regressed even if the frame rendered.
+          grep "CLIENT SNAPSHOT OK" client.log | grep -Eq 'quads:[1-9]' || {
+            echo "::error::proof line reports no ghost quads — mesh pipeline regressed"; exit 1; }
+          # bytes>0 guard: ScreenshotEvent precedes the async ioPool PNG
+          # write (run 49029783950 raced and recorded bytes=0); the harness
+          # now waits for a stable non-zero size — assert it here too.
+          grep "CLIENT SNAPSHOT OK" client.log | grep -Eq 'bytes=[1-9]' || {
+            echo "::error::proof line reports bytes=0 — empty screenshot"; exit 1; }
+          test -s adapter/run/client/snapshot-preview.png || {
+            echo "::error::snapshot PNG missing or empty in the game directory"; exit 1; }
+          exit $rc
+      - name: Collect the snapshot artifact
+        if: always()
+        run: |
+          mkdir -p snapshot-out
+          cp adapter/run/client/snapshot-preview.png snapshot-out/ 2>/dev/null || true
+          cp adapter/run/client/logs/latest.log snapshot-out/client-latest.log 2>/dev/null || true
+      - name: Compare against the baseline (§17.13, §27.4)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 snapshots/compare_snapshots.py
+      - name: Upload preview artifacts (§17.7 pattern)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-preview-results
+          path: |
+            client.log
+            snapshot-out/
+            hardware.txt
+            snapshot-summary.json
+          if-no-files-found: warn

@@ -60,9 +60,18 @@ runs {
     }
 
     client {
-        systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+        systemProperty 'neoforged.enabledGameTestNamespaces', mod_id
         // :client classes join the client run's classpath only (#43).
         runtimeClasspath.from(configurations.clientRunDeps)
+        // #110 nightly preview lane (§17.13): DELTA_DEV_CLIENT_SNAPSHOT=<worldId>
+        // maps to the vanilla quick-play argument so the client joins the
+        // snapshot fixture world right after init (Main parses
+        // --quickPlaySingleplayer). The in-mod ClientSnapshotHarness reads the
+        // same env as its gate. Unset in normal dev runs, so this never fires.
+        def snapshotWorld = System.getenv('DELTA_DEV_CLIENT_SNAPSHOT')
+        if (snapshotWorld != null && !snapshotWorld.trim().isEmpty()) {
+            arguments.addAll '--quickPlaySingleplayer', snapshotWorld.trim()
+        }
     }
 
     gameTestServer {

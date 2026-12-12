@@ -109,6 +109,16 @@ public final class PreviewOverlay {
         return session;
     }
 
+    /**
+     * Dev-only accessor (#110 nightly snapshot lane): the live mesh engine,
+     * so the client smoke harness can record the §26.4 mesh counters
+     * (vertices, build time, mesh memory) on its proof line. Never called
+     * from production paths; the engine stays inert until recompute().
+     */
+    public static GhostMeshEngine meshEngine() {
+        return meshEngine;
+    }
+
     /** Outline pass (§5.1): selection bbox edges + recompute when dirty. */
     @SubscribeEvent
     static void onRenderLevel(RenderLevelStageEvent.AfterOpaqueBlocks event) {
@@ -253,6 +263,18 @@ public final class PreviewOverlay {
         LocalPlayer player = minecraft.player;
         if (level == null || player == null) {
             return; // world not ready yet — retried on the next frame
+        }
+        if (!player.onGround()) {
+            // Join placement varies (measured 2026-12-12 on the identical
+            // fixture world: the player landed at (-10,69,-6) and (4,66,-6)
+            // on consecutive runs; readouts 1,934/9 vs 1,984/0) and the
+            // first render opportunity can catch the player mid-fall —
+            // either makes the box, and every count and pixel that
+            // depends on it, a function of frame pacing. Tick physics is
+            // deterministic, so waiting for the landing makes the demo
+            // box deterministic too (nightly-baseline precondition,
+            // §17.13/§17.14).
+            return;
         }
         BlockPos at = player.blockPosition();
         int x = at.getX();
