@@ -7,7 +7,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.zip.CRC32;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
@@ -236,17 +235,7 @@ public final class Patch {
         for (SectionDelta s : sections) {
             writeSection(body, s);
         }
-        byte[] payload = body.toByteArray();
-        CRC32 crc = new CRC32();
-        crc.update(payload);
-        int checksum = (int) crc.getValue();
-        byte[] result = new byte[payload.length + 4];
-        System.arraycopy(payload, 0, result, 0, payload.length);
-        result[payload.length] = (byte) (checksum >>> 24);
-        result[payload.length + 1] = (byte) (checksum >>> 16);
-        result[payload.length + 2] = (byte) (checksum >>> 8);
-        result[payload.length + 3] = (byte) checksum;
-        return result;
+        return FormatIO.withCrcFooter(body.toByteArray());
     }
 
     private static void writeDescriptor(ByteArrayOutputStream out, BlockDescriptor d) {
@@ -368,9 +357,7 @@ public final class Patch {
         if (!c.atEnd()) {
             throw new DeltaException(ErrorCode.E_MALFORMED, "trailing bytes after patch");
         }
-        CRC32 crc = new CRC32();
-        crc.update(data, 0, data.length - 4);
-        if ((int) crc.getValue() != checksum) {
+        if (FormatIO.crcOver(data, 0, data.length - 4) != checksum) {
             throw new DeltaException(ErrorCode.E_MALFORMED, "checksum mismatch");
         }
         return patch;
