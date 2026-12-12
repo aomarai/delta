@@ -88,7 +88,7 @@ public final class FillOperation {
         List<SectionDelta> sections = new ArrayList<>();
         selection.forEachSection((sx, sy, sz, cls) -> {
             if (cls == Selection.SectionClass.OUTSIDE) {
-                return; // unreachable from the bbox, kept as cheap guard
+                return; // reachable: a sphere's bbox corners classify OUTSIDE
             }
             sections.add(buildSection(sx, sy, sz, cls));
         });

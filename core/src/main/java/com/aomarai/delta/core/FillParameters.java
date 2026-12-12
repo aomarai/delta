@@ -51,8 +51,9 @@ public record FillParameters(BlockDescriptor target) {
         String name = cursor.readString(BlockDescriptor.MAX_NAME_BYTES);
         int propertyCount = cursor.readVarint();
         if (propertyCount < 0) {
-            // A 5-byte varint can land in the sign bit; reject before the
-            // array allocation below.
+            // readVarint already rejects overflow at the source (#81); this
+            // guard stays as defense-in-depth at the hostile boundary —
+            // reject before the array allocation below.
             throw new DeltaException(ErrorCode.E_MALFORMED,
                     "negative property count: " + propertyCount);
         }

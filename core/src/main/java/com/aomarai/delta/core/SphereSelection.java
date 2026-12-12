@@ -105,9 +105,7 @@ final class SphereSelection extends Selection {
     @Override
     public SectionClass classifySection(long sectionX, long sectionY,
             long sectionZ) {
-        if (sectionX < MIN_SECTION || sectionX > MAX_SECTION
-                || sectionY < MIN_SECTION || sectionY > MAX_SECTION
-                || sectionZ < MIN_SECTION || sectionZ > MAX_SECTION) {
+        if (sectionOutOfRange(sectionX, sectionY, sectionZ)) {
             return SectionClass.OUTSIDE;
         }
         long r = radius;

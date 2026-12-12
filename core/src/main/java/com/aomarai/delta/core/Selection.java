@@ -1,8 +1,6 @@
 package com.aomarai.delta.core;
 
 import java.io.ByteArrayOutputStream;
-import java.util.Arrays;
-import java.util.zip.CRC32;
 import org.jspecify.annotations.NullMarked;
 
 /**
@@ -61,6 +59,16 @@ public abstract class Selection {
     /** Section-coordinate bounds of the int-representable coordinate space. */
     static final long MIN_SECTION = Math.floorDiv(MIN_COORDINATE, 16);
     static final long MAX_SECTION = Math.floorDiv(MAX_COORDINATE, 16);
+
+    /**
+     * Shared bounds rejection for classifySection: true when any section
+     * coordinate exceeds the int-representable space (§20.1 caps).
+     */
+    static boolean sectionOutOfRange(long sectionX, long sectionY, long sectionZ) {
+        return sectionX < MIN_SECTION || sectionX > MAX_SECTION
+                || sectionY < MIN_SECTION || sectionY > MAX_SECTION
+                || sectionZ < MIN_SECTION || sectionZ > MAX_SECTION;
+    }
 
     /** Per-section classification before per-block work (§21.1). */
     public enum SectionClass {
@@ -250,17 +258,7 @@ public abstract class Selection {
         FormatIO.writeInt(body, MAGIC);
         FormatIO.writeInt(body, FORMAT_VERSION);
         writeBody(body);
-        byte[] payload = body.toByteArray();
-        CRC32 crc = new CRC32();
-        crc.update(payload);
-        int checksum = (int) crc.getValue();
-        byte[] result = new byte[payload.length + 4];
-        System.arraycopy(payload, 0, result, 0, payload.length);
-        result[payload.length] = (byte) (checksum >>> 24);
-        result[payload.length + 1] = (byte) (checksum >>> 16);
-        result[payload.length + 2] = (byte) (checksum >>> 8);
-        result[payload.length + 3] = (byte) checksum;
-        return result;
+        return FormatIO.withCrcFooter(body.toByteArray());
     }
 
     /**
@@ -296,10 +294,7 @@ public abstract class Selection {
         if (data.length < 13) {
             throw new DeltaException(ErrorCode.E_MALFORMED, "truncated input");
         }
-        byte[] payload = Arrays.copyOf(data, data.length - 4);
-        CRC32 crc = new CRC32();
-        crc.update(payload);
-        if ((int) crc.getValue() != c.readInt()) {
+        if (FormatIO.crcOver(data, 0, data.length - 4) != c.readInt()) {
             throw new DeltaException(ErrorCode.E_MALFORMED, "checksum mismatch");
         }
         if (!c.atEnd()) {

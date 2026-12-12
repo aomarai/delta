@@ -2,6 +2,7 @@ package com.aomarai.delta.core;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.zip.CRC32;
 
 /**
  * Shared serialization primitives for core formats (§20.1): fixed-width
@@ -58,6 +59,25 @@ final class FormatIO {
     static void writeSignedLongVarint(ByteArrayOutputStream out, long value) {
         long zigzag = (value << 1) ^ (value >> 63);
         writeLongVarint(out, zigzag);
+    }
+
+    /** Appends the §20.1 CRC32 footer (big-endian) over the given payload. */
+    static byte[] withCrcFooter(byte[] payload) {
+        int checksum = crcOver(payload, 0, payload.length);
+        byte[] result = new byte[payload.length + 4];
+        System.arraycopy(payload, 0, result, 0, payload.length);
+        result[payload.length] = (byte) (checksum >>> 24);
+        result[payload.length + 1] = (byte) (checksum >>> 16);
+        result[payload.length + 2] = (byte) (checksum >>> 8);
+        result[payload.length + 3] = (byte) checksum;
+        return result;
+    }
+
+    /** CRC32 over data[offset, offset+length) — no copy of the input. */
+    static int crcOver(byte[] data, int offset, int length) {
+        CRC32 crc = new CRC32();
+        crc.update(data, offset, length);
+        return (int) crc.getValue();
     }
 
     static final class Cursor {
