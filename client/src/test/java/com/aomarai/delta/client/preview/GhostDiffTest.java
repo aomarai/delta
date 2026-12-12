@@ -207,6 +207,7 @@ class GhostDiffTest {
     void keepPositionsAreSkippedWithoutWorldReads() {
         FakeWorld world = new FakeWorld();
         world.loadedChunks.add(chunkKey(0, 0));
+        world.loadedChunks.add(chunkKey(0, -1)); // the z=-1 neighbor's chunk column
         // Only local index 5 is a member; every other position is KEEP.
         Patch patch = patchOf(sectionWith(0, 0, 0, localIndex(5, 0, 0)));
 
@@ -216,6 +217,20 @@ class GhostDiffTest {
         assertEquals(6, faces.size()); // all neighbors loaded (null ≠ target) → emit
         assertTrue(faces.stream().allMatch(
                 f -> f.x() == 5 && f.y() == 0 && f.z() == 0));
+        // READS are part of the invariant: only the changed position and
+        // the six neighbors its faces need are ever looked up — no KEEP
+        // position may be read (AGENTS L74).
+        Set<Pos> allowed = new HashSet<>();
+        allowed.add(new Pos(5, 0, 0));
+        allowed.add(new Pos(4, 0, 0));
+        allowed.add(new Pos(6, 0, 0));
+        allowed.add(new Pos(5, -1, 0));
+        allowed.add(new Pos(5, 1, 0));
+        allowed.add(new Pos(5, 0, -1));
+        allowed.add(new Pos(5, 0, 1));
+        assertEquals(allowed.size(), world.visited.size());
+        assertTrue(world.visited.stream().allMatch(allowed::contains),
+                "no KEEP position may be read");
     }
 
     @Test

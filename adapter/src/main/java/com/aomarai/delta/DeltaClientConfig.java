@@ -25,9 +25,11 @@ public final class DeltaClientConfig {
     public static final ModConfigSpec.IntValue MAX_VERTICES;
 
     /**
-     * Per-frame ghost mesh build time cap in milliseconds (§5.2's "mesh
-     * build time per frame" bound). Default 4 ms — the worker MEASURES
-     * actual build time against it (AGENTS L78: measure, do not guess).
+     * Per-JOB ghost mesh build time cap in milliseconds (§5.2's "mesh
+     * build time" bound). Builds run on the worker thread — render frames
+     * only poll and draw cached meshes — so the cap measures one job's
+     * whole build; over it the job degrades. The worker MEASURES actual
+     * build time against it (AGENTS L78: measure, do not guess).
      */
     public static final ModConfigSpec.IntValue MAX_BUILD_TIME_MS;
 
@@ -48,6 +50,16 @@ public final class DeltaClientConfig {
      */
     public static final ModConfigSpec.IntValue QUALITY;
 
+    /**
+     * Ghost tint as ARGB (§26.2 {@code preview.tint}; §5.4 v1 single
+     * color tint plus alpha). Default 0x6638B6FF — the outline hue at
+     * ~40% alpha, distinguishable from the outline by alpha. Read at use
+     * (AGENTS L86); an alternative-palette / pattern-mode (non-color) cue
+     * for color-vision deficiency (AGENTS L192) is tracked as a #106
+     * review follow-up.
+     */
+    public static final ModConfigSpec.IntValue GHOST_TINT;
+
     /** The spec {@link DeltaMod} registers; produces {@code delta-client.toml}. */
     public static final ModConfigSpec SPEC;
 
@@ -58,7 +70,7 @@ public final class DeltaClientConfig {
                 .comment("Per-frame ghost mesh vertex cap (§5.2); 4 vertices per quad.")
                 .defineInRange("max_vertices", 262144, 4096, 4 * 1024 * 1024);
         MAX_BUILD_TIME_MS = builder
-                .comment("Per-frame ghost mesh build time cap in ms (§5.2); the worker measures against it.")
+                .comment("Ghost mesh build time cap in ms per job (§5.2); the worker measures against it.")
                 .defineInRange("max_build_time_ms", 4, 1, 50);
         MEMORY_BUDGET_MB = builder
                 .comment("Client memory budget in MiB for cached ghost meshes (§5.4); freed aggressively.")
@@ -66,6 +78,9 @@ public final class DeltaClientConfig {
         QUALITY = builder
                 .comment("Preview quality ceiling: 0=full, 1=simplified (greedy-merged), 2=outline only (§26.2).")
                 .defineInRange("quality", 0, 0, 2);
+        GHOST_TINT = builder
+                .comment("Ghost tint ARGB (§26.2 preview.tint); default 0x6638B6FF — outline hue at ~40% alpha.")
+                .defineInRange("tint", 0x6638B6FF, Integer.MIN_VALUE, Integer.MAX_VALUE);
         builder.pop();
         SPEC = builder.build();
     }

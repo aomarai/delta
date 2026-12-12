@@ -7,7 +7,9 @@ import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 
 /**
@@ -27,18 +29,27 @@ import org.slf4j.Logger;
  * counts path keeps the preview legible) and log WARN (§26.3 "degraded
  * behavior logs as WARN"). Measurement is real, never estimated
  * (AGENTS L78: measure, do not guess; §26.4 "preview mesh time and
- * vertex counts" — the #110 profiling hook).</p>
+ * vertex counts" — the #110 profiling hook). Allocation is bounded by
+ * the caps themselves: the FULL build materializes at most one quad
+ * past the vertex cap — exactly what the degrade decision needs — so a
+ * huge patch degrades instead of exhausting the heap first (§5.4).</p>
  *
- * <p>Coalescing: at most one job in flight — a newer {@link #submit}
- * supersedes the pending one, so the render thread ever sees the newest
- * state (§5.2 step 5 event-driven invalidation). {@link #cancel} drops
- * pending work and results at op end or level change.</p>
+ * <p>Coalescing: at most one job in flight and at most one runnable
+ * queued — a newer {@link #submit} supersedes the pending one, and the
+ * worker loop always picks up the newest current job when it finishes
+ * the one it is building, so superseded snapshots never accumulate
+ * (§5.2 step 5 event-driven invalidation). Results carry their job
+ * generation; supersession, cancellation and publication are atomic
+ * under the engine's lifecycle lock, so a stale job never installs
+ * meshes. {@link #cancel} drops pending work and results at op end or
+ * level change.</p>
  *
  * <p>Logging: one structured lifecycle line per completed job carrying
  * the job id (§26.3, AGENTS L87: no logging in inner loops — nothing
- * logs inside the section/quad build loops). The logger is
- * constructor-injected (production: the mod logger; tests: a NOP) so
- * the engine needs no mod-log bootstrap to run headless.</p>
+ * logs inside the section/quad build loops). The logger and the clock
+ * are constructor-injected (production: the mod logger and the system
+ * clock; tests: a NOP and a fake), so the engine needs no mod-log
+ * bootstrap and its measured intervals are verifiable headless.</p>
  */
 public final class GhostMeshEngine {
 
@@ -50,7 +61,25 @@ public final class GhostMeshEngine {
             int quads, int vertices, long buildNanos, long meshBytes) {
     }
 
+    /**
+     * Tagged result batch — {@link #submit}'s generation rides along so
+     * the render thread can drop a batch from a superseded job instead
+     * of installing stale geometry.
+     */
+    public record MeshBatch(long jobId, List<SectionMesh> meshes) {
+    }
+
     private final Logger logger;
+
+    /** Injectable for tests: measured intervals must be deterministic. */
+    private final LongSupplier nanoClock;
+
+    /**
+     * Serializes job replacement, cancellation and result publication —
+     * the handoff races (supersede-vs-offer, cancel-vs-offer) are
+     * decided here, never in windowed double-checked code.
+     */
+    private final Object lifecycleLock = new Object();
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "delta-preview-mesh");
@@ -58,20 +87,29 @@ public final class GhostMeshEngine {
         return thread;
     });
 
-    /** Capacity 1: the render thread only ever sees the newest result. */
-    private final ArrayBlockingQueue<List<SectionMesh>> results = new ArrayBlockingQueue<>(1);
+    /** True while no drain runnable is queued or running (coalescing gate). */
+    private final AtomicBoolean workerIdle = new AtomicBoolean(true);
+
+    /** Capacity 1: the render thread only ever sees the newest tagged batch. */
+    private final ArrayBlockingQueue<MeshBatch> results = new ArrayBlockingQueue<>(1);
 
     private final AtomicLong generations = new AtomicLong();
 
-    /** Newest submitted job; identity-compared by the worker's runnable. */
+    /** Newest submitted job; identity-compared under the lifecycle lock. */
     private volatile Job current;
 
     /** Newest completed job's stats (null before the first job). */
     private volatile JobStats lastStats;
 
-    /** Production binds the mod logger; unit tests bind a NOP. */
+    /** Production binds the mod logger and the system clock. */
     public GhostMeshEngine(Logger logger) {
+        this(logger, System::nanoTime);
+    }
+
+    /** Test seam: injectable logger and clock. */
+    GhostMeshEngine(Logger logger, LongSupplier nanoClock) {
         this.logger = logger;
+        this.nanoClock = nanoClock;
     }
 
     /** Immutable handoff unit — only records cross the thread boundary. */
@@ -89,36 +127,82 @@ public final class GhostMeshEngine {
 
     /**
      * Client thread: hand an immutable face snapshot for meshing. Never
-     * blocks; supersedes any pending job (coalescing).
+     * blocks; supersedes any pending job (coalescing). Returns the job
+     * generation — the render thread tags polled batches against it.
      */
-    public void submit(List<GhostFace> faces, PreviewBudget budget, int colorArgb) {
+    public long submit(List<GhostFace> faces, PreviewBudget budget, int colorArgb) {
         Job job = new Job(generations.incrementAndGet(), List.copyOf(faces),
                 budget, colorArgb);
-        current = job;
-        worker.execute(() -> {
-            try {
-                run(job);
-            } catch (RuntimeException t) {
-                // A build failure must never kill the worker thread or die
-                // silently: surface it with the job id and carry on.
-                logger.error("Delta preview mesh job failed: id={}",
-                        job.generation(), t);
+        synchronized (lifecycleLock) {
+            current = job;
+            // Coalescing: at most ONE runnable ever queued — whoever flips
+            // the idle gate owns the drain; a submit that lands while the
+            // worker runs only replaces `current`, and the drain's exit
+            // path re-arms when a job is still pending.
+            if (workerIdle.getAndSet(false)) {
+                worker.execute(this::drain);
             }
-        });
+        }
+        return job.generation();
     }
 
     /**
-     * Render thread: the newest completed job's meshes, or null when
-     * none is ready. Never blocks, never throws.
+     * Worker loop: build the newest current job; exit when none is
+     * pending. One runnable ever exists, so superseded snapshots never
+     * queue up (§5.2 step 5).
      */
-    public List<SectionMesh> pollResult() {
+    private void drain() {
+        try {
+            while (true) {
+                Job job;
+                synchronized (lifecycleLock) {
+                    job = current;
+                }
+                if (job == null) {
+                    return;
+                }
+                try {
+                    run(job);
+                } catch (RuntimeException t) {
+                    // A build failure must never kill the worker loop or
+                    // die silently: surface it with the job id, drop the
+                    // job (no hot retry) and carry on.
+                    logger.error("Delta preview mesh job failed: id={}",
+                            job.generation(), t);
+                    synchronized (lifecycleLock) {
+                        if (current == job) {
+                            current = null;
+                        }
+                    }
+                }
+            }
+        } finally {
+            synchronized (lifecycleLock) {
+                workerIdle.set(true);
+                if (current != null) {
+                    // A submission raced the exit — re-arm so it is never
+                    // stranded without a runnable.
+                    workerIdle.set(false);
+                    worker.execute(this::drain);
+                }
+            }
+        }
+    }
+
+    /**
+     * Render thread: the newest completed job's tagged batch, or null
+     * when none is ready. Never blocks, never throws.
+     */
+    public MeshBatch pollResult() {
         return results.poll();
     }
 
     /** Op end / level change / logout: drop pending work and results. */
     public void cancel() {
-        current = null;
-        results.clear();
+        synchronized (lifecycleLock) {
+            current = null;
+            results.clear();
+        }
     }
 
     /** Newest completed job's stats (null before the first job). */
@@ -137,29 +221,36 @@ public final class GhostMeshEngine {
             return; // superseded before start — do not waste a build.
         }
         BuildResult result = build(job);
-        if (current != job) {
-            return; // superseded mid-build — drop the stale meshes.
+        boolean delivered;
+        synchronized (lifecycleLock) {
+            // Supersession/cancellation and publication are atomic: a job
+            // that is no longer current never offers its meshes.
+            delivered = current == job;
+            if (delivered) {
+                // Stats publish BEFORE the meshes become visible, so a
+                // poll never sees results without their job's metrics.
+                lastStats = new JobStats(job.generation(), result.level(),
+                        result.meshes().size(),
+                        (int) Math.min(result.quads(), Integer.MAX_VALUE),
+                        (int) Math.min(result.vertices(), Integer.MAX_VALUE),
+                        result.buildNanos(), result.meshBytes());
+                while (!results.offer(new MeshBatch(job.generation(), result.meshes()))) {
+                    results.poll(); // newest job replaces any stale pending result.
+                }
+                current = null; // the drain re-reads current; newer jobs survive.
+            }
         }
-        while (!results.offer(result.meshes())) {
-            results.poll(); // newest job replaces any stale pending result.
+        if (!delivered || job.faces().isEmpty()) {
+            return;
         }
-        lastStats = new JobStats(job.generation(), result.level(),
-                result.meshes().size(),
-                (int) Math.min(result.quads(), Integer.MAX_VALUE),
-                (int) Math.min(result.vertices(), Integer.MAX_VALUE),
-                result.buildNanos(), result.meshBytes());
-        if (!job.faces().isEmpty()) {
-            // One structured lifecycle line per job (§26.3; job id).
-            logger.info(
-                    "Delta preview mesh job: id={} level={} sections={} quads={} "
-                            + "vertices={} buildMs={} memKiB={}",
-                    job.generation(), result.level(), result.meshes().size(),
-                    result.quads(), result.vertices(),
-                    result.buildNanos() / 1_000_000L, result.meshBytes() / 1024L);
-        }
-        if (current == job) {
-            current = null;
-        }
+        // One structured lifecycle line per job (§26.3; job id) — outside
+        // the lock; nothing logs inside build loops (AGENTS L87).
+        logger.info(
+                "Delta preview mesh job: id={} level={} sections={} quads={} "
+                        + "vertices={} buildMs={} memKiB={}",
+                job.generation(), result.level(), result.meshes().size(),
+                result.quads(), result.vertices(),
+                result.buildNanos() / 1_000_000L, result.meshBytes() / 1024L);
     }
 
     /** Build at the ceiling; enforce the caps with at most one degrade. */
@@ -168,7 +259,7 @@ public final class GhostMeshEngine {
         if (job.faces().isEmpty() || level == DegradationLevel.OUTLINE) {
             return new BuildResult(level, List.of(), 0, 0, 0, 0);
         }
-        BuildResult attempt = attemptBuild(job.faces(), level, job.colorArgb());
+        BuildResult attempt = attemptBuild(job.faces(), level, job.colorArgb(), job.budget());
         if (overBudget(attempt, job.budget())) {
             DegradationLevel degraded = level.degrade();
             logger.warn(
@@ -180,7 +271,7 @@ public final class GhostMeshEngine {
                 return new BuildResult(degraded, List.of(), attempt.quads(),
                         attempt.vertices(), attempt.buildNanos(), 0);
             }
-            attempt = attemptBuild(job.faces(), degraded, job.colorArgb());
+            attempt = attemptBuild(job.faces(), degraded, job.colorArgb(), job.budget());
             if (overBudget(attempt, job.budget())) {
                 logger.warn(
                         "Delta preview mesh fell back to outline: id={} "
@@ -209,9 +300,18 @@ public final class GhostMeshEngine {
                 || budget.overTimeCap(attempt.buildNanos());
     }
 
-    /** Group faces by section; build per-section meshes at the level. */
-    private static BuildResult attemptBuild(List<GhostFace> faces,
-            DegradationLevel level, int colorArgb) {
+    /**
+     * Group faces by section; build per-section meshes at the level. The
+     * measurement covers grouping too (the time-cap decision sees the
+     * whole build), and the FULL level's unit-quad allocation is bounded
+     * by the vertex cap — at most one quad past it, which is exactly what
+     * the degrade decision needs (§5.2 "hard caps"; §5.4 "free
+     * aggressively"). SIMPLIFIED merges, so its output stays bounded by
+     * the input face list the diff already materialized.
+     */
+    private BuildResult attemptBuild(List<GhostFace> faces, DegradationLevel level,
+            int colorArgb, PreviewBudget budget) {
+        long startNanos = nanoClock.getAsLong();
         // Arithmetic shift is floorDiv — negative coordinates map to the
         // same sections the reader/walk use (PreviewWorldReader convention).
         Map<SectionKey, List<GhostFace>> bySection = new LinkedHashMap<>();
@@ -221,34 +321,46 @@ public final class GhostMeshEngine {
                             (int) (face.z() >> 4)),
                     key -> new ArrayList<>()).add(face);
         }
-        long startNanos = System.nanoTime();
         List<SectionMesh> meshes = new ArrayList<>(bySection.size());
         long quads = 0;
         long meshBytes = 0;
+        // FULL emits exactly one unit quad per face: total allocation is
+        // capped at (vertices cap in quads + 1) — crossing the cap is the
+        // signal to degrade, not a license to materialize everything.
+        long fullQuadLimit = budget.maxVertices() / 4L + 1;
+        long builtQuads = 0;
         for (Map.Entry<SectionKey, List<GhostFace>> entry : bySection.entrySet()) {
             SectionKey key = entry.getKey();
             List<GhostFace> sectionFaces = entry.getValue();
-            long sectionStart = System.nanoTime();
-            // FULL: one unit quad per visible face (§5.2 Level 1);
-            // SIMPLIFIED: greedy-merged quads (§5.2 Level 2).
-            List<GhostQuad> sectionQuads = level == DegradationLevel.FULL
-                    ? unitQuads(sectionFaces)
-                    : GreedyMerge.merge(sectionFaces);
+            long sectionStart = nanoClock.getAsLong();
+            List<GhostQuad> sectionQuads;
+            if (level == DegradationLevel.FULL) {
+                // One unit quad per visible face (§5.2 Level 1).
+                int room = (int) Math.min(sectionFaces.size(), fullQuadLimit - builtQuads);
+                sectionQuads = room > 0 ? unitQuads(sectionFaces, room) : List.of();
+                builtQuads += sectionQuads.size();
+            } else {
+                // SIMPLIFIED: greedy-merged quads (§5.2 Level 2).
+                sectionQuads = GreedyMerge.merge(sectionFaces);
+            }
             float[] vertices = expand(sectionQuads);
-            long sectionNanos = System.nanoTime() - sectionStart;
+            long sectionNanos = nanoClock.getAsLong() - sectionStart;
             SectionMesh mesh = new SectionMesh(key.sx(), key.sy(), key.sz(),
                     level, vertices, colorArgb, sectionQuads.size(), sectionNanos);
             meshes.add(mesh);
             quads += sectionQuads.size();
             meshBytes += mesh.approxBytes();
         }
-        long totalNanos = System.nanoTime() - startNanos;
+        long totalNanos = nanoClock.getAsLong() - startNanos;
         return new BuildResult(level, meshes, quads, quads * 4L, totalNanos, meshBytes);
     }
 
-    private static List<GhostQuad> unitQuads(List<GhostFace> faces) {
-        List<GhostQuad> quads = new ArrayList<>(faces.size());
+    private static List<GhostQuad> unitQuads(List<GhostFace> faces, int cap) {
+        List<GhostQuad> quads = new ArrayList<>(Math.min(faces.size(), cap));
         for (GhostFace face : faces) {
+            if (quads.size() >= cap) {
+                break; // allocation bound — the over-cap count drives degradation.
+            }
             quads.add(new GhostQuad(face.x(), face.y(), face.z(),
                     face.direction(), 1, 1));
         }

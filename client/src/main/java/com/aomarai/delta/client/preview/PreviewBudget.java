@@ -12,10 +12,14 @@ package com.aomarai.delta.client.preview;
  * lives in {@link GhostMeshEngine} and is unit-tested there.</p>
  *
  * @param maxVertices per-frame mesh vertex cap — §26.2
- *     {@code preview.max_vertices}; each quad is 4 vertices
- * @param maxBuildTimeMs per-frame mesh-build time cap — §5.2's "mesh
- *     build time per frame" bound; the worker MEASURES actual build time
- *     and compares against it (AGENTS L78: measure, do not guess)
+ *     {@code preview.max_vertices}; each quad is 4 vertices. The whole
+ *     cached mesh draws per frame, so this bounds frame geometry, and the
+ *     FULL build's allocation is bounded by the cap itself
+ *     ({@link GhostMeshEngine})
+ * @param maxBuildTimeMs per-JOB mesh-build time cap in ms — the build
+ *     runs on the worker thread (render frames only poll and draw), and
+ *     the worker MEASURES the job's whole build time against it (AGENTS
+ *     L78: measure, do not guess); over the cap degrades the level (§5.2)
  * @param memoryBudgetBytes client memory budget for cached ghost meshes
  *     — §5.4 "charge against the client memory budget and free
  *     aggressively"

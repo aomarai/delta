@@ -42,7 +42,10 @@ import java.util.function.BiPredicate;
  * <p>Allocation: recomputation is event-driven (§5.2 step 5 — dirty flag
  * on operation/selection/chunk changes), not per-frame, so the per-pass
  * sets stay outside the per-frame allocation rule (AGENTS L74; the
- * {@link PreviewCounts} precedent applies equally).</p>
+ * {@link PreviewCounts} precedent applies equally). The diff itself is
+ * bounded by the loaded-chunk set — §5.3 unknown positions emit nothing
+ * — the direction array is read once per diff, and the mesh side bounds
+ * its allocation by the vertex cap ({@link GhostMeshEngine}).</p>
  */
 public final class GhostDiff {
 
@@ -84,13 +87,16 @@ public final class GhostDiff {
             }
         }
         // Pass 2: emit faces for changed positions in canonical order,
-        // culling hidden ones.
+        // culling hidden ones. The direction array is read ONCE per diff —
+        // values() clones per call, which would be per-changed-block
+        // garbage (AGENTS L74).
+        GhostDirection[] directions = GhostDirection.values();
         List<GhostFace> faces = new ArrayList<>();
         for (Position pos : changedPositions) {
             long x = pos.x();
             long y = pos.y();
             long z = pos.z();
-            for (GhostDirection dir : GhostDirection.values()) {
+            for (GhostDirection dir : directions) {
                 long nx = x + dir.dx();
                 long ny = y + dir.dy();
                 long nz = z + dir.dz();
