@@ -2,6 +2,10 @@
 
 Issue: #20 (M1). Status: complete. Timebox honored: harness + two scales, single day.
 
+**Note (#90):** the harness below (`StreamedGenerationSpike` in the now-deleted `benchmarks`
+module) and its `Run:` command are a historical record — the module was removed with the
+completed spike, so the instructions are no longer runnable.
+
 ## Question
 
 Does per-section streaming generation keep memory bounded and GC pauses negligible as the

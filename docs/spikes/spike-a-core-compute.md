@@ -1,6 +1,11 @@
 # Spike A — Core Compute Feasibility (JMH)
 
-**Issue:** #18 · **Design refs:** §18.7 (spikes), §21.9 (determinism), §20 (layouts) · **Status:** results pending
+**Issue:** #18 · **Design refs:** §18.7 (spikes), §21.9 (determinism), §20 (layouts) · **Status:** closed — superseded by the production core (#90)
+
+**Closure (#90):** the results below were recorded and fed G0 (#21); the prototypes were
+superseded by the production core (#23), and the JMH suite was removed with the `:benchmarks`
+module. Production measurement is `BenchmarkHarness` + the nightly gate (#70/#71). This document
+is kept as the historical record — the module and suite it describes no longer exist.
 
 ## Harness location decision (recorded)
 
