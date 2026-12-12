@@ -44,7 +44,9 @@ import org.slf4j.LoggerFactory;
  * world's stored spawn with a pinned rotation (join placement is not
  * deterministic across runs), settle N ticks so chunks load and the
  * {@code DELTA_DEV_PREVIEW} demo seeds, wait for session convergence
- * (mesh job queue idle + counts stable) → grab a screenshot through the vanilla
+ * (mesh job queue idle + counts stable) and the absolute dayTime target
+ * (pins sun/water phase across runs and machines) → grab a screenshot
+ * through the vanilla
  * {@link Screenshot#grab} path (which fires {@link ScreenshotEvent}) →
  * wait for the PNG write to land (non-zero, stable size — the event
  * precedes the async write, see COLLECT) → decode-validate → copy to a
@@ -100,13 +102,19 @@ public final class ClientSnapshotHarness {
     /** Ticks of (jobId, counts) stability required before the shot. */
     private static final int CONVERGE_TICKS = 10;
     /**
-     * DayTime modulus the shot waits for: dayTime advances one per tick and
-     * the convergence length varies between runs, so the raw shot tick
-     * drifts and sun/cloud/water phase with it (measured 2026-12-12 —
-     * pristine runs jittered at mean 1.42/255 per pixel). Waiting for the
-     * next boundary pins the rendered phase across runs.
+     * Absolute dayTime target the shot waits for. A 100-tick boundary
+     * modulus was not enough: it aligns the phase within a boundary, but
+     * convergence pacing differs between machines, so the ABSOLUTE shot
+     * dayTime still drifted — sun angle and water phase with it (measured
+     * 2026-12-12: a same-class runner pair differed in 4.88% of pixels at
+     * mean 10.86/255, the sky band alone at mean 25.34). Waiting for this
+     * fixed absolute value pins sky, sun and water across runs. 2000 =
+     * the fixture's stored DayTime (1199, level.dat) + margin covering
+     * settle (200), the convergence timeout (240) and load jitter; a
+     * timeout still shoots early with the real state. UPDATE THIS
+     * CONSTANT if the fixture world is re-recorded.
      */
-    private static final long SHOT_PHASE_TICKS = 100L;
+    private static final long SHOT_DAY_TIME = 2000L;
     /**
      * Pinned camera rotation: join yaw is not deterministic across runs
      * (measured 2026-12-12 — two pristine fixture runs differed in
@@ -167,9 +175,10 @@ public final class ClientSnapshotHarness {
                     phase = Phase.SETTLE;
                     ticks = 0;
                     LOGGER.info("Delta client smoke: world joined, settling");
-                    LOGGER.info("Delta client smoke: diag pin pos={} yaw={} pitch={}",
+                    LOGGER.info("Delta client smoke: diag pin pos={} yaw={} pitch={} dayTime={}",
                             mc.player.blockPosition().toShortString(),
-                            mc.player.getYRot(), mc.player.getXRot());
+                            mc.player.getYRot(), mc.player.getXRot(),
+                            mc.level.getDayTime());
                 } else if (++ticks > WORLD_READY_TIMEOUT_TICKS) {
                     fail("world-not-ready",
                             "screen=" + (mc.screen == null ? "none"
@@ -194,8 +203,13 @@ public final class ClientSnapshotHarness {
                 boolean settled = s != null && c != null
                         && s.jobId() == lastJobId && c.equals(lastCounts);
                 if (settled) {
-                    if (++converged >= CONVERGE_TICKS
-                            && mc.level.getDayTime() % SHOT_PHASE_TICKS == 0) {
+                    converged++;
+                    if (converged == CONVERGE_TICKS) {
+                        LOGGER.info("Delta client smoke: diag converged dayTime={}",
+                                mc.level.getDayTime());
+                    }
+                    if (converged >= CONVERGE_TICKS
+                            && mc.level.getDayTime() >= SHOT_DAY_TIME) {
                         stats = s;
                         phase = Phase.SHOOT;
                     }
@@ -216,11 +230,12 @@ public final class ClientSnapshotHarness {
                 // Cross-run variance attribution: the shooter state and the
                 // seeded box, straight from the session.
                 FillOperation op = PreviewOverlay.session().operation();
-                LOGGER.info("Delta client smoke: diag shot pos={} yaw={} pitch={} counts={} job={}",
+                LOGGER.info("Delta client smoke: diag shot pos={} yaw={} pitch={} counts={} job={} dayTime={}",
                         mc.player.blockPosition().toShortString(),
                         mc.player.getYRot(), mc.player.getXRot(),
                         describeCounts(PreviewOverlay.session().counts()),
-                        stats == null ? "none" : "job" + stats.jobId());
+                        stats == null ? "none" : "job" + stats.jobId(),
+                        mc.level.getDayTime());
                 if (op != null && op.selection() != null) {
                     Selection sel = op.selection();
                     LOGGER.info("Delta client smoke: diag box {} {} {} .. {} {} {}",
