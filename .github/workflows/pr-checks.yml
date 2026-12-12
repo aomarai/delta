@@ -30,6 +30,7 @@ jobs:
     name: compile-all-modules
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
       - name: Assemble all modules
         run: ./gradlew assemble --no-daemon
@@ -40,6 +41,7 @@ jobs:
     name: formatter-linter
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
       - name: Spotless check
         run: ./gradlew spotlessCheck --no-daemon
@@ -48,6 +50,7 @@ jobs:
     name: boundary-rule
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
       - name: Core import-boundary check
         run: ./gradlew :core:boundaryCheck --no-daemon
@@ -56,6 +59,7 @@ jobs:
     name: core-tests
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
       - name: Core tests
         run: ./gradlew :core:test --no-daemon
@@ -85,6 +89,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
       - name: Golden hash tests (cross-platform determinism)
         shell: bash
@@ -116,6 +121,7 @@ jobs:
     #   ./gradlew :network:test -Ddelta.schema.update=true
     # after bumping DeltaProtocol.PROTOCOL_VERSION when the schema changed.
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
       - name: Protocol schema snapshot
         run: ./gradlew :network:test --tests "*ProtocolSchemaSnapshotTest*" --no-daemon
@@ -143,6 +149,7 @@ jobs:
     # unit lanes, so it reports first; promotion to required is a
     # branch-protection change.
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
       - name: Headless end-to-end edit proof
         shell: bash
