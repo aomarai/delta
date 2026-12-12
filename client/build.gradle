@@ -11,4 +11,6 @@ dependencies {
     implementation project(':adapter')
     implementation libs.neoforge
     implementation project(':network')
+    testImplementation libs.junit
+    testRuntimeOnly libs.junitLauncher
 }

@@ -306,7 +306,8 @@ class CorePropertyTest {
     void fillsNeverPoisonTheReadSetHarness() {
         String property = "fillsNeverPoisonTheReadSetHarness";
         Random r = seeded(property);
-        long[] emptyDeclared = new long[0];
+        long[] emptyDeclared = new FillOperation(BlockDescriptor.of("minecraft:stone"),
+                Selection.box(0, 0, 0, 0, 0, 0), 0L).declaredReadSet();
         FakeWorld world = new FakeWorld(emptyDeclared, 0);
         int[] out = new int[1];
         for (int t = 0; t < TRIALS; t++) {

@@ -1,4 +1,4 @@
-package com.aomarai.delta.server;
+package com.aomarai.delta;
 
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
@@ -13,11 +13,14 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.Property;
 
 /**
- * The descriptor ↔ state mapping home (§21.11): resolves
- * {@link BlockDescriptor}s to concrete {@link BlockState}s against the live
- * block registry, and back — {@link #descriptorOf} extracts the exact
- * descriptor of a live state for inverse capture (§8.1, #59). Runs on the
- * server thread inside the op pipeline before any write — fail-fast: an
+ * The descriptor ↔ state mapping home (§21.11), placed in the shared
+ * adapter module so the server pipeline and the client preview resolve
+ * against one implementation (#104): resolves {@link BlockDescriptor}s to
+ * concrete {@link BlockState}s against the live block registry, and back —
+ * {@link #descriptorOf} extracts the exact descriptor of a live state for
+ * inverse capture (§8.1, #59). Server-side resolution runs on the server
+ * thread inside the op pipeline before any write; client preview
+ * resolution runs on the client thread. Fail-fast on both sides: an
  * unresolvable descriptor rejects the whole op with a typed code (§22.6),
  * never a partial fill.
  *
