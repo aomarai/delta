@@ -15,7 +15,9 @@ import net.minecraft.resources.Identifier;
  * resolved client-side in the client's locale (§22.7) — no strings
  * travel on the wire, so the key layout cannot drift. The command channel
  * renders the derived keys server-side ({@code EditCommands}); the network
- * channel's player-facing display lands with the M6 editor UI — until then
+ * channel's player-facing display is editor-UX surface (§22.4 screens and
+ * HUD, §31.14 notifications, §22.6's hint column) and arrives with the
+ * client editor work — M5 ships preview and agreement only. Until then
  * {@code S2COpsLogger} keeps dev runs observable.
  */
 public record S2COpRejected(
