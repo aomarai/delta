@@ -3,11 +3,14 @@ package com.aomarai.delta.client.dev;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.client.preview.GhostMeshEngine;
 import com.aomarai.delta.client.preview.PreviewOverlay;
+import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.network.chat.Component;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -32,10 +35,12 @@ import org.slf4j.LoggerFactory;
  * load, the {@code DELTA_DEV_PREVIEW} demo seeds and the ghost mesh job
  * completes → grab a screenshot through the vanilla
  * {@link Screenshot#grab} path (which fires {@link ScreenshotEvent}) →
- * copy the PNG to a stable name in the game directory → log the proof
- * line with the §26.4 mesh counters → halt. A timeout anywhere is an
- * infrastructure failure: {@code CLIENT SNAPSHOT FAIL} + exit 1, so the
- * nightly workflow never mistakes a dead client for a clean run.
+ * wait for the PNG write to land (non-zero, stable size — the event
+ * precedes the async write, see COLLECT) → decode-validate → copy to a
+ * stable name in the game directory → log the proof line with the §26.4
+ * mesh counters → halt. A timeout anywhere is an infrastructure failure:
+ * {@code CLIENT SNAPSHOT FAIL} + exit 1, so the nightly workflow never
+ * mistakes a dead client for a clean run.
  *
  * <p>Proof lines (the workflow greps these):
  * <ul>
@@ -83,6 +88,8 @@ public final class ClientSnapshotHarness {
     private static final int STATS_TIMEOUT_TICKS = 120;
     /** GPU readback completion (ScreenshotEvent) after the grab. */
     private static final int COLLECT_TIMEOUT_TICKS = 240;
+    /** PNG write stability: non-zero size unchanged for this many ticks. */
+    private static final int STABLE_TICKS = 6;
 
     private enum Phase { WAIT_WORLD, SETTLE, WAIT_STATS, SHOOT, COLLECT, DONE }
 
@@ -93,6 +100,9 @@ public final class ClientSnapshotHarness {
 
     /** Set by {@link #onScreenshot} on the readback thread; read on ticks. */
     private static volatile File capturedFile;
+    /** Size-polling state for the COLLECT phase (client thread only). */
+    private static long lastLen = -1;
+    private static int stable;
 
     private ClientSnapshotHarness() {}
 
@@ -139,14 +149,24 @@ public final class ClientSnapshotHarness {
             }
             case SHOOT -> {
                 capturedFile = null;
+                lastLen = -1;
+                stable = 0;
                 try {
                     // grab() expects the GAME DIRECTORY: it appends the
                     // screenshots/ subdirectory itself (mkdir in the grab
                     // path) and writes <date>.png there. Passing the
                     // screenshots dir pre-joined doubles the path — measured
                     // 2026-12-12 (screenshots/screenshots/<date>.png).
-                    Screenshot.grab(mc.gameDirectory,
-                            mc.getMainRenderTarget(), msg -> { });
+                    //
+                    // RACE (measured, CI run 49029783950 recorded bytes=0):
+                    // NeoForge fires ScreenshotEvent synchronously from the
+                    // readback consumer, but the PNG write is dispatched
+                    // async to Util.ioPool() (Screenshot lambda$grab$2
+                    // bytecode). The event's file is 0 bytes when the event
+                    // fires; COLLECT therefore waits for a non-zero, stable
+                    // size instead of copying on the next tick.
+                    Screenshot.grab(mc.gameDirectory, mc.getMainRenderTarget(),
+                            ClientSnapshotHarness::logGrabMessage);
                 } catch (RuntimeException e) {
                     fail("grab-failed", "error=" + e);
                 }
@@ -155,13 +175,24 @@ public final class ClientSnapshotHarness {
             }
             case COLLECT -> {
                 File file = capturedFile;
-                if (file != null && file.isFile()) {
-                    copyAndProve(file, mc);
-                } else if (++ticks > COLLECT_TIMEOUT_TICKS) {
-                    // The event's image is only valid inside the readback
-                    // callback ("Image is not allocated" afterwards), so the
-                    // written FILE is the only viable artifact.
-                    fail("no-screenshot-file", "captured=" + file);
+                if (file == null || !file.isFile() || file.length() == 0) {
+                    if (++ticks > COLLECT_TIMEOUT_TICKS) {
+                        // The event's image is only valid inside the
+                        // readback callback ("Image is not allocated"
+                        // afterwards), so the written FILE is the only
+                        // viable artifact.
+                        fail("no-screenshot-file", "captured=" + file);
+                    }
+                    return;
+                }
+                long len = file.length();
+                if (len == lastLen) {
+                    if (++stable >= STABLE_TICKS) {
+                        copyAndProve(file, mc);
+                    }
+                } else {
+                    lastLen = len;
+                    stable = 0;
                 }
             }
             default -> {
@@ -178,16 +209,37 @@ public final class ClientSnapshotHarness {
         }
     }
 
+    /** grab()'s consumer reports the vanilla outcome as a Component; log it. */
+    private static void logGrabMessage(Component msg) {
+        try {
+            LOGGER.info("Delta client smoke: grab message: {}", msg.getString());
+        } catch (RuntimeException e) {
+            LOGGER.info("Delta client smoke: grab message: <untranslatable {}>", msg);
+        }
+    }
+
     /** Copy the grab to the stable artifact name, prove, and halt(0). */
     private static void copyAndProve(File file, Minecraft mc) {
         phase = Phase.DONE;
         try {
             File out = new File(mc.gameDirectory, SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (out.length() == 0) {
+                fail("empty-snapshot", "bytes=0");
+                return;
+            }
+            // Decode validation: a truncated write (stalled ioPool) becomes
+            // an explicit infrastructure failure instead of smuggling a
+            // corrupt artifact into the comparison as a false regression.
+            BufferedImage img = ImageIO.read(out);
+            if (img == null || img.getWidth() == 0 || img.getHeight() == 0) {
+                fail("snapshot-undecodable", "bytes=" + out.length());
+                return;
+            }
             LOGGER.info("Delta client smoke: CLIENT SNAPSHOT OK world={} settleTicks={} "
-                    + "stats={} snapshot={} bytes={}",
+                            + "stats={} snapshot={} bytes={} image={}x{}",
                     worldId, SETTLE_TICKS, describeStats(stats),
-                    out.getAbsolutePath(), out.length());
+                    out.getAbsolutePath(), out.length(), img.getWidth(), img.getHeight());
         } catch (Exception e) {
             fail("snapshot-copy-failed", "error=" + e);
             return;

@@ -90,8 +90,13 @@ jobs:
           # means the ghost pipeline regressed even if the frame rendered.
           grep "CLIENT SNAPSHOT OK" client.log | grep -Eq 'quads:[1-9]' || {
             echo "::error::proof line reports no ghost quads — mesh pipeline regressed"; exit 1; }
-          test -f adapter/run/client/snapshot-preview.png || {
-            echo "::error::snapshot PNG missing in the game directory"; exit 1; }
+          # bytes>0 guard: ScreenshotEvent precedes the async ioPool PNG
+          # write (run 49029783950 raced and recorded bytes=0); the harness
+          # now waits for a stable non-zero size — assert it here too.
+          grep "CLIENT SNAPSHOT OK" client.log | grep -Eq 'bytes=[1-9]' || {
+            echo "::error::proof line reports bytes=0 — empty screenshot"; exit 1; }
+          test -s adapter/run/client/snapshot-preview.png || {
+            echo "::error::snapshot PNG missing or empty in the game directory"; exit 1; }
           exit $rc
       - name: Collect the snapshot artifact
         if: always()
