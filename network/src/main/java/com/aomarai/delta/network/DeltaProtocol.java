@@ -1,5 +1,7 @@
 package com.aomarai.delta.network;
 
+import com.aomarai.delta.core.LimitDefaults;
+
 /**
  * Wire-protocol constants (§6.1, §20.4): the protocol version every payload
  * carries and the message-size caps both directions enforce. The caps are
@@ -22,8 +24,11 @@ public final class DeltaProtocol {
      * Hard cap on a single client-to-server message. Enforced before any
      * allocation (§hard rule 4); full message-size accounting lands with
      * the backpressure work (#47). C2S caps stay far below S2C caps (§6.1).
+     * Fixed at core's §26.1 parameter default ({@code
+     * LimitDefaults.MAX_PARAMETER_BYTES}, #87) — the value is unchanged,
+     * so this is not a protocol change.
      */
-    public static final int MAX_C2S_PAYLOAD_BYTES = 8192;
+    public static final int MAX_C2S_PAYLOAD_BYTES = LimitDefaults.MAX_PARAMETER_BYTES;
 
     /**
      * Hard cap on a single server-to-client message. S2C may carry progress

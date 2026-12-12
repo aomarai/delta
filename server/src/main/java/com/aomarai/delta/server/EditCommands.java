@@ -200,7 +200,9 @@ public final class EditCommands {
     /**
      * {@code /edit status} (§19.5): own queue depth and limits. Query gate:
      * {@code editor.use} only — the creative gate applies to mutations, not
-     * reads, so this uses {@link OpAdmission#hasEditorUse}.
+     * reads, so this uses {@link OpAdmission#hasEditorUse}. The reported
+     * limits are the config values admission enforces (#87) — never the
+     * compile-time defaults.
      */
     private static int status(CommandContext<CommandSourceStack> ctx) {
         CommandSourceStack source = ctx.getSource();
@@ -211,11 +213,14 @@ public final class EditCommands {
         }
         ServerPlayer player = playerOf(source);
         int inFlight = player != null ? JobTracker.INSTANCE.inFlight(player.getUUID()) : 0;
+        // The enforced limits, read at use time — the same Limits
+        // admission decides with (#87), never the compile-time defaults.
+        Limits limits = OpRequestHandler.limitsFromConfig();
         source.sendSuccess(() -> Component.translatable("delta.command.status.queue", inFlight),
                 false);
         source.sendSuccess(() -> Component.translatable("delta.command.status.limits",
-                OpAdmission.MAX_SELECTION_BLOCKS, OpAdmission.MAX_PARAMETER_BYTES,
-                OpAdmission.MAX_JOBS_PER_PLAYER), false);
+                limits.maxSelectionBlocks(), limits.maxParameterBytes(),
+                limits.maxJobsPerPlayer()), false);
         return 1;
     }
 

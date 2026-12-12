@@ -1,5 +1,6 @@
 package com.aomarai.delta;
 
+import com.aomarai.delta.core.LimitDefaults;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
@@ -10,13 +11,13 @@ import net.neoforged.neoforge.common.ModConfigSpec;
  * when the rate limiter is first constructed (first op); editing it takes
  * effect on restart.
  *
- * <p>Defaults mirror the named constants in
- * {@code com.aomarai.delta.server.OpAdmission} — the canonical values used
- * by {@code OpAdmission.Limits.defaults()} in unit tests. The two must stay
- * in sync; the adapter cannot compile-depend on the server module, so they
- * are literal here. The hard selection ceiling is enforced in core
- * ({@code Selection.MAX_SELECTION_VOLUME}); this config may only lower it
- * (§4.6 backpressure, #47).</p>
+ * <p>Defaults come from core's {@link LimitDefaults} — the single source
+ * of truth shared with {@code OpAdmission} (server: the canonical
+ * constants behind {@code Limits.defaults()} and its unit tests) and the
+ * network wire cap. The hard ceilings — core's {@code
+ * Selection.MAX_SELECTION_VOLUME} and the fixed C2S wire cap — bound the
+ * spec ranges, so these knobs can only lower the defaults (§4.6
+ * backpressure, #47, #87).</p>
  */
 public final class DeltaConfig {
 
@@ -78,17 +79,23 @@ public final class DeltaConfig {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         builder.push("limits");
         MAX_SELECTION_BLOCKS = builder
-                .comment("Maximum selection volume in blocks (huge pastes are bounded by backpressure, #47).")
-                .defineInRange("max_selection_blocks", 1 << 28, 1, Integer.MAX_VALUE);
+                .comment("Maximum selection volume in blocks; the range tops out at core's hard "
+                        + "ceiling, so config can only lower it (backpressure, #47).")
+                .defineInRange("max_selection_blocks", LimitDefaults.MAX_SELECTION_BLOCKS,
+                        1, LimitDefaults.MAX_SELECTION_BLOCKS);
         MAX_PARAMETER_BYTES = builder
-                .comment("Maximum op parameter bytes (network wire cap, re-checked at admission).")
-                .defineInRange("max_parameter_bytes", 8192, 1, 65536);
+                .comment("Maximum op parameter bytes; the range tops out at the fixed C2S wire "
+                        + "cap, so config can only lower it (re-checked at admission, #87).")
+                .defineInRange("max_parameter_bytes", LimitDefaults.MAX_PARAMETER_BYTES,
+                        1, LimitDefaults.MAX_PARAMETER_BYTES);
         MAX_JOBS_PER_PLAYER = builder
                 .comment("Maximum concurrent jobs per player.")
-                .defineInRange("max_jobs_per_player", 4, 1, 64);
+                .defineInRange("max_jobs_per_player", LimitDefaults.MAX_JOBS_PER_PLAYER,
+                        1, 64);
         MAX_ACTIVE_JOBS = builder
                 .comment("Maximum concurrent jobs server-wide (global memory cap for queued patches).")
-                .defineInRange("max_active_jobs", 16, 1, 256);
+                .defineInRange("max_active_jobs", LimitDefaults.MAX_ACTIVE_JOBS,
+                        1, 256);
         REQUESTS_PER_SECOND = builder
                 .comment("Requests per second per player (token-bucket refill rate).")
                 .defineInRange("requests_per_second", 5, 1, 1000);
