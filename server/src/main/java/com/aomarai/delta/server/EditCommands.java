@@ -192,8 +192,7 @@ public final class EditCommands {
             // block): typed codes only (§22.6), logged, never swallowed.
             DeltaMod.LOGGER.warn("Delta command build failure (command): code={} reason={}",
                     e.code(), e.getMessage());
-            feedback(source, new Rejection(e.code(), DeltaMessages.messageKey(e.code()),
-                    DeltaMessages.hintKey(e.code())));
+            feedback(source, new Rejection(e.code()));
             return 0;
         }
     }
@@ -304,23 +303,17 @@ public final class EditCommands {
         Limits limits = OpRequestHandler.limitsFromConfig();
         if (JobTracker.INSTANCE.inFlight(owner) + entries.size() > limits.maxJobsPerPlayer()) {
             logUndoRejected(source, n, ErrorCode.E_BUSY, "per-player");
-            feedback(source, new Rejection(ErrorCode.E_BUSY,
-                    DeltaMessages.messageKey(ErrorCode.E_BUSY),
-                    DeltaMessages.hintKey(ErrorCode.E_BUSY)));
+            feedback(source, new Rejection(ErrorCode.E_BUSY));
             return 0;
         }
         if (OpScheduler.activeCount() + entries.size() > limits.maxActiveJobs()) {
             logUndoRejected(source, n, ErrorCode.E_BUSY, "global");
-            feedback(source, new Rejection(ErrorCode.E_BUSY,
-                    DeltaMessages.messageKey(ErrorCode.E_BUSY),
-                    DeltaMessages.hintKey(ErrorCode.E_BUSY)));
+            feedback(source, new Rejection(ErrorCode.E_BUSY));
             return 0;
         }
         if (rateLimited) {
             logUndoRejected(source, n, ErrorCode.E_QUOTA, null);
-            feedback(source, new Rejection(ErrorCode.E_QUOTA,
-                    DeltaMessages.messageKey(ErrorCode.E_QUOTA),
-                    DeltaMessages.hintKey(ErrorCode.E_QUOTA)));
+            feedback(source, new Rejection(ErrorCode.E_QUOTA));
             return 0;
         }
         // §8.3: every entry must still match the world — and be in this
@@ -336,9 +329,7 @@ public final class EditCommands {
                 // The fingerprints describe another world (#61 review):
                 // §8.3's "undo anyway" is client-side UX over the typed code.
                 logUndoRejected(source, n, ErrorCode.E_CONFLICT, "dimension=" + entry.dimension());
-                feedback(source, new Rejection(ErrorCode.E_CONFLICT,
-                        DeltaMessages.messageKey(ErrorCode.E_CONFLICT),
-                        DeltaMessages.hintKey(ErrorCode.E_CONFLICT)));
+                feedback(source, new Rejection(ErrorCode.E_CONFLICT));
                 return 0;
             }
             Optional<InverseCapture.SectionFingerprint> mismatch =
@@ -348,9 +339,7 @@ public final class EditCommands {
                 logUndoRejected(source, n, ErrorCode.E_CONFLICT,
                         "[" + section.sectionX() + ", " + section.sectionY()
                                 + ", " + section.sectionZ() + "]");
-                feedback(source, new Rejection(ErrorCode.E_CONFLICT,
-                        DeltaMessages.messageKey(ErrorCode.E_CONFLICT),
-                        DeltaMessages.hintKey(ErrorCode.E_CONFLICT)));
+                feedback(source, new Rejection(ErrorCode.E_CONFLICT));
                 return 0;
             }
         }
@@ -417,11 +406,9 @@ public final class EditCommands {
         };
     }
 
-    /** The typed E_NOT_PERMITTED rejection (§22.6 catalog + §22.7 keys). */
+    /** The typed E_NOT_PERMITTED rejection (§22.6 catalog; keys derive at render). */
     private static Rejection notPermitted() {
-        return new Rejection(ErrorCode.E_NOT_PERMITTED,
-                DeltaMessages.messageKey(ErrorCode.E_NOT_PERMITTED),
-                DeltaMessages.hintKey(ErrorCode.E_NOT_PERMITTED));
+        return new Rejection(ErrorCode.E_NOT_PERMITTED);
     }
 
     /**
@@ -445,12 +432,10 @@ public final class EditCommands {
         if (OpAdmission.hasEditorUse(facts)) {
             return null;
         }
-        return new Rejection(ErrorCode.E_NOT_PERMITTED,
-                DeltaMessages.messageKey(ErrorCode.E_NOT_PERMITTED),
-                DeltaMessages.hintKey(ErrorCode.E_NOT_PERMITTED));
+        return new Rejection(ErrorCode.E_NOT_PERMITTED);
     }
 
-    /** Typed rejection feedback: message key plus optional hint (§22.7). */
+    /** Typed rejection feedback: keys derived from the code (§22.7). */
     private static void feedback(CommandSourceStack source, Rejection rejection) {
         // §26.4 rejection metric (#68): every typed refusal on the command
         // channel funnels through here, so the by-code totals cover them
@@ -458,9 +443,12 @@ public final class EditCommands {
         // (OpPipeline.reject, OpRequestHandler.reject); a rejection is
         // counted exactly once — the channels never both see one.
         TickMetrics.INSTANCE.recordRejection(rejection.code());
-        source.sendFailure(Component.translatable(rejection.userMessageKey()));
-        if (rejection.hintKey() != null) {
-            source.sendFailure(Component.translatable(rejection.hintKey()));
+        // CL-10 (v3): nothing stores composed keys — the layout derives
+        // from the typed code at render time, one source (DeltaMessages).
+        source.sendFailure(Component.translatable(DeltaMessages.messageKey(rejection.code())));
+        String hintKey = DeltaMessages.hintKey(rejection.code());
+        if (hintKey != null) {
+            source.sendFailure(Component.translatable(hintKey));
         }
     }
 
@@ -482,8 +470,16 @@ public final class EditCommands {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "completed",
                     completed.blocksChanged(), completed.elapsedMillis()), false);
         } else if (reply instanceof S2COpRejected rejected) {
-            source.sendFailure(Component.translatable(rejected.userMessage()));
-            rejected.hint().ifPresent(hint -> source.sendFailure(Component.translatable(hint)));
+            // Protocol v3 (§6.1 CL-10): the wire carries the typed code
+            // only; the keys derive from it here at render time (§22.7) —
+            // the same DeltaMessages layout the server-side Rejection
+            // composes, one source, no drift.
+            source.sendFailure(Component.translatable(
+                    DeltaMessages.messageKey(rejected.errorCode())));
+            String hintKey = DeltaMessages.hintKey(rejected.errorCode());
+            if (hintKey != null) {
+                source.sendFailure(Component.translatable(hintKey));
+            }
         }
     }
 

@@ -6,8 +6,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -35,18 +33,13 @@ class GoldenHashTest {
     private static final int FIXTURE_FORMAT_VERSION = 1;
     private static final String HASH_ALGORITHM = "SHA-256";
 
+    /**
+     * Delegates to the production surface ({@link PatchHash#hex(byte[])}):
+     * the fixture digest and the wire patch hash come from one
+     * implementation and cannot drift.
+     */
     static String sha256Hex(byte[] data) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance(HASH_ALGORITHM);
-            StringBuilder sb = new StringBuilder();
-            for (byte b : digest.digest(data)) {
-                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
-                sb.append(Character.forDigit(b & 0xF, 16));
-            }
-            return sb.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
+        return PatchHash.hex(data);
     }
 
     private static byte[] fill(BlockDescriptor target, Selection selection, long seed) {

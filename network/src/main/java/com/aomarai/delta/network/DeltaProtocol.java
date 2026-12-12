@@ -15,7 +15,7 @@ public final class DeltaProtocol {
      * every message carries it, and the schema snapshot test fails if a
      * schema changes without a version bump (AGENTS.md).
      */
-    public static final int PROTOCOL_VERSION = 2;
+    public static final int PROTOCOL_VERSION = 3;
 
     /** String form of {@link #PROTOCOL_VERSION} for registrar metadata. */
     public static final String PROTOCOL_VERSION_STRING = Integer.toString(PROTOCOL_VERSION);

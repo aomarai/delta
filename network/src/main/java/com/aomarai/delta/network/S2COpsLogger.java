@@ -8,7 +8,8 @@ import org.slf4j.Logger;
 /**
  * Dev-verification logger for the server-to-client operation payloads: one
  * debug line per received payload, so the round trip is observable in dev
- * runs before the M5 UI replaces it.
+ * runs until the client editor UI replaces it (rejection-display boundary:
+ * {@link S2COpRejected}).
  */
 public final class S2COpsLogger {
 

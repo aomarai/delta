@@ -304,6 +304,12 @@ is revised, entries fold into it and are removed here.
   `EditCommands`).
 - **Suggested design text (§20.5):** "Rejections carry the typed ErrorCode only; player-facing
   text is resolved client-side from lang keys derived from the code."
+- **Status (landed, #107 / protocol v3):** `S2COpRejected` trimmed to
+  `(protocolVersion, requestId, errorCode)`; schema snapshot regenerated; the server reject
+  paths (`OpPipeline`, `OpRequestHandler`) send the code only and `EditCommands.feedbackPayload`
+  derives keys via `DeltaMessages` at render time. `OpAdmission.Rejection` keeps its composed
+  keys — the command channel renders server-side from one layout source, and the wire no
+  longer carries derivable strings. The suggested design text above now holds as written.
 
 ## CL-11 — Non-player command sources keep console trust and the console label until M8 (§19.5, §25.3)
 

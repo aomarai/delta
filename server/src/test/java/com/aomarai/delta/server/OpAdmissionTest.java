@@ -2,7 +2,6 @@ package com.aomarai.delta.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aomarai.delta.core.ErrorCode;
@@ -95,7 +94,7 @@ class OpAdmissionTest {
     }
 
     @Test
-    void malformedInputIsRejectedFirstWithNoHint() {
+    void malformedInputIsRejectedFirst() {
         // Malformed wins over every other defect: nothing about the rest of
         // the request is trustworthy (§hard rule 4).
         Optional<OpAdmission.Rejection> rejection = OpAdmission.decide(
@@ -103,8 +102,7 @@ class OpAdmissionTest {
                         nonOpSurvival(), overworld()));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_MALFORMED, r.code());
-        assertEquals("delta.op_rejected.e_malformed", r.userMessageKey());
-        assertNull(r.hintKey(), "E_MALFORMED has no actionable hint (§22.7)");
+        // The no-hint contract for E_MALFORMED is pinned by DeltaMessagesTest.
     }
 
     @Test
@@ -115,8 +113,6 @@ class OpAdmissionTest {
                         operatorCreative(), overworld()));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_VERSION, r.code());
-        assertEquals("delta.op_rejected.e_version", r.userMessageKey());
-        assertEquals("delta.op_hint.e_version", r.hintKey());
     }
 
     @Test
@@ -147,7 +143,6 @@ class OpAdmissionTest {
                         operatorCreative(), overworld()));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_TOO_LARGE, r.code());
-        assertEquals("delta.op_rejected.e_too_large", r.userMessageKey());
     }
 
     @Test
@@ -208,7 +203,6 @@ class OpAdmissionTest {
                         operatorCreative(), outsideBorder));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_OUT_OF_WORLD, r.code());
-        assertEquals("delta.op_rejected.e_out_of_world", r.userMessageKey());
     }
 
     @Test
@@ -247,7 +241,6 @@ class OpAdmissionTest {
                         operatorCreative(), protectedWorld));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_PROTECTED, r.code());
-        assertEquals("delta.op_rejected.e_protected", r.userMessageKey());
 
         OpAdmission.PlayerFacts claimHolder =
                 new OpAdmission.PlayerFacts(1, false, false, false, true, false, true);
@@ -265,7 +258,6 @@ class OpAdmissionTest {
                         nonOpSurvival(), overworld()));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_NOT_PERMITTED, r.code());
-        assertEquals("delta.op_rejected.e_not_permitted", r.userMessageKey());
     }
 
     @Test
@@ -333,7 +325,6 @@ class OpAdmissionTest {
                         operatorCreative(), overworld()));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_BUSY, r.code());
-        assertEquals("delta.op_rejected.e_busy", r.userMessageKey());
     }
 
     @Test
@@ -356,7 +347,6 @@ class OpAdmissionTest {
                         OpAdmission.Limits.defaults()));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_BUSY, r.code());
-        assertEquals("delta.op_rejected.e_busy", r.userMessageKey());
     }
 
     @Test
@@ -409,7 +399,6 @@ class OpAdmissionTest {
                         operatorCreative(), overworld()));
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_QUOTA, r.code());
-        assertEquals("delta.op_rejected.e_quota", r.userMessageKey());
     }
 
     @Test
