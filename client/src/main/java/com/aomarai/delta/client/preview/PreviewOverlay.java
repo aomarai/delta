@@ -203,10 +203,13 @@ public final class PreviewOverlay {
 
     /**
      * §5.2 step 5: client-side chunk load/unload invalidates the preview
-     * counts. The level filter keeps the singleplayer integrated server's
-     * chunk events from marking the client-thread session off-thread
-     * (§hard rule 3): the physical client's game bus also sees the
-     * integrated server's events.
+     * counts. NeoForge's bus rejects listeners registered on abstract
+     * event classes at registration time — the client crashed on load
+     * (#119) — so the two concrete {@link ChunkEvent} subclasses share one
+     * invalidation pass. The level filter keeps the singleplayer
+     * integrated server's chunk events from marking the client-thread
+     * session off-thread (§hard rule 3): the physical client's game bus
+     * also sees the integrated server's events.
      *
      * <p>Known v1 limitation: an in-place block edit inside an already
      * loaded chunk has no client-side event in the NeoForge API (BlockEvent
@@ -215,7 +218,17 @@ public final class PreviewOverlay {
      * #109 hash agreement are the designed detection nets.
      */
     @SubscribeEvent
-    static void onChunkChange(ChunkEvent<?> event) {
+    static void onChunkLoad(ChunkEvent.Load event) {
+        invalidateIfClientLevel(event);
+    }
+
+    /** Chunk unload — the same invalidation pass as {@link #onChunkLoad}. */
+    @SubscribeEvent
+    static void onChunkUnload(ChunkEvent.Unload event) {
+        invalidateIfClientLevel(event);
+    }
+
+    private static void invalidateIfClientLevel(ChunkEvent<?> event) {
         if (event.getChunk().getLevel() instanceof ClientLevel) {
             session.markDirty(); // no-op while no operation is previewed
         }
