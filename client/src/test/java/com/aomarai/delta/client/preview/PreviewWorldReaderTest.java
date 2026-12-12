@@ -11,9 +11,11 @@ import org.junit.jupiter.api.Test;
 /**
  * Unknown-vs-real semantics of the preview seam (§5.3): a loaded chunk
  * column reports loaded, an unloaded column reports the unknown signal
- * instead of throwing or guessing, and state reads pass through when
- * loaded and refuse with a programming error when not. Faked probe and
- * states keep the test free of any registry bootstrap.
+ * instead of throwing or guessing, positions outside the dimension's
+ * build extent (§21.2) report unknown through the height-range
+ * predicate, and state reads pass through when loaded and refuse with a
+ * programming error when not. Faked probe and states keep the test free
+ * of any registry bootstrap.
  */
 class PreviewWorldReaderTest {
 
@@ -107,4 +109,26 @@ class PreviewWorldReaderTest {
         assertEquals(-2, probe.lastChunkX);
         assertEquals(-1, probe.lastChunkZ);
     }
+
+    @Test
+    void outOfBuildHeightPositionsReportUnknownEvenWhenLoaded() {
+        PreviewWorldReader<Integer> reader = new PreviewWorldReader<>(
+                new FakeProbe(Set.of(chunkKey(0, 0))), new FakeStates(),
+                PreviewWorldReader.buildHeightRange(-64, 384));
+
+        assertTrue(reader.isLoaded(5, 64, 5));           // inside range
+        assertFalse(reader.isLoaded(5, 321, 5));          // >= min+height
+        assertFalse(reader.isLoaded(5, -65, 5));          // below minimum
+        assertThrows(IllegalStateException.class, () -> reader.stateAt(5, 321, 5));
+    }
+
+    @Test
+    void buildHeightRangeCoversTheDimensionExtent() {
+        java.util.function.LongPredicate range = PreviewWorldReader.buildHeightRange(-64, 384);
+        assertTrue(range.test(-64));
+        assertTrue(range.test(319));
+        assertFalse(range.test(320));
+        assertFalse(range.test(-65));
+    }
+
 }

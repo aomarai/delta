@@ -1,6 +1,7 @@
 package com.aomarai.delta.client.preview;
 
 import com.aomarai.delta.core.FillOperation;
+import java.util.Objects;
 
 /**
  * Preview operation state (§5.5: "Keep UI state separate from operation
@@ -56,9 +57,13 @@ public final class PreviewSession {
         }
     }
 
-    /** Publishes freshly computed counts and clears the dirty flag. */
+    /**
+     * Publishes freshly computed counts and clears the dirty flag. Never
+     * null: a null publish would clear the flag while leaving the counts
+     * absent, hiding the readout until the next invalidation.
+     */
     public void publishCounts(PreviewCounts.Counts counts) {
-        this.counts = counts;
+        this.counts = Objects.requireNonNull(counts, "counts");
         this.dirty = false;
     }
 }

@@ -28,8 +28,9 @@ public final class PreviewCounts {
     /**
      * Walks the patch and counts positions whose current state differs
      * from {@code target} (changed) and positions the world view cannot
-     * answer (unknown, §5.3). Positions are decoded from the section
-     * base in the canonical order (§21.1: y-major, x-minor —
+     * answer (unknown, §5.3 — an unloaded chunk column, or a y outside
+     * the dimension's build extent, §21.2). Positions are decoded from
+     * the section base in the canonical order (§21.1: y-major, x-minor —
      * {@code (ly << 8) | (lz << 4) | lx}).
      *
      * @param sameState state identity test (production: interned

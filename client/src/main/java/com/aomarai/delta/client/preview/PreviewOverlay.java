@@ -3,6 +3,7 @@ package com.aomarai.delta.client.preview;
 import com.aomarai.delta.BlockStateResolver;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.Selection;
@@ -30,11 +31,12 @@ import net.neoforged.neoforge.event.level.ChunkEvent;
  * the per-frame gizmo collection IS the overlay batch) plus a
  * changed/unknown count readout on the HUD.
  *
- * <p>Invalidation (§5.2 step 5) is event-driven: chunk load/unload marks
- * the session dirty; parameters and selection change through
- * {@link PreviewSession#setOperation}; nothing rebuilds per tick. The
- * dirty flag coalesces multiple invalidations into at most one
- * recompute per frame.
+ * <p>Invalidation (§5.2 step 5) is event-driven: client-side chunk
+ * load/unload marks the session dirty; parameters and selection change
+ * through {@link PreviewSession#setOperation}; nothing rebuilds per
+ * tick. The dirty flag coalesces multiple invalidations into at most
+ * one recompute per frame. Session state is per-world: a level change
+ * (dimension transfer, reconnect) or logout clears it.
  *
  * <p>Dev-only demo: with {@code DELTA_DEV_PREVIEW} set, a deterministic
  * 16×4×16 stone box centered on the player seeds on the first render
@@ -48,8 +50,10 @@ public final class PreviewOverlay {
     static final int OUTLINE_COLOR = 0xFF38B6FF;
 
     /**
-     * Lang key for the HUD readout (§22.7: resolved client-side; the lang
-     * entry ships with the #108 client lang packaging).
+     * Lang key for the HUD readout (§22.7: resolved client-side). The lang
+     * entry intentionally ships with the #108 client lang packaging — until
+     * then the dev HUD shows the key path verbatim; a duplicate
+     * namespace+locale lang file across modules is deliberately not added.
      */
     static final String READOUT_KEY = "delta.preview.readout";
 
@@ -63,12 +67,34 @@ public final class PreviewOverlay {
     /** Client-thread-only session (§hard rule 3); owned by this handler. */
     private static PreviewSession session = new PreviewSession();
 
+    /** Last frame's level: session state is per-world, cleared on change. */
+    private static ClientLevel lastLevel;
+
+    /** The dev demo seeds once per level — a rejected demo must not re-seed. */
+    private static boolean demoSeeded;
+
     private PreviewOverlay() {}
+
+    /**
+     * The overlay's session — the update path for the previewed operation:
+     * op sources (M6 UI, macros, scripting — §5.5 "presets, macros and
+     * scripting can later drive the same code path") call
+     * {@link PreviewSession#setOperation}; the next frame re-renders.
+     */
+    public static PreviewSession session() {
+        return session;
+    }
 
     /** Outline pass (§5.1): selection bbox edges + recompute when dirty. */
     @SubscribeEvent
     static void onRenderLevel(RenderLevelStageEvent.AfterOpaqueBlocks event) {
-        if (session.operation() == null && DEV_PREVIEW_ENABLED) {
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level != lastLevel) {
+            lastLevel = level;
+            demoSeeded = false; // a new level gets a fresh dev-demo chance
+            session.setOperation(null); // per-world state does not cross levels
+        }
+        if (session.operation() == null && DEV_PREVIEW_ENABLED && !demoSeeded) {
             seedDevDemoOperation();
         }
         FillOperation operation = session.operation();
@@ -76,7 +102,13 @@ public final class PreviewOverlay {
             return;
         }
         if (session.isDirty()) {
-            session.publishCounts(recompute(operation));
+            PreviewCounts.Counts counts = recompute(operation);
+            if (counts != null) {
+                session.publishCounts(counts);
+            }
+        }
+        if (session.operation() == null) {
+            return; // the recompute rejected the preview — nothing left to draw
         }
         SelectionOutline outline = session.outline();
         for (int edge = 0; edge < SelectionOutline.edgeCount(); edge++) {
@@ -98,10 +130,24 @@ public final class PreviewOverlay {
         gui.drawString(font, text, 8, 8, 0xFFFFFFFF, true);
     }
 
-    /** §5.2 step 5: chunk load/unload invalidates the preview counts. */
+    /**
+     * §5.2 step 5: client-side chunk load/unload invalidates the preview
+     * counts. The level filter keeps the singleplayer integrated server's
+     * chunk events from marking the client-thread session off-thread
+     * (§hard rule 3): the physical client's game bus also sees the
+     * integrated server's events.
+     *
+     * <p>Known v1 limitation: an in-place block edit inside an already
+     * loaded chunk has no client-side event in the NeoForge API (BlockEvent
+     * is server-side), so counts stay stale until the next chunk or
+     * operation invalidation — §5.3's dev-build mismatch logging and the
+     * #109 hash agreement are the designed detection nets.
+     */
     @SubscribeEvent
     static void onChunkChange(ChunkEvent<?> event) {
-        session.markDirty(); // no-op while no operation is previewed
+        if (event.getChunk().getLevel() instanceof ClientLevel) {
+            session.markDirty(); // no-op while no operation is previewed
+        }
     }
 
     /** Preview state is per-world: logout clears it (§5.5 separation). */
@@ -128,18 +174,36 @@ public final class PreviewOverlay {
         Selection selection = Selection.box(x - 8, y, z - 8, x + 7, y + 3, z + 7);
         session.setOperation(new FillOperation(
                 BlockDescriptor.of("minecraft:stone"), selection, 0L));
+        demoSeeded = true; // once per level: a rejected demo must not re-seed
     }
 
     /**
      * Recomputes the patch and its counts against the client world
      * (§5.1: the same core op code against a read-only view). Target
-     * resolution is fail-fast (§22.6): an unresolvable descriptor rejects
-     * the preview instead of showing a wrong count.
+     * resolution failure (§22.6) rejects the preview AT THE BOUNDARY: the
+     * typed error is logged once and the session cleared — an exception
+     * must never escape a render callback (that would crash the client
+     * instead of rejecting the preview). Returns {@code null} when the
+     * preview was rejected.
+     *
+     * <p>Budget note (§5.2, AGENTS L74): dirty-coalescing bounds the
+     * recompute to once per frame and the §26.1 selection cap bounds the
+     * patch size; the streaming per-section worker-thread diff is the
+     * mesh pipeline's job (#106 — §5.2 "diff → cull → per-section worker
+     * meshing"). This synchronous path stays for the outline-first slice.
      */
     private static PreviewCounts.Counts recompute(FillOperation operation) {
+        BlockState target;
+        try {
+            target = BlockStateResolver.resolve(operation.target());
+        } catch (DeltaException e) {
+            DeltaMod.LOGGER.error("Delta preview rejected: code={} reason={}",
+                    e.code(), e.getMessage());
+            session.setOperation(null);
+            return null;
+        }
         ClientLevel level = Minecraft.getInstance().level;
         Patch patch = operation.toPatch();
-        BlockState target = BlockStateResolver.resolve(operation.target());
         // Interned canonical states: reference equality is the identity
         // (§20.2 — descriptors resolve to registry-canonical states).
         return PreviewCounts.count(patch, PreviewWorldReader.forLevel(level),
