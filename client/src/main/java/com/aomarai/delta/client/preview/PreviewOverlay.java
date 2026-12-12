@@ -1,6 +1,7 @@
 package com.aomarai.delta.client.preview;
 
 import com.aomarai.delta.BlockStateResolver;
+import com.aomarai.delta.DeltaClientConfig;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
@@ -8,7 +9,9 @@ import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.Selection;
 import java.text.NumberFormat;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.BiPredicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -17,6 +20,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -31,7 +35,11 @@ import net.neoforged.neoforge.event.level.ChunkEvent;
  * "outline first"): draws the selection bounding-box outline through the
  * game's own gizmo system ({@link Gizmos} — zero custom buffer code;
  * the per-frame gizmo collection IS the overlay batch) plus a
- * changed/unknown count readout on the HUD.
+ * changed/unknown count readout on the HUD. The ghost mesh pipeline
+ * (#106, §5.2): diff/cull on the client thread ({@link GhostDiff}),
+ * per-section meshes on the mesh worker ({@link GhostMeshEngine}),
+ * drawn after translucent blocks through the debug quad pipeline
+ * ({@link GhostRenderer}) under the §26.2 config budgets.
  *
  * <p>Invalidation (§5.2 step 5) is event-driven: client-side chunk
  * load/unload marks the session dirty; parameters and selection change
@@ -74,6 +82,21 @@ public final class PreviewOverlay {
     /** The dev demo seeds once per level — a rejected demo must not re-seed. */
     private static boolean demoSeeded;
 
+    /** Mesh worker handoff (§5.2 steps 3–4): the client thread submits
+     * immutable face snapshots, the render thread polls results; the
+     * worker never touches live game state (§hard rule 3). */
+    private static final GhostMeshEngine meshEngine = new GhostMeshEngine(DeltaMod.LOGGER);
+
+    /** Render-thread per-section mesh cache (§5.2 step 4; §5.4 budget). */
+    private static final GhostMeshCache meshCache = new GhostMeshCache();
+
+    /**
+     * Generation of the newest submitted mesh job. Polled batches carry
+     * theirs ({@link GhostMeshEngine.MeshBatch}); a mismatch means a
+     * superseded job's stale geometry — dropped, never installed.
+     */
+    private static long lastMeshGeneration = -1L;
+
     private PreviewOverlay() {}
 
     /**
@@ -94,6 +117,9 @@ public final class PreviewOverlay {
             lastLevel = level;
             demoSeeded = false; // a new level gets a fresh dev-demo chance
             session.setOperation(null); // per-world state does not cross levels
+            lastMeshGeneration = -1L;
+            meshEngine.cancel(); // in-flight meshes of the old level die here
+            meshCache.clear(); // free the old level's meshes (§5.4)
         }
         if (session.operation() == null && DEV_PREVIEW_ENABLED && !demoSeeded) {
             seedDevDemoOperation();
@@ -103,10 +129,7 @@ public final class PreviewOverlay {
             return;
         }
         if (session.isDirty()) {
-            PreviewCounts.Counts counts = recompute(operation);
-            if (counts != null) {
-                session.publishCounts(counts);
-            }
+            recompute(operation); // publishes counts; a rejection clears the session
         }
         if (session.operation() == null) {
             return; // the recompute rejected the preview — nothing left to draw
@@ -114,6 +137,38 @@ public final class PreviewOverlay {
         SelectionOutline outline = session.outline();
         for (int edge = 0; edge < SelectionOutline.edgeCount(); edge++) {
             Gizmos.line(outline.start(edge), outline.end(edge), OUTLINE_COLOR);
+        }
+    }
+
+    /**
+     * Ghost mesh pass (§5.2 steps 3–4): render-thread draw of the cached
+     * per-section meshes. Polls the worker's tagged batch — a batch from
+     * a superseded job is dropped, and the newest REPLACES the cache
+     * wholesale so stale sections die with the job (§5.4 "free
+     * aggressively"). Cached meshes stay drawn until their replacement
+     * arrives (no flicker on frequent chunk invalidations); op end,
+     * rejection, level change and logout free everything. Stage: after
+     * translucent blocks so ghosts blend against transparent world
+     * geometry (§5.1 overlay pass); the outline stays at
+     * AfterOpaqueBlocks.
+     */
+    @SubscribeEvent
+    static void onRenderGhostMeshes(RenderLevelStageEvent.AfterTranslucentBlocks event) {
+        if (session.operation() == null) {
+            if (!meshCache.isEmpty()) {
+                // Op end frees aggressively (§5.4): meshes go with the session.
+                lastMeshGeneration = -1L;
+                meshEngine.cancel();
+                meshCache.clear();
+            }
+            return;
+        }
+        GhostMeshEngine.MeshBatch batch = meshEngine.pollResult();
+        if (batch != null && batch.jobId() == lastMeshGeneration) {
+            meshCache.replaceAll(batch.meshes(), meshBudget().memoryBudgetBytes());
+        }
+        if (!meshCache.isEmpty()) {
+            GhostRenderer.draw(meshCache.meshes(), event.getModelViewMatrix());
         }
     }
 
@@ -170,6 +225,9 @@ public final class PreviewOverlay {
     @SubscribeEvent
     static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         session.setOperation(null);
+        lastMeshGeneration = -1L;
+        meshEngine.cancel();
+        meshCache.clear();
     }
 
     /**
@@ -199,16 +257,20 @@ public final class PreviewOverlay {
      * resolution failure (§22.6) rejects the preview AT THE BOUNDARY: the
      * typed error is logged once and the session cleared — an exception
      * must never escape a render callback (that would crash the client
-     * instead of rejecting the preview). Returns {@code null} when the
-     * preview was rejected.
+     * instead of rejecting the preview). A rejected preview clears the
+     * session — counts and meshes with it.
      *
      * <p>Budget note (§5.2, AGENTS L74): dirty-coalescing bounds the
-     * recompute to once per frame and the §26.1 selection cap bounds the
-     * patch size; the streaming per-section worker-thread diff is the
-     * mesh pipeline's job (#106 — §5.2 "diff → cull → per-section worker
-     * meshing"). This synchronous path stays for the outline-first slice.
+     * recompute to once per frame; the diff's allocation is bounded by
+     * the loaded-chunk set (§5.3 — unloaded positions emit nothing) and
+     * the mesh build's by the vertex cap itself (GhostMeshEngine bounds
+     * FULL allocation at one quad past it). Diff/cull (#106) stays here
+     * on the client thread — event-driven, so its allocation is outside
+     * the per-frame rule; the per-section mesh BUILD is the worker's job
+     * (§5.2 steps 3–4; hard rule 3 — only immutable face records cross
+     * the handoff).</p>
      */
-    private static PreviewCounts.Counts recompute(FillOperation operation) {
+    private static void recompute(FillOperation operation) {
         BlockState target;
         try {
             target = BlockStateResolver.resolve(operation.target());
@@ -216,13 +278,42 @@ public final class PreviewOverlay {
             DeltaMod.LOGGER.error("Delta preview rejected: code={} reason={}",
                     e.code(), e.getMessage());
             session.setOperation(null);
-            return null;
+            lastMeshGeneration = -1L;
+            meshEngine.cancel();
+            meshCache.clear();
+            return;
         }
         ClientLevel level = Minecraft.getInstance().level;
         Patch patch = operation.toPatch();
         // Interned canonical states: reference equality is the identity
         // (§20.2 — descriptors resolve to registry-canonical states).
-        return PreviewCounts.count(patch, PreviewWorldReader.forLevel(level),
-                target, (current, expected) -> current == expected);
+        PreviewWorldReader<BlockState> reader = PreviewWorldReader.forLevel(level);
+        BiPredicate<BlockState, BlockState> sameState =
+                (current, expected) -> current == expected;
+        session.publishCounts(PreviewCounts.count(patch, reader, target, sameState));
+        // §5.2 steps 1–2 + handoff: diff/cull on the client thread, the
+        // immutable face snapshot goes to the mesh worker (§hard rule 3).
+        // An air target is a REMOVAL: solid ghost cubes would show the
+        // opposite of the result, so removals preview as outline + counts
+        // (§5.3-style; a distinct removal representation — hatching — is
+        // deferred, tracked in the #106 review follow-up).
+        List<GhostFace> faces = target.is(Blocks.AIR)
+                ? List.of()
+                : GhostDiff.visibleFaces(patch, reader, target, sameState);
+        lastMeshGeneration = meshEngine.submit(faces, meshBudget(),
+                DeltaClientConfig.GHOST_TINT.getAsInt());
+    }
+
+    /**
+     * Mesh budgets from config AT USE (§26.2 keys; the #47 read-at-use
+     * pattern — file edits take effect on the next preview, never cached
+     * across edits). AGENTS L86: limits come from configuration.
+     */
+    private static PreviewBudget meshBudget() {
+        return new PreviewBudget(
+                DeltaClientConfig.MAX_VERTICES.getAsInt(),
+                DeltaClientConfig.MAX_BUILD_TIME_MS.getAsInt(),
+                DeltaClientConfig.MEMORY_BUDGET_MB.getAsInt() * 1024L * 1024L,
+                DegradationLevel.ofConfig(DeltaClientConfig.QUALITY.getAsInt()));
     }
 }

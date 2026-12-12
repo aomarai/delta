@@ -1,0 +1,89 @@
+package com.aomarai.delta;
+
+import net.neoforged.neoforge.common.ModConfigSpec;
+
+/**
+ * Delta CLIENT config (§26.2 "Client configuration"). Registered by
+ * {@link DeltaMod} as {@code delta-client.toml}. CLIENT-type config is
+ * loaded on client distributions only — a dedicated server never reads
+ * this file (the E2E server run proves the registration is harmless
+ * server-side).
+ *
+ * <p>Budgets are read at job-submit time (the next preview), never
+ * cached across edits — the same read-at-use pattern as the §26.1
+ * limits (#47). AGENTS L86: limits come from configuration, with origin
+ * comments.</p>
+ */
+public final class DeltaClientConfig {
+
+    /**
+     * Per-frame ghost mesh vertex cap (§26.2 {@code preview.max_vertices};
+     * §5.2 "hard caps from configuration"). Default 262144 vertices =
+     * 65536 quads (4 vertices per quad); exceeding it degrades the
+     * geometry or falls back to outline (#106).
+     */
+    public static final ModConfigSpec.IntValue MAX_VERTICES;
+
+    /**
+     * Per-JOB ghost mesh build time cap in milliseconds (§5.2's "mesh
+     * build time" bound). Builds run on the worker thread — render frames
+     * only poll and draw cached meshes — so the cap measures one job's
+     * whole build; over it the job degrades. The worker MEASURES actual
+     * build time against it (AGENTS L78: measure, do not guess).
+     */
+    public static final ModConfigSpec.IntValue MAX_BUILD_TIME_MS;
+
+    /**
+     * Client memory budget in MiB for cached ghost meshes (§5.4 "charge
+     * against the client memory budget and free aggressively"). Default
+     * 32; a job over budget is dropped to outline + counts.
+     */
+    public static final ModConfigSpec.IntValue MEMORY_BUDGET_MB;
+
+    /**
+     * Preview quality ceiling (§26.2 {@code preview.quality}: "Full,
+     * simplified or outline only"). 0 = FULL (unit quads per visible
+     * face), 1 = SIMPLIFIED (greedy-merged quads), 2 = OUTLINE only (no
+     * mesh — outline + count readout). Default 0. Maps to the client
+     * module's DegradationLevel (#106); automatic degradation never goes
+     * above this ceiling.
+     */
+    public static final ModConfigSpec.IntValue QUALITY;
+
+    /**
+     * Ghost tint as ARGB (§26.2 {@code preview.tint}; §5.4 v1 single
+     * color tint plus alpha). Default 0x6638B6FF — the outline hue at
+     * ~40% alpha, distinguishable from the outline by alpha. Read at use
+     * (AGENTS L86); an alternative-palette / pattern-mode (non-color) cue
+     * for color-vision deficiency (AGENTS L192) is tracked as a #106
+     * review follow-up.
+     */
+    public static final ModConfigSpec.IntValue GHOST_TINT;
+
+    /** The spec {@link DeltaMod} registers; produces {@code delta-client.toml}. */
+    public static final ModConfigSpec SPEC;
+
+    static {
+        ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
+        builder.push("preview");
+        MAX_VERTICES = builder
+                .comment("Per-frame ghost mesh vertex cap (§5.2); 4 vertices per quad.")
+                .defineInRange("max_vertices", 262144, 4096, 4 * 1024 * 1024);
+        MAX_BUILD_TIME_MS = builder
+                .comment("Ghost mesh build time cap in ms per job (§5.2); the worker measures against it.")
+                .defineInRange("max_build_time_ms", 4, 1, 50);
+        MEMORY_BUDGET_MB = builder
+                .comment("Client memory budget in MiB for cached ghost meshes (§5.4); freed aggressively.")
+                .defineInRange("memory_budget_mb", 32, 1, 1024);
+        QUALITY = builder
+                .comment("Preview quality ceiling: 0=full, 1=simplified (greedy-merged), 2=outline only (§26.2).")
+                .defineInRange("quality", 0, 0, 2);
+        GHOST_TINT = builder
+                .comment("Ghost tint ARGB (§26.2 preview.tint); default 0x6638B6FF — outline hue at ~40% alpha.")
+                .defineInRange("tint", 0x6638B6FF, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        builder.pop();
+        SPEC = builder.build();
+    }
+
+    private DeltaClientConfig() {}
+}
