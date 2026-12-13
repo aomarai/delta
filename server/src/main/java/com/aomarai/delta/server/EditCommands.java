@@ -216,11 +216,12 @@ public final class EditCommands {
         // The enforced limits, read at use time — the same Limits
         // admission decides with (#87), never the compile-time defaults.
         Limits limits = OpRequestHandler.limitsFromConfig();
-        source.sendSuccess(() -> Component.translatable("delta.command.status.queue", inFlight),
-                false);
+        source.sendSuccess(() -> Component.translatable("delta.command.status.queue",
+                DeltaMessages.number(player, inFlight)), false);
         source.sendSuccess(() -> Component.translatable("delta.command.status.limits",
-                limits.maxSelectionBlocks(), limits.maxParameterBytes(),
-                limits.maxJobsPerPlayer()), false);
+                DeltaMessages.number(player, limits.maxSelectionBlocks()),
+                DeltaMessages.number(player, limits.maxParameterBytes()),
+                DeltaMessages.number(player, limits.maxJobsPerPlayer())), false);
         return 1;
     }
 
@@ -372,8 +373,8 @@ public final class EditCommands {
         DeltaMod.LOGGER.info("Delta undo submitted (command): actor={} ({}) entries={} "
                 + "requestIds={}", actorId(source), source.getTextName(), submitted, requestIds);
         final int announced = submitted;
-        source.sendSuccess(() -> Component.translatable("delta.command.undo.starting", announced),
-                false);
+        source.sendSuccess(() -> Component.translatable("delta.command.undo.starting",
+                DeltaMessages.number(player, announced)), false);
         return 1;
     }
 
@@ -456,19 +457,23 @@ public final class EditCommands {
      * Maps pipeline replies into command feedback (§22.7 keys only). The
      * payload types are shared across commands; {@code keyPrefix} selects
      * the per-command wording ({@code delta.command.fill.} vs
-     * {@code delta.command.undo.}, #61).
+     * {@code delta.command.undo.}, #61). Numeric arguments are formatted
+     * with the player's locale at composition time (#115).
      */
     private static void feedbackPayload(CommandSourceStack source, CustomPacketPayload reply,
             String keyPrefix) {
+        ServerPlayer player = playerOf(source);
         if (reply instanceof S2COpAccepted accepted) {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "accepted",
-                    accepted.estimatedCostBlocks()), false);
+                    DeltaMessages.number(player, accepted.estimatedCostBlocks())), false);
         } else if (reply instanceof S2CProgress progress) {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "progress",
-                    progress.blocksDone(), progress.blocksTotal()), false);
+                    DeltaMessages.number(player, progress.blocksDone()),
+                    DeltaMessages.number(player, progress.blocksTotal())), false);
         } else if (reply instanceof S2COpCompleted completed) {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "completed",
-                    completed.blocksChanged(), completed.elapsedMillis()), false);
+                    DeltaMessages.number(player, completed.blocksChanged()),
+                    DeltaMessages.number(player, completed.elapsedMillis())), false);
         } else if (reply instanceof S2COpRejected rejected) {
             // Protocol v3 (§6.1 CL-10): the wire carries the typed code
             // only; the keys derive from it here at render time (§22.7) —

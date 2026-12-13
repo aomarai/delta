@@ -74,4 +74,25 @@ class DeltaMessagesTest {
         assertEquals("delta.op_hint.e_internal",
                 DeltaMessages.hintKey(ErrorCode.E_INTERNAL));
     }
+
+    @Test
+    void numericArgumentsRenderWithLocaleGrouping() {
+        // §22.7 / #115: vanilla renders non-Component translatable args
+        // with Object.toString() (no grouping) — the seam formats before
+        // composition; the lang file's %s style is unchanged. Two distinct
+        // locales per the acceptance.
+        assertEquals("1,024", DeltaMessages.number(1024L, "en_us"));
+        assertEquals("1.024", DeltaMessages.number(1024L, "de_de"));
+        assertEquals("1,234,567", DeltaMessages.number(1234567L, "en_us"));
+        assertEquals("268,435,456", DeltaMessages.number(1 << 28, "en_us"));
+        assertEquals("0", DeltaMessages.number(0L, "en_us"));
+    }
+
+    @Test
+    void absentLanguageTagsFallBackToRootGrouping() {
+        // Console players and dev-harness players have no synced language.
+        assertEquals("1,024", DeltaMessages.number(1024L, (String) null));
+        assertEquals("1,024", DeltaMessages.number(1024L, ""));
+        assertEquals("1.024", DeltaMessages.number(1024L, "de"));
+    }
 }

@@ -593,12 +593,14 @@ final class OpJob {
     /**
      * §8.2 "drop the oldest with a visible notice": the audit line always
      * fires (job id on every line, §AGENTS.md); the player-facing message
-     * is a §22.7 key, never raw text.
+     * is a §22.7 key, never raw text, with the count locale-formatted
+     * (#115).
      */
     private void notifyEviction(int evicted) {
         DeltaMod.LOGGER.info("Delta history eviction: owner={} entriesEvicted={} requestId={}",
                 owner, evicted, requestId);
-        sendToOwner("delta.history.evicted", evicted);
+        ServerPlayer player = ownerPlayer();
+        sendToOwner(player, "delta.history.evicted", DeltaMessages.number(player, evicted));
     }
 
     /**
@@ -610,20 +612,29 @@ final class OpJob {
     private void notifyNotUndoable() {
         DeltaMod.LOGGER.info("Delta history not recorded (entry over cap): owner={} requestId={}",
                 owner, requestId);
-        sendToOwner("delta.history.not_undoable");
+        sendToOwner(ownerPlayer(), "delta.history.not_undoable");
     }
 
     /**
-     * Sends a §22.7-keyed system message to the owning player. The lookup
-     * can legitimately be null — the dev harness fabricates players that
-     * are not in the player list, and a disconnect can race the notice.
+     * The owning player if still online — the lookup can legitimately be
+     * null: the dev harness fabricates players that are not in the player
+     * list, and a disconnect can race the notice.
      */
-    private void sendToOwner(String key, Object... args) {
+    private ServerPlayer ownerPlayer() {
         MinecraftServer server = level.getServer();
         if (server == null) {
-            return;
+            return null;
         }
-        ServerPlayer player = server.getPlayerList().getPlayer(owner);
+        return server.getPlayerList().getPlayer(owner);
+    }
+
+    /**
+     * Sends a §22.7-keyed system message to {@code player} (null-safe).
+     * Numeric arguments must arrive pre-formatted (#115): vanilla renders
+     * non-Component translatable arguments with {@code Object.toString()},
+     * no locale grouping.
+     */
+    private void sendToOwner(ServerPlayer player, String key, Object... args) {
         if (player != null) {
             player.sendSystemMessage(Component.translatable(key, args));
         }
