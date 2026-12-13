@@ -1,7 +1,9 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.core.ErrorCode;
+import java.text.NumberFormat;
 import java.util.Locale;
+import net.minecraft.server.level.ServerPlayer;
 
 /**
  * Player-facing message translation keys (§22.7): rejection payloads carry
@@ -12,6 +14,11 @@ import java.util.Locale;
  * <p>{@link ErrorCode#E_MALFORMED} has no hint: a malformed request has no
  * actionable follow-up beyond "the client is broken or hostile", and the
  * server-side audit log (§25.3) carries the detail.
+ *
+ * <p>Numeric arguments compose through {@link #number(long, String)} /
+ * {@link #number(ServerPlayer, long)} (§22.7 locale formatting, #115):
+ * vanilla's chat argument path has no NumberFormat, so numbers are
+ * formatted here at composition time, never as raw longs.
  */
 public final class DeltaMessages {
 
@@ -30,5 +37,38 @@ public final class DeltaMessages {
         return code == ErrorCode.E_MALFORMED
                 ? null
                 : "delta.op_hint." + code.name().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Locale-formats a numeric argument for player-facing text (§22.7:
+     * "number and unit formatting follows the player's locale"). Vanilla
+     * renders non-Component translatable arguments with plain
+     * {@code Object.toString()} ({@code TranslatableContents#getArgument})
+     * — no NumberFormat in the chat argument path — so a raw long would
+     * show ungrouped digits in every locale. Same pattern as the client
+     * HUD readout (#108, {@code PreviewOverlay#formatCount}): grouping per
+     * the player's language tag; the lang file's {@code %s} style is
+     * unchanged because the argument arrives pre-formatted. Pure over the
+     * tag so the seam is headless-testable (#115 acceptance).
+     */
+    public static String number(long value, String languageTag) {
+        return NumberFormat.getInstance(localeOf(languageTag)).format(value);
+    }
+
+    /**
+     * {@link #number(long, String)} with the player's synced client
+     * language ({@code ClientInformation} → {@code getLanguage}); a null
+     * player (console) or one without a language (dev harness) falls back
+     * to {@link Locale#ROOT} grouping.
+     */
+    public static String number(ServerPlayer player, long value) {
+        return number(value, player != null ? player.getLanguage() : null);
+    }
+
+    /** The locale for a vanilla language tag ({@code "en_us"}), or ROOT when absent. */
+    private static Locale localeOf(String languageTag) {
+        return languageTag == null || languageTag.isEmpty()
+                ? Locale.ROOT
+                : Locale.forLanguageTag(languageTag.replace('_', '-'));
     }
 }
