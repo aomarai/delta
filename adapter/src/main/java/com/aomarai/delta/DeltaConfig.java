@@ -1,6 +1,10 @@
 package com.aomarai.delta;
 
+import com.aomarai.delta.core.BlockPolicy;
 import com.aomarai.delta.core.LimitDefaults;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Predicate;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
@@ -72,6 +76,43 @@ public final class DeltaConfig {
      */
     public static final ModConfigSpec.IntValue BASE_BUDGET_MS;
 
+    /**
+     * Block policy lists (§33.9, §26.1 {@code blocks.*}): allow/deny
+     * rules by block id, tag or mod namespace, read at <em>use time</em>
+     * (per op) so file edits change enforcement without a restart
+     * (#47 pattern). Entry grammar: {@code namespace:path} (id),
+     * {@code #namespace:path} (tag), {@code namespace:} (namespace),
+     * each optionally scoped {@code @group:} to a permission group
+     * (§33.9). Defaults deny the conservative §33.3 technical +
+     * command-style seeds from {@link BlockPolicy#DEFAULT_DENY_IDS}
+     * (origin: that list — AGENTS L86); removing a seed or adding an
+     * allow rule re-enables a block.
+     */
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> DENY_IDS;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> DENY_TAGS;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> DENY_NAMESPACES;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> ALLOW_IDS;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> ALLOW_TAGS;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> ALLOW_NAMESPACES;
+
+    /**
+     * Classification overrides (§23.2, §33.3): {@code <selector>=<CLASS>}
+     * entries — e.g. {@code delta:relic=unsafe} or
+     * {@code @delta.admin:#mymod:tags/ore=conditionally_safe} — feeding
+     * the core vocabulary (SAFE / CONDITIONALLY_SAFE / UNSAFE /
+     * TECHNICAL). Classification never changes enforcement; consumers
+     * (placement modes #126, UI §33.3) interpret it.
+     */
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> POLICY_OVERRIDES;
+
+    /**
+     * Config-level entry validation (§26.1: config is validated on load) —
+     * non-blank strings; entry grammar is parsed by core's BlockPolicy,
+     * whose malformed entries the engine warns-and-skips per op.
+     */
+    private static final Predicate<Object> POLICY_ENTRY =
+            o -> o instanceof String s && !s.isBlank();
+
     /** The spec {@link DeltaMod} registers; produces {@code delta-common.toml}. */
     public static final ModConfigSpec SPEC;
 
@@ -107,6 +148,32 @@ public final class DeltaConfig {
         BASE_BUDGET_MS = builder
                 .comment("Per-tick edit budget in milliseconds shared by all active jobs (§21.10).")
                 .defineInRange("base_budget_ms", 10, 1, 25);
+        builder.pop();
+        builder.push("blocks");
+        DENY_IDS = builder
+                .comment("Denied block ids (§33.9). Default: the §33.3 technical + command-style seeds.")
+                .defineListAllowEmpty("deny_ids", new ArrayList<>(BlockPolicy.DEFAULT_DENY_IDS),
+                        POLICY_ENTRY);
+        DENY_TAGS = builder
+                .comment("Denied block tags in '#namespace:path' form (e.g. #minecraft:logs).")
+                .defineListAllowEmpty("deny_tags", new ArrayList<String>(), POLICY_ENTRY);
+        DENY_NAMESPACES = builder
+                .comment("Denied mod namespaces (e.g. somemod:).")
+                .defineListAllowEmpty("deny_namespaces", new ArrayList<String>(), POLICY_ENTRY);
+        ALLOW_IDS = builder
+                .comment("Allowed block ids. A group-scoped allow is the exception channel over "
+                        + "general denies (§33.9); full-equality ties fail closed (deny wins).")
+                .defineListAllowEmpty("allow_ids", new ArrayList<String>(), POLICY_ENTRY);
+        ALLOW_TAGS = builder
+                .comment("Allowed block tags in '#namespace:path' form.")
+                .defineListAllowEmpty("allow_tags", new ArrayList<String>(), POLICY_ENTRY);
+        ALLOW_NAMESPACES = builder
+                .comment("Allowed mod namespaces.")
+                .defineListAllowEmpty("allow_namespaces", new ArrayList<String>(), POLICY_ENTRY);
+        POLICY_OVERRIDES = builder
+                .comment("Classification overrides (§23.2): <selector>=<SAFE|CONDITIONALLY_SAFE|UNSAFE|TECHNICAL>, "
+                        + "optionally @group:-scoped. Classification metadata only — never enforcement.")
+                .defineListAllowEmpty("policy_overrides", new ArrayList<String>(), POLICY_ENTRY);
         builder.pop();
         SPEC = builder.build();
     }

@@ -16,6 +16,7 @@ import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.server.OpPipeline;
+import com.aomarai.delta.server.PolicySubject;
 import com.aomarai.delta.server.ServerOperations;
 import com.aomarai.delta.server.SimpleOperationRegistry;
 import java.nio.charset.StandardCharsets;
@@ -192,7 +193,7 @@ public final class AgreementHarness {
         // owner = null: the harness job holds no JobTracker slot
         // (FillApplyHarness's pattern) — it cannot interact with the
         // in-flight cap.
-        OpPipeline.execute(level, request, replies::add, null);
+        OpPipeline.execute(level, request, replies::add, null, PolicySubject.CONSOLE);
     }
 
     /** True once a terminal reply (completed or rejected) has been received. */
