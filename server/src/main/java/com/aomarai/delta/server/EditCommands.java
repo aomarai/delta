@@ -18,6 +18,7 @@ import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.network.S2CProgress;
 import com.aomarai.delta.server.OpAdmission.Input;
 import com.aomarai.delta.server.OpAdmission.Limits;
+import com.aomarai.delta.server.OpAdmission.PermissionSettings;
 import com.aomarai.delta.server.OpAdmission.PlayerFacts;
 import com.aomarai.delta.server.OpAdmission.Rejection;
 import com.aomarai.delta.server.OpAdmission.WorldFacts;
@@ -75,23 +76,28 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  * <p>Command names follow the design's literal {@code /edit} root; the §19.5
  * table marks them placeholders. {@code /edit fill} uses vanilla {@code /fill}
  * corner syntax, normalized (min/max per axis) because {@link Selection}
- * rejects inverted corners. Per-tool permission nodes ({@code editor.tool.*})
- * land with the M8 permission system; until then the fill command uses the
- * {@code editor.use} admission gate.
+ * rejects inverted corners. Per-tool permission nodes (#144, §19.4/§19.5):
+ * fill gates on {@code editor.use} + {@code editor.tool.fill} + the
+ * creative gate; copy on use + {@code editor.tool.copy} (no creative — a
+ * copy mutates no world); cut and paste on use + their own tool nodes +
+ * the creative gate.
  */
 @EventBusSubscriber(modid = DeltaMod.MODID)
 public final class EditCommands {
 
     /**
-     * Facts for the trusted operator channel: owners-level permission (passes
-     * every gate), creative (passes the mutation creative gate), no rate
-     * limiting and no job slot — the console cannot exhaust a player quota
-     * (§19.5). Region protection stays false: claim providers are
-     * player-scoped (§19.4) and {@link ProtectionProvider#ALLOW_ALL} answers
-     * false anyway.
+     * Facts for the trusted operator channel: owners-level permission
+     * (passes every permission gate — use, per-tool, history, creative),
+     * no rate limiting and no job slot — the console cannot exhaust a
+     * player quota (§19.5). The bypass nodes stay false: the volume cap
+     * is a memory backpressure limit (§4.6, §26.1), not a permission, and
+     * the console does not exempt itself from it; region protection never
+     * binds the console anyway (claim providers are player-scoped, §19.4,
+     * and {@link ProtectionProvider#ALLOW_ALL} answers false).
      */
     private static final PlayerFacts CONSOLE_FACTS =
-            new PlayerFacts(PermissionLevel.OWNERS.id(), true, true, true, true, false, false);
+            new PlayerFacts(PermissionLevel.OWNERS.id(), true, true, true, true, true,
+                    false, false, true);
 
     /** Correlation id for command-issued ops (§25.3); never reused, never zero. */
     private static final AtomicLong NEXT_REQUEST_ID = new AtomicLong();
@@ -374,7 +380,9 @@ public final class EditCommands {
     /**
      * {@code /edit fill <from> <to> <target>}: build the selection and the
      * exact target descriptor, then the shared admission decision (#44) and
-     * single-tick pipeline (#45). Corners are normalized (min/max per axis) —
+     * single-tick pipeline (#45) — the fact pass carries the {@code
+     * editor.tool.fill} grant (#144, §19.5). Corners are normalized
+     * (min/max per axis) —
      * vanilla {@code /fill} requires ordered corners and {@link Selection}
      * rejects inverted ones, so normalizing keeps the command forgiving
      * without a second failure mode (§22.6).
@@ -387,8 +395,11 @@ public final class EditCommands {
             byte[] parameters =
                     FillParameters.of(BlockStateResolver.descriptorOf(target)).toBytes();
             ServerPlayer player = playerOf(source);
-            PlayerFacts playerFacts =
-                    player != null ? OpRequestHandler.playerFacts(player) : CONSOLE_FACTS;
+            // §19.4/§19.5 (#144): fill is tool-gated — the fact pass
+            // carries the editor.tool.fill grant alongside the base facts.
+            PlayerFacts playerFacts = player != null
+                    ? OpRequestHandler.playerFacts(player, EditorNodes.TOOL_FILL)
+                    : CONSOLE_FACTS;
             WorldFacts worldFacts =
                     OpRequestHandler.worldFacts(source.getLevel(), selection, player);
             int inFlightJobs =
@@ -402,11 +413,12 @@ public final class EditCommands {
                             player.getUUID(), System.nanoTime());
             long requestId = NEXT_REQUEST_ID.incrementAndGet();
             Limits limits = OpRequestHandler.limitsFromConfig();
+            PermissionSettings policy = OpRequestHandler.permissionsFromConfig();
             Input input = new Input(false, DeltaProtocol.PROTOCOL_VERSION,
                     FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
                     ServerOperations.REGISTRY.schemaVersionOf(FillOperation.TYPE_ID),
                     selection, parameters.length, inFlightJobs, activeJobs, rateLimited,
-                    playerFacts, worldFacts, limits);
+                    playerFacts, worldFacts, limits, policy);
             Optional<Rejection> rejection = OpAdmission.decide(input);
             if (rejection.isPresent()) {
                 OpAudit.rejected(OpAudit.COMMAND_CHANNEL, actorId(source),
@@ -418,7 +430,8 @@ public final class EditCommands {
                     FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, selection, parameters,
                     0L, 0, selection.volumeUpperBound());
             OpAudit.accepted(OpAudit.COMMAND_CHANNEL, actorId(source), source.getTextName(),
-                    requestId, request);
+                    requestId, request,
+                    OpAudit.bypassUsed(playerFacts, policy, selection, worldFacts, limits));
             runPipeline(source, player, request);
             return 1;
         } catch (DeltaException e) {
@@ -515,8 +528,10 @@ public final class EditCommands {
         // waits for the busy checks (decide()'s order: permissions before
         // resource caps).
         boolean rateLimited = !RequestRateLimiter.instance().tryConsume(owner, System.nanoTime());
-        PlayerFacts facts = OpRequestHandler.playerFacts(player);
-        if (!OpAdmission.hasHistoryUndo(facts)) {
+        // Undo is not tool-gated (#144): the fact pass carries no tool
+        // key; the gate is history.undo (node or operator level).
+        PlayerFacts facts = OpRequestHandler.playerFacts(player, null);
+        if (!OpAdmission.hasHistoryUndo(facts, OpRequestHandler.permissionsFromConfig())) {
             logUndoRejected(source, n, ErrorCode.E_NOT_PERMITTED, null);
             feedback(source, notPermitted());
             return 0;
@@ -662,9 +677,10 @@ public final class EditCommands {
 
     /**
      * {@code /edit copy <from> <to> [<air>] [<mask>]} (#135, §19.5, §22.2
-     * P0): read a region into the actor's clipboard. Query gate
-     * ({@code editor.use} — a copy mutates no world, so the creative gate
-     * does not apply, the same split {@code status} uses). Capture
+     * P0): read a region into the actor's clipboard. Tool gate (#144,
+     * §19.5): {@code editor.use} + {@code editor.tool.copy} — a copy
+     * mutates no world, so the creative gate does not apply, the same
+     * split {@code status} draws. Capture
      * failures are typed (§19.8 E_UNLOADED for absent chunks, §22.6);
      * cap failures are §21.14 backpressure — the actor's PREVIOUS
      * clipboard survives a refused copy.
@@ -672,7 +688,7 @@ public final class EditCommands {
     private static int copy(CommandContext<CommandSourceStack> ctx, boolean includeAir,
             BlockInput mask) {
         CommandSourceStack source = ctx.getSource();
-        Rejection denial = queryDenial(source);
+        Rejection denial = toolDenial(source, EditorNodes.TOOL_COPY);
         if (denial != null) {
             feedback(source, denial);
             return 0;
@@ -746,7 +762,7 @@ public final class EditCommands {
      */
     private static int cut(CommandContext<CommandSourceStack> ctx, BlockInput mask) {
         CommandSourceStack source = ctx.getSource();
-        Rejection denial = mutationDenial(source);
+        Rejection denial = mutationDenial(source, EditorNodes.TOOL_CUT);
         if (denial != null) {
             feedback(source, denial);
             return 0;
@@ -825,7 +841,7 @@ public final class EditCommands {
     private static int paste(CommandContext<CommandSourceStack> ctx, BlockPos dest,
             int quarterTurns, Patch.MirrorAxis mirrorAxis) {
         CommandSourceStack source = ctx.getSource();
-        Rejection denial = mutationDenial(source);
+        Rejection denial = mutationDenial(source, EditorNodes.TOOL_PASTE);
         if (denial != null) {
             feedback(source, denial);
             return 0;
@@ -892,7 +908,10 @@ public final class EditCommands {
     /**
      * The shared command-side submission funnel for paste and for cut's
      * removal (#135): volume cap, world bounds and protection in
-     * decide()'s order (§22.6), then the busy caps and the rate token —
+     * decide()'s order (§22.6) — with the §19.4 bypass hooks resolved
+     * (#144: a node or admin-level holder passes the volume cap and the
+     * region refusal, and the submitted audit line records which bypass
+     * was exercised, §25.3) — then the busy caps and the rate token —
      * the token is consumed on arrival regardless of the outcome (§26.1,
      * the undo pattern; reported after the busy caps) and the console is
      * exempt (§19.5 trusted operator channel). The patch itself goes
@@ -915,12 +934,21 @@ public final class EditCommands {
                         System.nanoTime());
         Optional<ClipboardTransforms.Bounds> bounds = ClipboardTransforms.scan(patch);
         Limits limits = OpRequestHandler.limitsFromConfig();
-        if (bounds.isPresent() && bounds.get().cellCount() > limits.maxSelectionBlocks()) {
+        // §19.4 facts (#144): the command channel resolves the same
+        // gates as the network funnel — `what` is the tool key ("paste" /
+        // "cut", §19.5), gathered through the shared helper.
+        PlayerFacts facts = player != null
+                ? OpRequestHandler.playerFacts(player, what)
+                : CONSOLE_FACTS;
+        PermissionSettings policy = OpRequestHandler.permissionsFromConfig();
+        if (bounds.isPresent() && !OpAdmission.bypassLimits(facts, policy)
+                && bounds.get().cellCount() > limits.maxSelectionBlocks()) {
             logClipboardRejected(source, what, ErrorCode.E_TOO_LARGE,
                     "cells=" + bounds.get().cellCount());
             feedback(source, new Rejection(ErrorCode.E_TOO_LARGE));
             return 0;
         }
+        boolean regionProtected = false;
         if (bounds.isPresent()) {
             ClipboardTransforms.Bounds box = bounds.get();
             // The exact cell bbox; Selection.box re-validates the absolute
@@ -937,7 +965,8 @@ public final class EditCommands {
                 feedback(source, new Rejection(ErrorCode.E_OUT_OF_WORLD));
                 return 0;
             }
-            if (worldFacts.regionProtected()) {
+            regionProtected = worldFacts.regionProtected();
+            if (regionProtected && !OpAdmission.bypassRegions(facts, policy)) {
                 logClipboardRejected(source, what, ErrorCode.E_PROTECTED, "region");
                 feedback(source, new Rejection(ErrorCode.E_PROTECTED));
                 return 0;
@@ -967,8 +996,12 @@ public final class EditCommands {
                 : PolicySubject.CONSOLE;
         Consumer<CustomPacketPayload> reply =
                 payload -> feedbackPayload(source, payload, keyPrefix);
-        DeltaMod.LOGGER.info("Delta {} submitted (command): actor={} ({}) requestId={}",
-                what, actorId(source), source.getTextName(), requestId);
+        DeltaMod.LOGGER.info("Delta {} submitted (command): actor={} ({}) requestId={} "
+                + "bypassUsed={}", what, actorId(source), source.getTextName(), requestId,
+                OpAudit.bypassFlags(
+                        OpAdmission.bypassLimits(facts, policy) && bounds.isPresent()
+                                && bounds.get().cellCount() > limits.maxSelectionBlocks(),
+                        OpAdmission.bypassRegions(facts, policy) && regionProtected));
         // The return code mirrors the submission outcome: a pipeline
         // rejection (denied descriptors, a stale reference) has already
         // replied through the channel — rc 0, the fill refusal's
@@ -976,19 +1009,43 @@ public final class EditCommands {
         boolean submitted = OpPipeline.executePaste(level, patch, warnings, reply,
                 player != null ? player.getUUID() : null, requestId, subject,
                 (key, argument) -> source.sendSuccess(
-                        () -> Component.translatable(key, argument), false), forwardBlobs);
+                        () -> Component.translatable(key, argument), false), forwardBlobs,
+                // §19.5 tool key (#144): the job carries it for the
+                // permission re-validation.
+                what);
         return submitted ? 1 : 0;
     }
 
     /**
-     * The mutation gate ({@code editor.use} + creative — §19.4/§26.1 via
-     * {@link OpAdmission#hasMutation}; per-tool nodes land with M8), or
-     * null when granted.
+     * The mutation gate for a command's tool (§19.4/§19.5/§26.1 via
+     * {@link OpAdmission#hasMutation}: {@code editor.use} + the {@code
+     * editor.tool.<key>} node or operator level + the creative gate;
+     * #144), or null when granted.
      */
-    private static Rejection mutationDenial(CommandSourceStack source) {
+    private static Rejection mutationDenial(CommandSourceStack source, String toolKey) {
         ServerPlayer player = playerOf(source);
-        PlayerFacts facts = player != null ? OpRequestHandler.playerFacts(player) : CONSOLE_FACTS;
-        if (OpAdmission.hasMutation(facts)) {
+        PlayerFacts facts =
+                player != null ? OpRequestHandler.playerFacts(player, toolKey) : CONSOLE_FACTS;
+        if (OpAdmission.hasMutation(facts, OpRequestHandler.permissionsFromConfig())) {
+            return null;
+        }
+        return notPermitted();
+    }
+
+    /**
+     * The per-tool gate for a read-only tool (§19.5, #144): {@code
+     * editor.use} + the {@code editor.tool.<key>} node or operator level
+     * — NO creative gate (a copy mutates no world; the same split
+     * {@code status} draws between reads and mutations).
+     */
+    private static Rejection toolDenial(CommandSourceStack source, String toolKey) {
+        ServerPlayer player = playerOf(source);
+        PlayerFacts facts =
+                player != null ? OpRequestHandler.playerFacts(player, toolKey) : CONSOLE_FACTS;
+        PermissionSettings policy = OpRequestHandler.permissionsFromConfig();
+        if (OpAdmission.hasEditorUse(facts, policy)
+                && OpAdmission.toolGranted(facts.hasEditorToolNode(),
+                        facts.permissionLevelId(), policy)) {
             return null;
         }
         return notPermitted();
@@ -1010,11 +1067,16 @@ public final class EditCommands {
                 Math.max(from.getY(), to.getY()), Math.max(from.getZ(), to.getZ()));
     }
 
-    /** The query gate ({@code editor.use} or operator level), or null when granted. */
+    /**
+     * The query gate ({@code editor.use} or operator level), or null when
+     * granted. Not tool-gated (#144): status and cancel are the editor's
+     * own surface — the fact pass carries no tool key.
+     */
     private static Rejection queryDenial(CommandSourceStack source) {
         ServerPlayer player = playerOf(source);
-        PlayerFacts facts = player != null ? OpRequestHandler.playerFacts(player) : CONSOLE_FACTS;
-        if (OpAdmission.hasEditorUse(facts)) {
+        PlayerFacts facts = player != null ? OpRequestHandler.playerFacts(player, null)
+                : CONSOLE_FACTS;
+        if (OpAdmission.hasEditorUse(facts, OpRequestHandler.permissionsFromConfig())) {
             return null;
         }
         return new Rejection(ErrorCode.E_NOT_PERMITTED);

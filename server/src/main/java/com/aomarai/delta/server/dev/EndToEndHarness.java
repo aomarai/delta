@@ -317,6 +317,24 @@ public final class EndToEndHarness {
     /** Charge 7 ≠ the default 0: the payload proves the blob rode the disk. */
     private static final int BP_CHARGE = 7;
     private static final String BP_LABEL = "delta-e2e-bp";
+
+    // ——— #144 tool-gate leg area (§19.4): boxes A and B sit in chunk
+    // column (16, 16) on the y=-59 layer, past every earlier leg's area
+    // (the blueprint leg ends at 252). Box A is the tool-denied/tool-
+    // granted fill target; box B is the volume-cap control + bypass fill. ———
+
+    /** Tool-leg box A: 8×8×8 — the denial leg leaves it untouched, the
+     * granted leg fills it. */
+    private static final BlockPos TOOL_A_MIN = new BlockPos(256, -59, 256);
+    /** Tool-leg box B: 8×8×8 — the cap control refuses it, the bypass fills it. */
+    private static final BlockPos TOOL_B_MIN = new BlockPos(264, -59, 256);
+    /** Box span on every axis (8×8×8 = 512 cells, like the op/park boxes). */
+    private static final int TOOL_SPAN = 7;
+    private static final int TOOL_CHUNK_X = TOOL_A_MIN.getX() >> 4;
+    private static final int TOOL_CHUNK_Z = TOOL_A_MIN.getZ() >> 4;
+    /** The runtime cap the bypass leg lowers {@code max_selection_blocks}
+     * to: box B (512 cells) overflows it, so only the bypass node passes. */
+    private static final int BYPASS_TEST_CAP = 100;
     /** Chunk columns of the clipboard leg area (preloaded by phase 16). */
     private static final int CLIP_CHUNK_X = CLIP_MIN.getX() >> 4;
     private static final int CLIP_CHUNK_Z = CLIP_MIN.getZ() >> 4;
@@ -335,7 +353,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 26;
+    private static final int HALT_PHASE = 28;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -411,6 +429,19 @@ public final class EndToEndHarness {
     private static final String BP_PASTE_COMMAND = "edit paste 248 -59 248";
 
     /**
+     * #144 tool-gate commands (§19.4): the denied and granted players
+     * fill box A; the cap control and the bypass player fill box B.
+     */
+    private static final String TOOL_DENY_FILL_COMMAND =
+            "edit fill 256 -59 256 263 -52 263 minecraft:gold_block";
+    private static final String TOOL_GRANT_FILL_COMMAND =
+            "edit fill 256 -59 256 263 -52 263 minecraft:gold_block";
+    private static final String TOOL_CAP_COMMAND =
+            "edit fill 264 -59 256 271 -52 263 minecraft:gold_block";
+    private static final String TOOL_BYPASS_COMMAND =
+            "edit fill 264 -59 256 271 -52 263 minecraft:gold_block";
+
+    /**
      * Per-block MODE overrides for the smart legs (#126): the id-form
      * override grammar proven end-to-end; the global mode stays raw.
      */
@@ -432,6 +463,16 @@ public final class EndToEndHarness {
     /** Stable offline identity for the fabricated node-holding player. */
     private static final UUID UNDO_UUID =
             UUID.nameUUIDFromBytes("delta-e2e-undo".getBytes(StandardCharsets.UTF_8));
+
+    /** Stable offline identities for the #144 tool-gate leg players. */
+    private static final UUID TOOL_DENY_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-tool-deny".getBytes(StandardCharsets.UTF_8));
+    private static final UUID TOOL_GRANT_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-tool-grant".getBytes(StandardCharsets.UTF_8));
+    private static final UUID TOOL_CAP_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-tool-cap".getBytes(StandardCharsets.UTF_8));
+    private static final UUID TOOL_BYPASS_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-tool-bypass".getBytes(StandardCharsets.UTF_8));
 
     /** Expected notification keys (§22.7): keys, never translated text. */
     private static final String ACCEPTED_KEY = "delta.command.fill.accepted";
@@ -460,6 +501,9 @@ public final class EndToEndHarness {
     /** Blueprint persistence keys (#137, §22.7). */
     private static final String SAVE_DONE_KEY = "delta.command.save.done";
     private static final String LOAD_DONE_KEY = "delta.command.load.done";
+    /** Volume-cap control keys (#144, §22.7). */
+    private static final String TOO_LARGE_KEY = "delta.op_rejected.e_too_large";
+    private static final String TOO_LARGE_HINT_KEY = "delta.op_hint.e_too_large";
 
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
@@ -472,16 +516,25 @@ public final class EndToEndHarness {
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.survival"));
     private static final Permission EDITOR_HISTORY_UNDO_ATOM = Permission.Atom.create(
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.history.undo"));
+    private static final Permission EDITOR_TOOL_FILL_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.fill"));
+    private static final Permission EDITOR_TOOL_REPLACE_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.replace"));
+    private static final Permission EDITOR_TOOL_COPY_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.copy"));
+    private static final Permission EDITOR_TOOL_CUT_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.cut"));
+    private static final Permission EDITOR_TOOL_PASTE_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.paste"));
+    private static final Permission EDITOR_BYPASS_LIMITS_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.bypass.limits"));
 
     /**
-     * Node-path permissions (#62): deliberately NOT a {@link
-     * LevelBasedPermissionSet}, so playerFacts falls back to the
-     * everyone-level id (0) and the editor nodes govern — the §19.4
-     * permission path rather than op-list injection. Static so the
-     * {@link NodePlayer} override is safe even if super-construction reads
-     * {@code permissions()} before any instance field is set.
+     * The base §19.4 nodes (#62): use, survival, history.undo — the set
+     * every node-path player holds. The tool atoms are separate: #144's
+     * per-tool gate reads them, so a base-only player is refused mutations.
      */
-    private static final PermissionSet NODE_PERMISSIONS = new PermissionSet() {
+    private static final PermissionSet BASE_NODE_PERMISSIONS = new PermissionSet() {
         @Override
         public boolean hasPermission(Permission permission) {
             return permission.equals(EDITOR_USE_ATOM)
@@ -490,11 +543,46 @@ public final class EndToEndHarness {
         }
     };
 
+    /**
+     * The full node family: base nodes + every tool atom (#144). Node-path
+     * permissions, deliberately NOT a {@link LevelBasedPermissionSet}, so
+     * playerFacts falls back to the everyone-level id (0) and the editor
+     * nodes govern — the §19.4 permission path rather than op-list
+     * injection. Static so the {@link NodePlayer} override is safe even if
+     * super-construction reads {@code permissions()} before any instance
+     * field is set.
+     */
+    private static final PermissionSet NODE_PERMISSIONS = new PermissionSet() {
+        @Override
+        public boolean hasPermission(Permission permission) {
+            return BASE_NODE_PERMISSIONS.hasPermission(permission)
+                    || permission.equals(EDITOR_TOOL_FILL_ATOM)
+                    || permission.equals(EDITOR_TOOL_REPLACE_ATOM)
+                    || permission.equals(EDITOR_TOOL_COPY_ATOM)
+                    || permission.equals(EDITOR_TOOL_CUT_ATOM)
+                    || permission.equals(EDITOR_TOOL_PASTE_ATOM);
+        }
+    };
+
+    /**
+     * #144 bypass leg: base nodes + tool.fill + the limits-bypass node.
+     * No op level (the fabricated player is level 0), so the only route
+     * past the volume cap is the node grant itself.
+     */
+    private static final PermissionSet BYPASS_PERMISSIONS = new PermissionSet() {
+        @Override
+        public boolean hasPermission(Permission permission) {
+            return BASE_NODE_PERMISSIONS.hasPermission(permission)
+                    || permission.equals(EDITOR_TOOL_FILL_ATOM)
+                    || permission.equals(EDITOR_BYPASS_LIMITS_ATOM);
+        }
+    };
+
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–25 await drain + verify + next
-     * dispatch, 26 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–27 await drain + verify + next
+     * dispatch, 28 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -551,6 +639,18 @@ public final class EndToEndHarness {
     private boolean blueprintLoaded;
     private boolean blueprintPasteOk;
     private boolean blueprintBeMatch;
+    /** #144 tool-gate leg proof fields: appended to the OK line. */
+    private int toolDenyRc;
+    private boolean toolDenyUntouched;
+    private boolean toolDenyMessage;
+    private boolean toolDenyHint;
+    private int toolGrantRc;
+    private boolean toolGrantOk;
+    private int toolCapRc;
+    private boolean toolCapMessage;
+    private boolean toolCapHint;
+    private int bypassFillRc;
+    private boolean bypassOk;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -575,6 +675,10 @@ public final class EndToEndHarness {
     private CapturingSource parkSource;
     private CapturingSource clipSource;
     private CapturingSource blueprintSource;
+    private CapturingSource toolDenySource;
+    private CapturingSource toolGrantSource;
+    private CapturingSource toolCapSource;
+    private CapturingSource bypassSource;
     private ServerPlayer undoPlayer;
     /** Pre-dispatch world state of the refused leg's box, keyed by position. */
     private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
@@ -587,6 +691,8 @@ public final class EndToEndHarness {
      * undo cycle byte-for-byte (§33.11).
      */
     private final Map<BlockPos, CompoundTag> beSnapshots = new LinkedHashMap<>();
+    /** Pre-dispatch state of box A, keyed by position (#144 denial leg). */
+    private final Map<BlockPos, BlockState> toolDenySnapshot = new HashMap<>();
     /** First failure detail; the halt phase logs the FAIL line. */
     private String failure;
     private boolean ok = true;
@@ -766,6 +872,18 @@ public final class EndToEndHarness {
             case 25 -> {
                 if (!drained("blueprint paste job")) return;
                 verifyBlueprintLeg();
+                // #144: the tool-gate leg runs last — its denial is
+                // synchronous (a refused fill submits no job), its grant
+                // fill is what phase 26 drains.
+                phase = ok && startToolLeg() ? 26 : HALT_PHASE;
+            }
+            case 26 -> {
+                if (!drained("tool grant fill job")) return;
+                phase = verifyToolGrantAndStartBypass() ? 27 : HALT_PHASE;
+            }
+            case 27 -> {
+                if (!drained("bypass fill job")) return;
+                verifyBypassLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -781,7 +899,8 @@ public final class EndToEndHarness {
                      + "park={},{} parkGold={} policyDenied={},{} "
                      + "clipboard={} cut={} orient={} synth={} policy={} "
                      + "upload={} uploadPaste={} uploadHostile={} "
-                     + "blueprint={} blueprintBe={}",
+                     + "blueprint={} blueprintBe={} "
+                     + "toolDeny={},{} toolGrant={} capControl={},{} bypass={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -804,7 +923,13 @@ public final class EndToEndHarness {
                             uploadHostile,
                             blueprintSaved && blueprintLoaded && blueprintPasteOk
                                     ? "match" : "mismatch",
-                            blueprintBeMatch ? "match" : "mismatch");
+                            blueprintBeMatch ? "match" : "mismatch",
+                            toolDenyMessage ? "message" : "missing",
+                            toolDenyHint ? "hint" : "missing",
+                            toolGrantOk ? "granted" : "missing",
+                            toolCapMessage ? "capped" : "missing",
+                            toolCapHint ? "hint" : "missing",
+                            bypassOk ? "bypassed" : "missing");
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -2287,6 +2412,172 @@ public final class EndToEndHarness {
     }
 
     /**
+     * Phase 25 tail: the #144 tool-gate leg (§19.4). Box A's column is
+     * ticketed here and the four leg players fabricate in one breath.
+     * The denial leg is synchronous — a refused fill submits no job — so
+     * its rc, keys and untouched box are verified here; the granted fill
+     * then dispatches, and phase 26 drains its job.
+     */
+    private boolean startToolLeg() {
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(TOOL_CHUNK_X, TOOL_CHUNK_Z), 0);
+        level.getChunk(TOOL_CHUNK_X, TOOL_CHUNK_Z);
+        for (int x = 0; x <= TOOL_SPAN; x++) {
+            for (int y = 0; y <= TOOL_SPAN; y++) {
+                for (int z = 0; z <= TOOL_SPAN; z++) {
+                    BlockPos pos = TOOL_A_MIN.offset(x, y, z);
+                    toolDenySnapshot.put(pos, level.getBlockState(pos));
+                }
+            }
+        }
+        ServerPlayer toolDenyPlayer;
+        ServerPlayer toolGrantPlayer;
+        ServerPlayer toolCapPlayer;
+        ServerPlayer bypassPlayer;
+        try {
+            toolDenyPlayer = new NodePlayer(server, level, TOOL_DENY_UUID, "DeltaE2EToolDeny",
+                    BASE_NODE_PERMISSIONS);
+            toolGrantPlayer = new NodePlayer(server, level, TOOL_GRANT_UUID, "DeltaE2EToolGrant");
+            toolCapPlayer = new NodePlayer(server, level, TOOL_CAP_UUID, "DeltaE2EToolCap");
+            bypassPlayer = new NodePlayer(server, level, TOOL_BYPASS_UUID, "DeltaE2EBypass",
+                    BYPASS_PERMISSIONS);
+        } catch (RuntimeException e) {
+            fail("tool leg player fabrication: " + e);
+            return false;
+        }
+        toolDenySource = new CapturingSource(server, level, toolDenyPlayer, "DeltaE2EToolDeny");
+        toolGrantSource = new CapturingSource(server, level, toolGrantPlayer,
+                "DeltaE2EToolGrant");
+        toolCapSource = new CapturingSource(server, level, toolCapPlayer, "DeltaE2EToolCap");
+        bypassSource = new CapturingSource(server, level, bypassPlayer, "DeltaE2EBypass");
+        try {
+            toolDenyRc = server.getCommands().getDispatcher()
+                    .execute(TOOL_DENY_FILL_COMMAND, toolDenySource);
+        } catch (CommandSyntaxException e) {
+            fail("tool denial dispatch: " + e);
+            return false;
+        }
+        // The refused fill must have changed NOTHING in box A — the
+        // refused leg's full-state pattern (#47).
+        int touched = 0;
+        for (Map.Entry<BlockPos, BlockState> entry : toolDenySnapshot.entrySet()) {
+            if (!level.getBlockState(entry.getKey()).equals(entry.getValue())) {
+                touched++;
+            }
+        }
+        toolDenyUntouched = touched == 0;
+        toolDenyMessage = toolDenySource.sawKey(REFUSED_KEY);
+        toolDenyHint = toolDenySource.sawKey(REFUSAL_HINT_KEY);
+        if (!(toolDenyRc == 0 && toolDenyUntouched && toolDenyMessage && toolDenyHint)) {
+            fail("tool denial leg: rc=" + toolDenyRc + " touched=" + touched
+                    + " message=" + toolDenyMessage + " hint=" + toolDenyHint);
+            return false;
+        }
+        try {
+            toolGrantRc = server.getCommands().getDispatcher()
+                    .execute(TOOL_GRANT_FILL_COMMAND, toolGrantSource);
+        } catch (CommandSyntaxException e) {
+            fail("tool grant dispatch: " + e);
+            return false;
+        }
+        if (toolGrantRc != 1) {
+            fail("tool grant fill rc=" + toolGrantRc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 26: the granted fill landed — every box A cell is gold (the
+     * denial leg left the box untouched, so gold here is the grant's
+     * work). Then the cap/bypass sub-leg dispatches.
+     */
+    private boolean verifyToolGrantAndStartBypass() {
+        int mismatches = 0;
+        for (int x = 0; x <= TOOL_SPAN; x++) {
+            for (int y = 0; y <= TOOL_SPAN; y++) {
+                for (int z = 0; z <= TOOL_SPAN; z++) {
+                    if (!level.getBlockState(TOOL_A_MIN.offset(x, y, z)).is(Blocks.GOLD_BLOCK)) {
+                        mismatches++;
+                    }
+                }
+            }
+        }
+        toolGrantOk = mismatches == 0;
+        if (!toolGrantOk) {
+            fail("tool grant leg: box A mismatches=" + mismatches);
+            return false;
+        }
+        return startBypassLeg();
+    }
+
+    /**
+     * The volume-cap control and the bypass dispatches (#144, §19.4
+     * limits config + node grants). The cap is lowered at runtime —
+     * {@code ConfigValue.set} writes the loaded config and drops the
+     * cache — so box B (512 cells) overflows it: the control player (no
+     * bypass node) must be refused E_TOO_LARGE, the bypass player (node
+     * grant) must be admitted. The cap is restored the moment both
+     * dispatches are in, so the lowered window never outlives the leg.
+     */
+    private boolean startBypassLeg() {
+        int originalCap = DeltaConfig.MAX_SELECTION_BLOCKS.getAsInt();
+        DeltaConfig.MAX_SELECTION_BLOCKS.set(BYPASS_TEST_CAP);
+        DeltaConfig.MAX_SELECTION_BLOCKS.clearCache();
+        try {
+            try {
+                toolCapRc = server.getCommands().getDispatcher()
+                        .execute(TOOL_CAP_COMMAND, toolCapSource);
+            } catch (CommandSyntaxException e) {
+                fail("cap control dispatch: " + e);
+                return false;
+            }
+            toolCapMessage = toolCapSource.sawKey(TOO_LARGE_KEY);
+            toolCapHint = toolCapSource.sawKey(TOO_LARGE_HINT_KEY);
+            if (!(toolCapRc == 0 && toolCapMessage && toolCapHint)) {
+                fail("cap control leg: rc=" + toolCapRc + " message=" + toolCapMessage
+                        + " hint=" + toolCapHint);
+                return false;
+            }
+            bypassFillRc = server.getCommands().getDispatcher()
+                    .execute(TOOL_BYPASS_COMMAND, bypassSource);
+        } catch (CommandSyntaxException e) {
+            fail("bypass dispatch: " + e);
+            return false;
+        } finally {
+            DeltaConfig.MAX_SELECTION_BLOCKS.set(originalCap);
+            DeltaConfig.MAX_SELECTION_BLOCKS.clearCache();
+        }
+        if (bypassFillRc != 1) {
+            fail("bypass fill rc=" + bypassFillRc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 27: the bypass fill landed — every box B cell is gold: the
+     * limits-bypass node carried the over-cap selection through
+     * admission (#144, §19.4), past the cap that refused the control.
+     */
+    private void verifyBypassLeg() {
+        int mismatches = 0;
+        for (int x = 0; x <= TOOL_SPAN; x++) {
+            for (int y = 0; y <= TOOL_SPAN; y++) {
+                for (int z = 0; z <= TOOL_SPAN; z++) {
+                    if (!level.getBlockState(TOOL_B_MIN.offset(x, y, z)).is(Blocks.GOLD_BLOCK)) {
+                        mismatches++;
+                    }
+                }
+            }
+        }
+        bypassOk = mismatches == 0;
+        if (!bypassOk) {
+            fail("bypass leg: box B mismatches=" + mismatches);
+        }
+    }
+
+    /**
      * The synthetic internal artifact (§20.3 patch in a §20.7 envelope):
      * a 2×2×2 dirt box at the upload origin, everything else KEEP. The
      * data version is 1, one below the store's (package-private v2): the
@@ -2485,22 +2776,33 @@ public final class EndToEndHarness {
     }
 
     /**
-     * Offline-fabricated player holding the §19.4 editor nodes through a
-     * permission set (#62): the node path, not op-list injection. {@code
-     * permissions()} is the seam playerFacts reads; the static set keeps the
-     * override safe during super-construction. No connection, no
+     * Offline-fabricated player holding a §19.4 node family through a
+     * permission set (#62, #144): the node path, not op-list injection.
+     * {@code permissions()} is the seam playerFacts reads; the four-arg
+     * form falls back to the static full family, which keeps the override
+     * safe during super-construction (the instance field is still null
+     * there, and the static set is initialized). No connection, no
      * player-list membership, no client — the same offline pattern as the
      * refusal leg.
      */
     private static final class NodePlayer extends ServerPlayer {
 
+        /** The leg's node family; null falls back to the static full set. */
+        private final PermissionSet nodePermissions;
+
         NodePlayer(MinecraftServer server, ServerLevel level, UUID uuid, String name) {
+            this(server, level, uuid, name, null);
+        }
+
+        NodePlayer(MinecraftServer server, ServerLevel level, UUID uuid, String name,
+                PermissionSet nodePermissions) {
             super(server, level, new GameProfile(uuid, name), ClientInformation.createDefault());
+            this.nodePermissions = nodePermissions;
         }
 
         @Override
         public PermissionSet permissions() {
-            return NODE_PERMISSIONS;
+            return nodePermissions != null ? nodePermissions : NODE_PERMISSIONS;
         }
     }
 }

@@ -149,11 +149,24 @@ public final class OpJob {
     private final BlockDescriptor[] descriptors;
     /** Packed key of the column this job is parked on; {@link #NO_PARK_KEY} when not (#69). */
     private long parkedColumnKey = NO_PARK_KEY;
+    /**
+     * The editor tool key (§19.5) this job exercises, or null for undo
+     * jobs (#144): permission re-validation resolves the job's tool gate
+     * against the player's CURRENT facts when the permission changes.
+     */
+    private final String toolKey;
+    /**
+     * §19.4: the player's permission was revoked mid-flight — consumed at
+     * the next loop top in {@link #advance}, so the current unit finishes
+     * and applied work stays undoable.
+     */
+    private boolean cancelRequested;
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
-            Patch patch, BlockState[] states, long blocksTotal, PlacementMode[] modes) {
+            Patch patch, BlockState[] states, long blocksTotal, PlacementMode[] modes,
+            String toolKey) {
         this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null,
-                null, modes, null);
+                null, modes, null, toolKey);
     }
 
     /**
@@ -164,9 +177,9 @@ public final class OpJob {
      */
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal, PlacementMode[] modes,
-            Map<BlockPos, CompoundTag> forwardBlobs) {
+            Map<BlockPos, CompoundTag> forwardBlobs, String toolKey) {
         this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null,
-                null, modes, forwardBlobs);
+                null, modes, forwardBlobs, toolKey);
     }
 
     /**
@@ -185,18 +198,20 @@ public final class OpJob {
             long blocksTotal) {
         // Undo never uses a placement mode (#126, §8.1): an inverse
         // restores the captured states exactly — raw by construction.
+        // Undo is not tool-gated (#144): its gate is history.undo.
         return new OpJob(level, requestId, reply, owner, capture.inverse(), states, blocksTotal,
-                false, capture, dimension, null, null);
+                false, capture, dimension, null, null, null);
     }
 
     private OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal, boolean captureEnabled,
             InverseCapture undoCapture, String undoDimension, PlacementMode[] modes,
-            Map<BlockPos, CompoundTag> forwardBlobs) {
+            Map<BlockPos, CompoundTag> forwardBlobs, String toolKey) {
         this.level = level;
         this.requestId = requestId;
         this.reply = reply;
         this.owner = owner;
+        this.toolKey = toolKey;
         this.patch = patch;
         this.sections = patch.sections();
         this.states = states;
@@ -228,10 +243,39 @@ public final class OpJob {
     }
 
     /**
+     * The job's slot owner (§26.1), or null for console jobs — permission
+     * re-validation (§19.4, {@link PermissionEvents}) matches on it.
+     */
+    UUID owner() {
+        return owner;
+    }
+
+    /**
+     * The editor tool key (§19.5) this job exercises, or null for undo
+     * jobs — re-validation resolves the tool gate against the player's
+     * current facts (#144).
+     */
+    String toolKey() {
+        return toolKey;
+    }
+
+    /**
+     * Requests cancellation (§19.4 permission revoked mid-flight): the
+     * flag is consumed between units at the next {@link #advance} — the
+     * current unit completes, applied work stays undoable through
+     * {@link #failTerminal}, and the job fails terminally with {@link
+     * ErrorCode#E_NOT_PERMITTED}. Idempotent; server thread only.
+     */
+    void requestCancel() {
+        cancelRequested = true;
+    }
+
+    /**
      * Advances the job under the shared tick deadline. Applies whole
-     * sections until the deadline, the patch is exhausted, or the job
-     * parks on an async chunk load (#69), flushing this tick's client
-     * fix-ups either way, and streams throttled progress.
+     * sections until the deadline, the patch is exhausted, the job parks
+     * on an async chunk load (#69), or a cancellation request lands
+     * (§19.4, #144), flushing this tick's client fix-ups either way, and
+     * streams throttled progress.
      *
      * @return true when the job is finished — completed or failed, with the
      *         terminal reply sent and the job slot released; false when it
@@ -242,6 +286,18 @@ public final class OpJob {
         boolean finished = false;
         try {
             while (cursor < sections.size()) {
+                if (cancelRequested) {
+                    // §19.4 (#144): permission revoked mid-flight. The
+                    // flag is checked at the loop TOP — before this
+                    // tick's next unit and before the deadline — so a
+                    // queued job cancels before its first unit and a
+                    // running job right after its current one. The
+                    // terminal tail keeps partial work undoable and
+                    // releases the slot like any failure.
+                    finished = true; // terminal before the reply can fail (§4.1)
+                    failTerminal(tickChanges, ErrorCode.E_NOT_PERMITTED);
+                    return true;
+                }
                 if (System.nanoTime() >= deadlineNanos) {
                     flush(tickChanges);
                     sendProgressIfDue(false);

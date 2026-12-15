@@ -5,6 +5,7 @@ import com.aomarai.delta.network.C2SHello;
 import com.aomarai.delta.network.HandshakePolicy;
 import com.aomarai.delta.network.RejectReason;
 import com.aomarai.delta.network.S2CHelloReply;
+import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /**
@@ -17,6 +18,11 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
  * server-side logic (§hard rule 2) and belongs with the rest of the
  * server pipeline. The decision logic itself is pure and already
  * unit-tested in {@code :network}.
+ *
+ * <p>An accepted handshake also carries the player's effective permission
+ * summary (§19.3 item 2, §19.4, #144 — protocol v5): the client UI gate
+ * (§19.3 item 4) and {@link PermissionEvents} re-sends on every permission
+ * change keep one shape.
  */
 public final class HelloHandler {
 
@@ -42,5 +48,8 @@ public final class HelloHandler {
                     reply.rejectReason().orElse(RejectReason.MALFORMED));
         }
         context.reply(reply);
+        if (reply.accepted() && context.player() instanceof ServerPlayer summaryTarget) {
+            PermissionSummary.send(summaryTarget);
+        }
     }
 }

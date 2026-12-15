@@ -9,10 +9,7 @@ import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2CClipboardStatus;
 import com.aomarai.delta.core.ErrorCode;
 import java.util.function.Consumer;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.LevelBasedPermissionSet;
-import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -26,11 +23,13 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
  * rejection codes on the wire (§22.6) with player-facing keys derived
  * client-side (§22.7 CL-10).
  *
- * <p>Permission (§ design :1493, Operators group): the
- * {@code delta:editor.clipboard.import} node OR operator level ≥
- * {@link OpAdmission#DEFAULT_OPERATOR_LEVEL} — the same admission shape as
- * {@code editor.use}. The check runs on every upload packet: a mid-stream
- * permission change takes effect on the next chunk, not just the next begin.
+ * <p>Permission (§ design :1493, Operators group; #144): the
+ * {@code delta:editor.clipboard.import} node OR an operator level ≥ the
+ * CONFIGURED {@code permissions.operator_level} (§26.1) — the same
+ * admission shape as {@code editor.use}, resolved through the shared
+ * {@link EditorNodes} atoms. The check runs on every upload packet: a
+ * mid-stream permission change takes effect on the next chunk, not just
+ * the next begin.
  *
  * <p>Replies are connection-bound {@link PacketDistributor} sends (the
  * {@code deferredReply} pattern): {@code context::reply} is only valid
@@ -119,44 +118,37 @@ public final class ClipboardUploadHandler {
 
     /**
      * The import decision, pure for testing (§21.9): the editor clipboard
-     * import node OR operator level ≥ the default operator level.
+     * import node OR an operator level ≥ the configured {@code
+     * operator_level} (§26.1, #144 — replaces the former hardcoded
+     * default).
      */
-    static boolean canImport(int permissionLevelId, boolean hasImportNode) {
-        return hasImportNode || permissionLevelId >= OpAdmission.DEFAULT_OPERATOR_LEVEL;
+    static boolean canImport(int permissionLevelId, boolean hasImportNode, int operatorLevel) {
+        return hasImportNode || permissionLevelId >= operatorLevel;
     }
 
     static boolean canImport(ServerPlayer player) {
         PermissionSet permissions = player.permissions();
-        // Level id 0 is the everyone-level and the fallback for permission
-        // sets that expose no level (OpRequestHandler.playerFacts pattern).
-        int permissionLevelId = permissions instanceof LevelBasedPermissionSet levelSet
-                ? levelSet.level().id()
-                : 0;
-        boolean hasImportNode = permissions.hasPermission(
-                Permission.Atom.create(
-                        Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.clipboard.import")));
-        return canImport(permissionLevelId, hasImportNode);
+        return canImport(EditorNodes.levelOf(permissions),
+                EditorNodes.has(permissions, EditorNodes.CLIPBOARD_IMPORT),
+                OpRequestHandler.permissionsFromConfig().operatorLevelId());
     }
 
     /**
      * The export decision, pure for testing (§21.9): the editor clipboard
-     * export node OR operator level ≥ the default operator level — the
-     * §19.5 permissions table (:1494 "Save clipboard to server or client
-     * file — Operators"). Used by {@code /edit save} (#137).
+     * export node OR an operator level ≥ the configured {@code
+     * operator_level} — the §19.5 permissions table (:1494 "Save clipboard
+     * to server or client file — Operators"). Used by {@code /edit save}
+     * (#137).
      */
-    static boolean canExport(int permissionLevelId, boolean hasExportNode) {
-        return hasExportNode || permissionLevelId >= OpAdmission.DEFAULT_OPERATOR_LEVEL;
+    static boolean canExport(int permissionLevelId, boolean hasExportNode, int operatorLevel) {
+        return hasExportNode || permissionLevelId >= operatorLevel;
     }
 
     static boolean canExport(ServerPlayer player) {
         PermissionSet permissions = player.permissions();
-        int permissionLevelId = permissions instanceof LevelBasedPermissionSet levelSet
-                ? levelSet.level().id()
-                : 0;
-        boolean hasExportNode = permissions.hasPermission(
-                Permission.Atom.create(
-                        Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.clipboard.export")));
-        return canExport(permissionLevelId, hasExportNode);
+        return canExport(EditorNodes.levelOf(permissions),
+                EditorNodes.has(permissions, EditorNodes.CLIPBOARD_EXPORT),
+                OpRequestHandler.permissionsFromConfig().operatorLevelId());
     }
 
     /** The audit actor id (§25.3): a player uuid string, matching {@link ClipboardStore}. */

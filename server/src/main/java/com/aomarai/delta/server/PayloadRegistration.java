@@ -16,6 +16,8 @@ import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.network.S2COpsLogger;
+import com.aomarai.delta.network.PermissionSummaryHandler;
+import com.aomarai.delta.network.S2CPermissionSummary;
 import com.aomarai.delta.network.S2CClipboardStatus;
 import com.aomarai.delta.network.S2CProgress;
 import net.minecraft.network.codec.StreamCodec;
@@ -115,6 +117,10 @@ public final class PayloadRegistration {
         }
         if (payloadClass == S2CHelloReply.class) {
             return (payload, context) -> HelloReplyHandler.handle((S2CHelloReply) payload, context);
+        }
+        if (payloadClass == S2CPermissionSummary.class) {
+            return (payload, context) ->
+                    PermissionSummaryHandler.handle((S2CPermissionSummary) payload, context);
         }
         if (payloadClass == S2COpAccepted.class
                 || payloadClass == S2COpRejected.class

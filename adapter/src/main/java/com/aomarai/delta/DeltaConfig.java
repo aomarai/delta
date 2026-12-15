@@ -225,6 +225,37 @@ public final class DeltaConfig {
     public static final ModConfigSpec.ConfigValue<Boolean> ALLOW_FLUIDS;
 
     /**
+     * Operator level id at or above which a player gets every editor tool
+     * without an explicit {@code editor.tool.*} node (§26.1
+     * {@code permissions.operator_level}, §19.4 operator-level default).
+     * Ids are {@code PermissionLevel.id()} — 0=ALL, 1=MODERATORS,
+     * 2=GAMEMASTERS, 3=ADMINS, 4=OWNERS (javap-verified against 1.21.11).
+     * Default 1 = Moderate (§26.1). Read at use time (#47 pattern).
+     */
+    public static final ModConfigSpec.IntValue OPERATOR_LEVEL;
+
+    /**
+     * Whether mutations require creative mode (§26.1
+     * {@code permissions.require_creative}): creative players and holders
+     * of {@code delta:editor.survival} pass; survival, adventure and
+     * spectator (survival-equivalent, §19.4 gamemode matrix) need the
+     * node while this is true. Default true. Read at use time (#47
+     * pattern).
+     */
+    public static final ModConfigSpec.BooleanValue REQUIRE_CREATIVE;
+
+    /**
+     * Admin level id at or above which a player implicitly holds the
+     * admin-family grants {@code delta:editor.bypass.limits},
+     * {@code delta:editor.bypass.regions} and
+     * {@code delta:editor.history.others} without the explicit node
+     * (§19.4 node table: "Admins" default). §19.4 extension — §26.1's
+     * list names no admin-level knob (PR decision note). Default 4 =
+     * OWNERS. Read at use time (#47 pattern).
+     */
+    public static final ModConfigSpec.IntValue ADMIN_LEVEL;
+
+    /**
      * Config-level entry validation (§26.1: config is validated on load) —
      * non-blank strings; entry grammar is parsed by core's BlockPolicy,
      * whose malformed entries the engine warns-and-skips per op.
@@ -342,6 +373,25 @@ public final class DeltaConfig {
         ALLOW_FLUIDS = builder
                 .comment("Allow placing pure fluid blocks (§33.8). Waterlogged blocks are unaffected.")
                 .define("allow_fluids", false);
+        builder.pop();
+        // Permission settings (§19.4, §26.1, #144): resolved at use time —
+        // every gate reads these per request, so file edits change
+        // enforcement without a restart (#47 pattern).
+        builder.push("permissions");
+        OPERATOR_LEVEL = builder
+                .comment("Operator level id (0=ALL 1=MODERATORS 2=GAMEMASTERS 3=ADMINS 4=OWNERS) at "
+                        + "or above which players get every editor tool without an explicit node. "
+                        + "§26.1 default: 1 (Moderate).")
+                .defineInRange("operator_level", 1, 0, 4);
+        REQUIRE_CREATIVE = builder
+                .comment("Mutations require creative mode unless the player holds delta:editor.survival "
+                        + "(§26.1); adventure and spectator are survival-equivalent (§19.4).")
+                .define("require_creative", true);
+        ADMIN_LEVEL = builder
+                .comment("Admin level id for the implicit admin-family grants (bypass limits/regions, "
+                        + "history of others) — §19.4 node-table default Admins. §19.4 extension: not in "
+                        + "§26.1's list (PR decision note). Default: 4 (OWNERS).")
+                .defineInRange("admin_level", 4, 0, 4);
         builder.pop();
         SPEC = builder.build();
     }

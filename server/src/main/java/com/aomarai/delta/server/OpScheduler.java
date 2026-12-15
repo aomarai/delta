@@ -4,7 +4,10 @@ import com.aomarai.delta.DeltaConfig;
 import com.aomarai.delta.DeltaMod;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -67,6 +70,25 @@ public final class OpScheduler {
      */
     public static int activeCount() {
         return ACTIVE_JOBS.size();
+    }
+
+    /**
+     * Requests cancellation of the owner's jobs whose gates no longer pass
+     * (§19.4 permission re-validation, #144): queued jobs cancel before
+     * their first unit, running jobs after their current one — the flag
+     * is consumed inside {@link OpJob#advance}, so the tick loop's
+     * ownership rules (slot release, terminal reply) stay the job's own.
+     * Returns how many jobs were marked. Server thread only.
+     */
+    static int cancelJobsOf(UUID owner, Predicate<OpJob> stillAllowed) {
+        int cancelled = 0;
+        for (OpJob job : ACTIVE_JOBS) {
+            if (Objects.equals(job.owner(), owner) && !stillAllowed.test(job)) {
+                job.requestCancel();
+                cancelled++;
+            }
+        }
+        return cancelled;
     }
 
     /**

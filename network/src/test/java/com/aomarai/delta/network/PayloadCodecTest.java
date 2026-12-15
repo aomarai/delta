@@ -143,4 +143,18 @@ class PayloadCodecTest {
         S2COpCompleted completed = new S2COpCompleted(1, 42L, 512L, 1234L, hash);
         assertEquals(completed, roundTrip(S2COpCompleted.CODEC, completed));
     }
+
+    @Test
+    void permissionSummaryRoundTrips() {
+        // #144 (§19.3 item 2): the summary's flags are booleans — the
+        // round trip must preserve both states of every gate flag.
+        S2CPermissionSummary minimal = new S2CPermissionSummary(
+                DeltaProtocol.PROTOCOL_VERSION, 0,
+                true, false, false, false, false, false, false, false, false, false);
+        assertEquals(minimal, roundTrip(S2CPermissionSummary.CODEC, minimal));
+        S2CPermissionSummary full = new S2CPermissionSummary(
+                DeltaProtocol.PROTOCOL_VERSION, 4,
+                true, true, true, true, true, true, true, true, true, true);
+        assertEquals(full, roundTrip(S2CPermissionSummary.CODEC, full));
+    }
 }

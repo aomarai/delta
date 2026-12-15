@@ -23,29 +23,30 @@ import java.util.Optional;
  * the client sees the most fundamental problem first.
  *
  * <p>Limits are named constants with § citations (§26.1 config seeds the
- * values in #47); {@code bypassLimits}/{@code bypassRegions} are the hook
- * for the claim/permission system (M8, §19.4) and stay {@code false} until
- * it lands.
+ * values in #47). Permission resolution follows §19.4 (#144): explicit
+ * node grants ({@link EditorNodes} atoms) resolve first, then the
+ * operator/admin-level defaults carried by {@link PermissionSettings},
+ * then deny — vanilla's boolean-only {@code PermissionSet} has no
+ * explicit-deny surface, so "absence" IS the fall-through to the level
+ * default. The {@code bypassLimits}/{@code bypassRegions} hooks (§19.4
+ * node table) resolve through the same order now, and the audit layer
+ * records which bypasses a request exercised (§25.3).
  */
 public final class OpAdmission {
 
     /**
-     * Operator level at or above which the editor is permitted without a
-     * permission node (§26.1 {@code permissions.operator_level} = Moderate
-     * = {@code PermissionLevel.MODERATORS}, whose id is 1). Hardcoded so
-     * this class stays Minecraft-free and unit-testable (§20.5); the value
-     * must match {@code PermissionLevel.MODERATORS.id()}.
+     * The §19.4 permission settings admission resolves nodes against
+     * (#144, §26.1) — gathered from {@code delta-common.toml} at use time
+     * (the #47 pattern; {@code OpRequestHandler.permissionsFromConfig})
+     * and passed in so this class stays Minecraft-free and unit-testable.
+     * Ids are {@code PermissionLevel.id()}: 0=ALL, 1=MODERATORS,
+     * 2=GAMEMASTERS, 3=ADMINS, 4=OWNERS (javap-verified against 1.21.11).
+     * Defaults match §26.1 (operator level 1 = Moderate, require-creative
+     * true) plus the §19.4 admin-level extension (4 = OWNERS; PR decision
+     * note — §26.1 names no admin-level knob).
      */
-    public static final int DEFAULT_OPERATOR_LEVEL = 1;
-
-    /**
-     * Whether survival players need the editor node (§26.1
-     * {@code permissions.require_creative} = true): creative players and
-     * holders of {@code delta:editor.survival} pass; plain survival needs
-     * an op level of at least {@link #DEFAULT_OPERATOR_LEVEL} plus the
-     * survival node when this is true.
-     */
-    public static final boolean REQUIRE_CREATIVE = true;
+    public record PermissionSettings(int operatorLevelId, boolean requireCreative,
+            int adminLevelId) {}
 
     /**
      * Maximum selection volume in blocks — mirrors core's construction-time
@@ -83,19 +84,30 @@ public final class OpAdmission {
     public static final int MAX_ACTIVE_JOBS = LimitDefaults.MAX_ACTIVE_JOBS;
 
     /**
-     * Permission facts about the requesting player (§19.4, §26.1). The
-     * level id is {@code PermissionLevel.id()} — 0 for the everyone-level
-     * ({@code ALL}) and for permission sets that expose no level; the
-     * editor nodes are mod-scoped permission atoms.
+     * Permission facts about the requesting player (§19.4, §26.1, #144).
+     * The level id is {@code PermissionLevel.id()} — 0 for the
+     * everyone-level ({@code ALL}) and for permission sets that expose no
+     * level; every node flag is the RAW explicit grant (queried through
+     * {@link EditorNodes}) — the §19.4 resolution (node, then
+     * operator/admin-level default, then deny) happens in the gate
+     * helpers below, never at gathering. {@code hasEditorToolNode} is the
+     * grant for the tool THIS request exercises (§19.5 per-tool nodes;
+     * false when the request is not tool-gated, e.g. status or undo).
+     * {@code creative} is the game-mode fact — only
+     * {@code GameType.CREATIVE} passes the creative gate; survival,
+     * adventure and spectator all map to false (survival-equivalent,
+     * §19.4 gamemode matrix).
      */
     public record PlayerFacts(
             int permissionLevelId,
             boolean hasEditorUseNode,
             boolean hasEditorSurvivalNode,
             boolean hasEditorHistoryUndoNode,
-            boolean creative,
-            boolean bypassLimits,
-            boolean bypassRegions) {}
+            boolean hasEditorHistoryOthersNode,
+            boolean hasEditorToolNode,
+            boolean hasBypassLimitsNode,
+            boolean hasBypassRegionsNode,
+            boolean creative) {}
 
     /**
      * World geometry facts (§21.2): build height bounds and protection.
@@ -137,7 +149,8 @@ public final class OpAdmission {
             boolean rateLimited,
             PlayerFacts player,
             WorldFacts world,
-            Limits limits) {}
+            Limits limits,
+            PermissionSettings policy) {}
 
     /**
      * Why a request was refused (§22.6): the typed code alone. Player-facing
@@ -171,7 +184,9 @@ public final class OpAdmission {
         if (input.parameterBytes() > input.limits().maxParameterBytes()) {
             return Optional.of(reject(ErrorCode.E_TOO_LARGE));
         }
-        if (!input.player().bypassLimits()
+        PlayerFacts player = input.player();
+        PermissionSettings policy = input.policy();
+        if (!bypassLimits(player, policy)
                 && input.selection().volumeUpperBound() > input.limits().maxSelectionBlocks()) {
             return Optional.of(reject(ErrorCode.E_TOO_LARGE));
         }
@@ -182,13 +197,13 @@ public final class OpAdmission {
                 || selection.maxY() >= world.maxBuildHeight()) {
             return Optional.of(reject(ErrorCode.E_OUT_OF_WORLD));
         }
-        if (world.regionProtected() && !input.player().bypassRegions()) {
+        if (world.regionProtected() && !bypassRegions(player, policy)) {
             return Optional.of(reject(ErrorCode.E_PROTECTED));
         }
-        PlayerFacts player = input.player();
-        if (!hasMutation(player)) {
-            // Both the base editor permission and the creative gate refuse
-            // with the same typed code (§22.6) — one check, one answer.
+        if (!hasMutation(player, policy)) {
+            // Both the base editor permission, the per-tool gate and the
+            // creative gate refuse with the same typed code (§22.6) — one
+            // check, one answer.
             return Optional.of(reject(ErrorCode.E_NOT_PERMITTED));
         }
         // Global memory/backpressure cap (§4.6): bound total active jobs
@@ -207,46 +222,106 @@ public final class OpAdmission {
     }
 
     /**
-     * Whether the facts grant the base editor permission — the
-     * {@code delta:editor.use} node or an operator level of at least
-     * {@link #DEFAULT_OPERATOR_LEVEL} — WITHOUT the creative gate. This is
-     * the gate read-only commands use (§19.5: {@code /edit status} requires
-     * {@code editor.use} only); {@link #decide} applies it plus the
-     * creative gate for mutations.
+     * Whether the facts grant the base editor permission — the {@code
+     * delta:editor.use} node or an operator level at or above the
+     * configured {@code operator_level} (§26.1, §19.4) — WITHOUT the
+     * creative gate. This is the gate read-only commands use (§19.5:
+     * {@code /edit status} requires {@code editor.use} only); {@link
+     * #hasMutation} adds the per-tool and creative gates for mutations.
      */
-    public static boolean hasEditorUse(PlayerFacts player) {
+    public static boolean hasEditorUse(PlayerFacts player, PermissionSettings policy) {
         return player.hasEditorUseNode()
-                || player.permissionLevelId() >= DEFAULT_OPERATOR_LEVEL;
+                || player.permissionLevelId() >= policy.operatorLevelId();
     }
 
     /**
-     * Whether the facts grant world mutation — the {@code editor.use}
-     * permission PLUS the creative gate — exactly the pair {@link #decide}
-     * applies for network ops. Command-side mutations (#135: {@code /edit
-     * cut}, {@code /edit paste}) gate through this so the two channels can
-     * never drift; read-only commands use {@link #hasEditorUse} instead
-     * (§19.5). Per-tool {@code editor.tool.*} nodes land with M8 (§19.4);
-     * until then both channels share these atoms (the fill command's
-     * precedent).
+     * Whether the tool gate resolves for one tool (§19.4 resolution order,
+     * §19.5 per-tool node): the explicit {@code delta:editor.tool.<key>}
+     * node OR an operator level at or above the configured {@code
+     * operator_level}. Pure (no facts record) so the permission summary
+     * and the permission-change re-validation resolve per tool without
+     * re-gathering facts.
      */
-    public static boolean hasMutation(PlayerFacts player) {
-        return hasEditorUse(player)
-                && (!REQUIRE_CREATIVE || player.creative() || player.hasEditorSurvivalNode());
+    public static boolean toolGranted(boolean toolNode, int permissionLevelId,
+            PermissionSettings policy) {
+        return toolNode || permissionLevelId >= policy.operatorLevelId();
+    }
+
+    /**
+     * Whether the creative gate passes (§26.1 {@code require_creative}):
+     * creative players and holders of {@code delta:editor.survival} pass;
+     * when the setting is false everyone passes. Survival, adventure and
+     * spectator are the same fact here — {@code
+     * OpRequestHandler.playerFacts} maps every non-creative game mode to
+     * {@code creative=false} (§19.4 gamemode matrix; PR decision note).
+     */
+    public static boolean creativeGate(PlayerFacts player, PermissionSettings policy) {
+        return !policy.requireCreative() || player.creative() || player.hasEditorSurvivalNode();
+    }
+
+    /**
+     * Whether the facts grant world mutation — {@code editor.use} PLUS the
+     * {@code editor.tool.<key>} gate for the exercised tool PLUS the
+     * creative gate — exactly the triple {@link #decide} applies for
+     * network ops. Command-side mutations (#135: {@code /edit fill},
+     * {@code /edit cut}, {@code /edit paste}) gate through this so the two
+     * channels can never drift; read-only commands use {@link
+     * #hasEditorUse} or {@link #toolGranted} instead (§19.5, #144).
+     */
+    public static boolean hasMutation(PlayerFacts player, PermissionSettings policy) {
+        return hasEditorUse(player, policy)
+                && toolGranted(player.hasEditorToolNode(), player.permissionLevelId(), policy)
+                && creativeGate(player, policy);
     }
 
     /**
      * Whether the facts grant the undo gate — the {@code
-     * delta:editor.history.undo} node or an operator level of at least
-     * {@link #DEFAULT_OPERATOR_LEVEL} (§19.4, §19.5: default operators).
+     * delta:editor.history.undo} node or an operator level of at least the
+     * configured {@code operator_level} (§19.4, §19.5: default operators).
      * Undo is its own tool gate (#61): it does not reuse
      * {@link #hasEditorUse} (undoing is a mutation of the actor's OWN
      * history, not general editor use), and the creative gate does not
      * apply — the node is an explicit grant (§19.4) and operator-level
      * actors are the trusted-operator default.
      */
-    public static boolean hasHistoryUndo(PlayerFacts player) {
+    public static boolean hasHistoryUndo(PlayerFacts player, PermissionSettings policy) {
         return player.hasEditorHistoryUndoNode()
-                || player.permissionLevelId() >= DEFAULT_OPERATOR_LEVEL;
+                || player.permissionLevelId() >= policy.operatorLevelId();
+    }
+
+    /**
+     * Whether the facts grant another player's history (§19.4 {@code
+     * editor.history.others}, node-table default Admins): the explicit
+     * node OR an admin level at or above the configured {@code admin_level}.
+     * The M8-C admin tooling (#146) consumes this gate; #144 lands the
+     * resolution so both channels share it.
+     */
+    public static boolean hasHistoryOthers(PlayerFacts player, PermissionSettings policy) {
+        return player.hasEditorHistoryOthersNode()
+                || player.permissionLevelId() >= policy.adminLevelId();
+    }
+
+    /**
+     * Whether the facts bypass the selection-volume cap (§19.4 {@code
+     * editor.bypass.limits}, node-table default Admins): the explicit node
+     * OR an admin level at or above the configured {@code admin_level}.
+     */
+    public static boolean bypassLimits(PlayerFacts player, PermissionSettings policy) {
+        return player.hasBypassLimitsNode()
+                || player.permissionLevelId() >= policy.adminLevelId();
+    }
+
+    /**
+     * Whether the facts bypass the region-protection refusal (§19.4
+     * {@code editor.bypass.regions}, node-table default Admins): the
+     * explicit node OR an admin level at or above the configured {@code
+     * admin_level}. The §19.4 hook that used to "stay false until the
+     * permission system lands" resolves through the same order as every
+     * other grant now (#144).
+     */
+    public static boolean bypassRegions(PlayerFacts player, PermissionSettings policy) {
+        return player.hasBypassRegionsNode()
+                || player.permissionLevelId() >= policy.adminLevelId();
     }
 
     private static Rejection reject(ErrorCode code) {
