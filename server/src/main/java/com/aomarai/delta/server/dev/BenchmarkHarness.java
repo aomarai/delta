@@ -13,6 +13,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -55,6 +57,22 @@ import org.slf4j.Logger;
  * window starts from clean {@link TickMetrics} and an empty gap list, so
  * the recorded numbers and thresholds (§31.17) describe the running
  * server.
+ *
+ * <p>The M7 exit criterion (§12: "Large paste works within budget and
+ * limits"; §11 scenario "paste a 500k-block schematic with many block
+ * entities", #135) extends the same run: after the 1M-fill BENCH line, a
+ * 500,000-position source box (x,z 200..299, y −59..−10) of dirt with
+ * chests scattered through it (every 7 in x/z, every 3 in y — 3,136
+ * block entities) is copied through the server-held clipboard and pasted
+ * into a destination box at +200 on x/z. The source columns are
+ * preloaded (the synchronous copy reads chunks — an unloaded chunk is a
+ * typed {@code E_UNLOADED}, §19.8); the destination columns are
+ * verified COLD at dispatch and fail loudly otherwise (the same
+ * reproducibility contract as the fill window), so the measured paste
+ * window covers the real end-to-end park-and-apply path. The paste is a
+ * console job: no history, no capture memory — the measurement stays
+ * about apply throughput. The {@code BENCH PASTE OK/FAIL} line carries
+ * the same measured figures and limit knobs.
  *
  * <p>Threshold knobs (system properties with env fallback). Defaults set
  * from the recorded runs (docs/benchmarks/m4-1m-fill.md, 2026-12-11)
@@ -124,15 +142,51 @@ public final class BenchmarkHarness {
     /** Safety net: 6000 ticks = 5 minutes at 20 TPS, far above the expected wall. */
     private static final int WAIT_TIMEOUT_TICKS = 6000;
 
+    // ——— M7 paste benchmark (§12 exit criterion, #135): source box
+    // 100×50×100 = exactly 500,000 positions; destination the same shape
+    // offset +200 on x/z. Chests scattered every 7 in x/z, every 3 in y:
+    // 14×14×16 = 3,136 block entities inside the source. ———
+
+    private static final int PASTE_SRC_MIN_X = 200;
+    private static final int PASTE_SRC_MIN_Y = -59;
+    private static final int PASTE_SRC_MIN_Z = 200;
+    private static final int PASTE_SRC_MAX_X = 299;
+    private static final int PASTE_SRC_MAX_Y = -10;
+    private static final int PASTE_SRC_MAX_Z = 299;
+    private static final int PASTE_DST_MIN_X = 400;
+    private static final int PASTE_DST_MIN_Y = -59;
+    private static final int PASTE_DST_MIN_Z = 400;
+    private static final int PASTE_DST_MAX_X = 499;
+    private static final int PASTE_DST_MAX_Y = -10;
+    private static final int PASTE_DST_MAX_Z = 499;
+    /** Source→destination offset on x and z. */
+    private static final int PASTE_OFFSET = 200;
+    private static final int EXPECTED_PASTE_BLOCKS = 500_000;
+
+    /** The clipboard legs of the paste scenario (§19.5 commands). */
+    private static final String PASTE_COPY_COMMAND =
+            "edit copy 200 -59 200 299 -10 299";
+    private static final String PASTE_DISPATCH_COMMAND =
+            "edit paste 400 -59 400";
+    /** Terminal notification key of the paste leg (§22.7). */
+    private static final String PASTE_COMPLETED_KEY = "delta.command.paste.completed";
+
+    /** Terminal phase: halt. */
+    private static final int HALT_PHASE = 6;
+
     private MinecraftServer server;
     private ServerLevel level;
-    private int phase; // 0 warmup dispatch, 1 warmup drain, 2 measured drain, 3 halt
+    private int phase; // 0 warmup, 1 warmup drain, 2 fill measured drain,
+    // 3 paste setup, 4 paste measured drain, 5 paste report, 6 halt
     private int waitTicks;
     private int warmupTicks;
     private long warmupStartNanos;
     private boolean ok;
     private String failure;
     private CapturingSource benchSource;
+    private CapturingSource pasteSource;
+    /** Chests scattered through the paste source box (BE presence proof). */
+    private int chestCount;
     // Long.MIN_VALUE sentinels: System.nanoTime() has no guaranteed origin —
     // negative values are valid (the #72 review hit the same trap in
     // OpScheduler.oldestJobStartNanos).
@@ -182,11 +236,12 @@ public final class BenchmarkHarness {
                     ok = false;
                     failure = "warmup job still active after " + warmupTicks + " ticks";
                     report();
-                    phase = 3;
+                    phase = HALT_PHASE;
                 }
             }
             case 2 -> {
                 if (measuring && gapMs >= 0L) {
+                    // The fill window's gap collection (M4 scenario).
                     // Spike B's tick-gap precedent: the gap between
                     // consecutive Post firings IS the full tick duration.
                     tickGapMs.add((double) gapMs);
@@ -203,14 +258,47 @@ public final class BenchmarkHarness {
                 if (OpScheduler.activeCount() == 0) {
                     measuring = false;
                     report();
-                    phase = 3;
+                    phase = ok ? 3 : HALT_PHASE;
                 } else if (++waitTicks > WAIT_TIMEOUT_TICKS) {
                     measuring = false;
                     failure = "bench job still active after " + waitTicks + " ticks";
                     ok = false;
                     report();
-                    phase = 3;
+                    phase = HALT_PHASE;
                 }
+            }
+            case 3 -> {
+                // Paste setup is synchronous (fixtures, copy, dispatch);
+                // errors fast-forward to halt with the FAIL contract.
+                pasteSetup();
+            }
+            case 4 -> {
+                if (measuring && gapMs >= 0L) {
+                    // The paste window's gap collection — same spike
+                    // precedent and diagnostic as the fill window.
+                    tickGapMs.add((double) gapMs);
+                    if (gapMs > (long) SPIKE_LIMIT_MS) {
+                        spikes++;
+                        LOGGER.warn("BENCH paste spike; measuredTick={} gapMs={} wallMs={} "
+                                        + "gcDeltaMs={}",
+                                tickGapMs.size(), gapMs,
+                                (System.nanoTime() - dispatchNanos) / 1_000_000L, gcDeltaMs);
+                    }
+                }
+                if (OpScheduler.activeCount() == 0) {
+                    measuring = false;
+                    phase = 5;
+                } else if (++waitTicks > WAIT_TIMEOUT_TICKS) {
+                    measuring = false;
+                    ok = false;
+                    failure = "bench paste job still active after " + waitTicks + " ticks";
+                    reportPaste();
+                    phase = HALT_PHASE;
+                }
+            }
+            case 5 -> {
+                reportPaste();
+                phase = HALT_PHASE;
             }
             default -> {
                 // One extra tick so the run's log lines land and the tick
@@ -273,7 +361,7 @@ public final class BenchmarkHarness {
             failure = "warm columns at dispatch: cold=" + coldColumns + "/" + totalColumns
                     + " - fresh world required (rm -rf adapter/run/server/world)";
             report();
-            phase = 3;
+            phase = HALT_PHASE;
             return;
         }
         // Wall starts BEFORE the command executes: synchronous parse, plan
@@ -290,10 +378,199 @@ public final class BenchmarkHarness {
             ok = false;
             failure = "bench dispatch: " + e.getMessage();
             report();
-            phase = 3;
+            phase = HALT_PHASE;
             return;
         }
         phase = 2;
+    }
+
+    /**
+     * Paste scenario setup (phase 3, §12 M7 exit criterion): lay the
+     * 500,000-position source box (dirt + scattered chests), copy it
+     * through the server-held clipboard (synchronous — the capture reads
+     * chunks, so the source columns are preloaded first), verify the
+     * destination columns are COLD (the fill window's reproducibility
+     * contract), open a clean measurement window and dispatch the paste.
+     * Every error path reports and halts — the run never continues into
+     * incomparable numbers.
+     */
+    private void pasteSetup() {
+        for (int cx = PASTE_SRC_MIN_X >> 4; cx <= (PASTE_SRC_MAX_X >> 4); cx++) {
+            for (int cz = PASTE_SRC_MIN_Z >> 4; cz <= (PASTE_SRC_MAX_Z >> 4); cz++) {
+                level.getChunk(cx, cz);
+            }
+        }
+        for (int x = PASTE_SRC_MIN_X; x <= PASTE_SRC_MAX_X; x++) {
+            for (int y = PASTE_SRC_MIN_Y; y <= PASTE_SRC_MAX_Y; y++) {
+                for (int z = PASTE_SRC_MIN_Z; z <= PASTE_SRC_MAX_Z; z++) {
+                    level.setBlock(new BlockPos(x, y, z), Blocks.DIRT.defaultBlockState(), 0);
+                }
+            }
+        }
+        chestCount = 0;
+        for (int x = PASTE_SRC_MIN_X; x <= PASTE_SRC_MAX_X - 5; x += 7) {
+            for (int y = PASTE_SRC_MIN_Y; y <= PASTE_SRC_MAX_Y - 2; y += 3) {
+                for (int z = PASTE_SRC_MIN_Z; z <= PASTE_SRC_MAX_Z - 5; z += 7) {
+                    level.setBlock(new BlockPos(x, y, z), Blocks.CHEST.defaultBlockState(), 0);
+                    chestCount++;
+                }
+            }
+        }
+        pasteSource = new CapturingSource(server, level, null, "DeltaBenchPaste");
+        int rc;
+        try {
+            rc = server.getCommands().getDispatcher().execute(PASTE_COPY_COMMAND, pasteSource);
+        } catch (CommandSyntaxException e) {
+            ok = false;
+            failure = "paste copy dispatch: " + e.getMessage();
+            reportPaste();
+            phase = HALT_PHASE;
+            return;
+        }
+        if (rc != 1) {
+            ok = false;
+            failure = "paste copy dispatch rc=" + rc + " (expected 1)";
+            reportPaste();
+            phase = HALT_PHASE;
+            return;
+        }
+        int totalColumns = 0;
+        int coldColumns = 0;
+        for (int cx = PASTE_DST_MIN_X >> 4; cx <= (PASTE_DST_MAX_X >> 4); cx++) {
+            for (int cz = PASTE_DST_MIN_Z >> 4; cz <= (PASTE_DST_MAX_Z >> 4); cz++) {
+                totalColumns++;
+                if (level.getChunkSource().getChunkNow(cx, cz) == null) {
+                    coldColumns++;
+                }
+            }
+        }
+        LOGGER.info("BENCH paste columns; total={} cold={}", totalColumns, coldColumns);
+        if (coldColumns != totalColumns) {
+            ok = false;
+            failure = "warm paste destination columns: cold=" + coldColumns + "/"
+                    + totalColumns
+                    + " - fresh world required (rm -rf adapter/run/server/world)";
+            reportPaste();
+            phase = HALT_PHASE;
+            return;
+        }
+        // The paste window: clean seams, then the dispatch. Wall starts
+        // before the command executes (the fill window's end-to-end
+        // honesty, §27.2). The copy/setup work above sits OUTSIDE the
+        // window — lastTickNanos re-baselines on the dispatch instant.
+        measuring = true;
+        dispatchNanos = System.nanoTime();
+        lastTickNanos = dispatchNanos;
+        tickGapMs.clear();
+        spikes = 0;
+        TickMetrics.INSTANCE.clear();
+        try {
+            rc = server.getCommands().getDispatcher().execute(PASTE_DISPATCH_COMMAND,
+                    pasteSource);
+        } catch (CommandSyntaxException e) {
+            measuring = false;
+            ok = false;
+            failure = "paste dispatch: " + e.getMessage();
+            reportPaste();
+            phase = HALT_PHASE;
+            return;
+        }
+        if (rc != 1) {
+            measuring = false;
+            ok = false;
+            failure = "paste dispatch rc=" + rc + " (expected 1)";
+            reportPaste();
+            phase = HALT_PHASE;
+            return;
+        }
+        phase = 4;
+    }
+
+    /**
+     * The paste leg's report (phase 5, or any error path): verifies every
+     * destination position — dirt where the source held dirt, a chest
+     * WITH a block entity where the source held a chest — and logs the
+     * {@code BENCH PASTE} line with the measured figures, the TickMetrics
+     * paste-window seam, the harness-measured tick gaps, and the same
+     * knob limits the fill line used. The pass/fail contract mirrors the
+     * fill report: wall, tick p95, throughput and spikes.
+     */
+    private void reportPaste() {
+        long wallMs = dispatchNanos != Long.MIN_VALUE
+                ? (System.nanoTime() - dispatchNanos) / 1_000_000L : -1L;
+        int mismatches = 0;
+        BlockPos firstMismatch = null;
+        int chestCells = 0;
+        int chestBes = 0;
+        for (int x = PASTE_DST_MIN_X; x <= PASTE_DST_MAX_X; x++) {
+            for (int y = PASTE_DST_MIN_Y; y <= PASTE_DST_MAX_Y; y++) {
+                for (int z = PASTE_DST_MIN_Z; z <= PASTE_DST_MAX_Z; z++) {
+                    BlockPos dst = new BlockPos(x, y, z);
+                    BlockPos src = dst.offset(-PASTE_OFFSET, 0, -PASTE_OFFSET);
+                    boolean srcChest = level.getBlockState(src).is(Blocks.CHEST);
+                    BlockState state = level.getBlockState(dst);
+                    boolean match;
+                    if (srcChest) {
+                        chestCells++;
+                        match = state.is(Blocks.CHEST)
+                                && level.getBlockEntity(dst) instanceof ChestBlockEntity;
+                        if (match) {
+                            chestBes++;
+                        }
+                    } else {
+                        match = state.is(Blocks.DIRT);
+                    }
+                    if (!match) {
+                        mismatches++;
+                        if (firstMismatch == null) {
+                            firstMismatch = dst;
+                        }
+                    }
+                }
+            }
+        }
+        boolean completed = pasteSource != null && pasteSource.sawKey(PASTE_COMPLETED_KEY);
+        double endToEndBps = wallMs > 0L
+                ? EXPECTED_PASTE_BLOCKS * 1000.0 / wallMs : 0.0;
+        double tickP50 = TickMetrics.INSTANCE.tickWithEditP50Ms();
+        double tickP95 = TickMetrics.INSTANCE.tickWithEditP95Ms();
+        double tickMax = TickMetrics.INSTANCE.tickWithEditMaxMs();
+        double gapP50 = percentile(50.0);
+        double gapP95 = percentile(95.0);
+        double gapMax = tickGapMs.isEmpty() ? 0.0 : tickGapMs.get(tickGapMs.size() - 1);
+
+        boolean pass = failure == null && mismatches == 0 && completed
+                && chestBes == chestCells && chestCells == chestCount
+                && wallMs >= 0L && wallMs <= (long) WALL_LIMIT_MS
+                && tickP95 <= P95_TICK_LIMIT_MS && endToEndBps >= MIN_BPS && spikes == 0;
+        ok = pass;
+        if (pass) {
+            LOGGER.info("BENCH PASTE OK blocks={} chestBes={} mismatches=0 wallMs={} bps={} "
+                            + "tickP50Ms={} tickP95Ms={} tickMaxMs={} "
+                            + "gapP50Ms={} gapP95Ms={} gapMaxMs={} spikes={} "
+                            + "limits p95TickMs={} wallMs={} spikeMs={} minBps={}",
+                    EXPECTED_PASTE_BLOCKS, chestBes, wallMs, fmt(endToEndBps),
+                    fmt(tickP50), fmt(tickP95), fmt(tickMax), fmt(gapP50), fmt(gapP95),
+                    fmt(gapMax), spikes, fmt(P95_TICK_LIMIT_MS), fmt(WALL_LIMIT_MS),
+                    fmt(SPIKE_LIMIT_MS), fmt(MIN_BPS));
+        } else {
+            if (failure == null) {
+                failure = "mismatches=" + mismatches + " completed=" + completed
+                        + " chestBes=" + chestBes + "/" + chestCells + " (scattered "
+                        + chestCount + ")" + " wallMs=" + wallMs + " p95TickMs="
+                        + fmt(tickP95) + " bps=" + fmt(endToEndBps) + " spikes=" + spikes;
+            }
+            LOGGER.error("BENCH PASTE FAIL reason={} blocks={} mismatches={} "
+                            + "firstMismatch={} chestBes={}/{} wallMs={} bps={} "
+                            + "tickP50Ms={} tickP95Ms={} tickMaxMs={} gapP50Ms={} "
+                            + "gapP95Ms={} gapMaxMs={} spikes={} "
+                            + "limits p95TickMs={} wallMs={} spikeMs={} minBps={}",
+                    failure, EXPECTED_PASTE_BLOCKS, mismatches, firstMismatch,
+                    chestBes, chestCells, wallMs, fmt(endToEndBps), fmt(tickP50),
+                    fmt(tickP95), fmt(tickMax), fmt(gapP50), fmt(gapP95), fmt(gapMax),
+                    spikes, fmt(P95_TICK_LIMIT_MS), fmt(WALL_LIMIT_MS),
+                    fmt(SPIKE_LIMIT_MS), fmt(MIN_BPS));
+        }
     }
 
     /**

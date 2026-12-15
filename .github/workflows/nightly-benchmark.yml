@@ -43,7 +43,12 @@ jobs:
       - name: Seed the world (fixed seed; fresh world per run)
         run: |
           mkdir -p adapter/run/server
-          printf 'level-seed=123456\n' > adapter/run/server/server.properties
+          # max-tick-time=-1: the vanilla watchdog kills the run on a single
+          # >60s tick — cold-world chunk I/O on a shared runner trips it
+          # (observed in the M7 E2E: a vanilla ChunkMap unload-save join).
+          # The harness measures ticks itself (TickMetrics); the production
+          # safety net has no place in a headless dev run.
+          printf 'level-seed=123456\nmax-tick-time=-1\n' > adapter/run/server/server.properties
       - name: Run the benchmark harness (3 fresh-world runs)
         shell: bash
         env:
@@ -60,16 +65,30 @@ jobs:
               rc=1
             fi
             line=$({ grep -m1 "BENCH OK" "bench-$i.log" || grep -m1 "BENCH FAIL" "bench-$i.log"; } || true)
+            # The M7 paste leg (#135, §12 exit criterion) runs after the fill
+            # window in the same harness run: record its verdict and figures
+            # alongside (pasteVerdict=none when the run died before it).
+            pasteLine=$({ grep -m1 "BENCH PASTE OK" "bench-$i.log" || grep -m1 "BENCH PASTE FAIL" "bench-$i.log"; } || true)
             if [ -n "$line" ]; then
               verdict=$(printf '%s\n' "$line" | grep -oE 'BENCH (OK|FAIL)' | awk '{print $2}')
               wall=$(printf '%s\n' "$line" | grep -o 'wallMs=-\?[0-9.]*' | head -1 | cut -d= -f2)
               bps=$(printf '%s\n' "$line" | grep -o ' bps=[0-9.]*' | head -1 | cut -d= -f2)
               p95=$(printf '%s\n' "$line" | grep -o 'tickP95Ms=[0-9.]*' | head -1 | cut -d= -f2)
               spikes=$(printf '%s\n' "$line" | grep -o 'spikes=[0-9]*' | head -1 | cut -d= -f2)
-              printf '%s rc=%s wallMs=%s bps=%s tickP95Ms=%s spikes=%s\n' \
-                "$verdict" "$rc" "$wall" "$bps" "$p95" "$spikes" >> results.txt
+              if [ -n "$pasteLine" ]; then
+                pasteVerdict=$(printf '%s\n' "$pasteLine" | grep -oE 'BENCH PASTE (OK|FAIL)' | awk '{print $3}')
+                pasteWall=$(printf '%s\n' "$pasteLine" | grep -o 'wallMs=[0-9.]*' | head -1 | cut -d= -f2)
+                pasteBps=$(printf '%s\n' "$pasteLine" | grep -o ' bps=[0-9.]*' | head -1 | cut -d= -f2)
+                pasteP95=$(printf '%s\n' "$pasteLine" | grep -o 'tickP95Ms=[0-9.]*' | head -1 | cut -d= -f2)
+                pasteSpikes=$(printf '%s\n' "$pasteLine" | grep -o 'spikes=[0-9]*' | head -1 | cut -d= -f2)
+                pasteFields="pasteVerdict=$pasteVerdict pasteWallMs=$pasteWall pasteBps=$pasteBps pasteTickP95Ms=$pasteP95 pasteSpikes=$pasteSpikes"
+              else
+                pasteFields="pasteVerdict=none"
+              fi
+              printf '%s rc=%s wallMs=%s bps=%s tickP95Ms=%s spikes=%s %s\n' \
+                "$verdict" "$rc" "$wall" "$bps" "$p95" "$spikes" "$pasteFields" >> results.txt
             else
-              printf 'NO-PROOF-LINE rc=%s\n' "$rc" >> results.txt
+              printf 'NO-PROOF-LINE rc=%s pasteVerdict=none\n' "$rc" >> results.txt
             fi
             echo "::endgroup::"
           done

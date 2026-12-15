@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.chat.Component;
@@ -39,11 +40,13 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RailBlock;
@@ -124,6 +127,17 @@ import org.slf4j.Logger;
  * identity), strict events proving one {@link BlockEvent.NeighborNotifyEvent}
  * per write, the unsafe classification in both stances (typed rejection
  * vs raw + visible warning), and the fluid rule in both directions.
+ *
+ * <p>The M7 clipboard legs (#135, §19.5/§20.7/§21.6) run last: an
+ * in-world copy/paste round trip (box B equals box A exactly, the source
+ * untouched), cut = save-then-remove proven by cutting box A and pasting
+ * the stored clipboard back into it, the orientation rewrite (a
+ * north-facing stairs pasted at k=1 lands facing west), the
+ * unimplemented-modded warning for the synthetic cell (state unchanged,
+ * the warning names the block), and typed enforcement through the
+ * clipboard: a default-denied seed copies (copy mutates no world) but
+ * its paste is refused {@code E_UNSUPPORTED_BLOCK} with message+hint,
+ * the destination untouched.
  *
  * <p>The fabricated player is offline-safe by construction: the 4-argument
  * {@code ServerPlayer} ctor initialises the game-mode field, and
@@ -243,6 +257,30 @@ public final class EndToEndHarness {
     private static final int MODE_CHUNK_X = FENCE_POS.getX() >> 4;
     private static final int MODE_CHUNK_Z = FENCE_POS.getZ() >> 4;
 
+    // ——— #135 clipboard leg area (§19.5): box A (copy source) in chunk
+    // column (7, 7); destination B, stairs C, synthetic D and policy E in
+    // (10, 10). All on the y=-59 layer, far from every proof box above. ———
+
+    /** Clipboard box A: 4×4×4 = 64 gold cells, inclusive min corner. */
+    private static final BlockPos CLIP_MIN = new BlockPos(112, -59, 112);
+    /** Box A/B extent: +3 on every axis (4×4×4 = 64 cells). */
+    private static final int CLIP_SPAN = 3;
+    /** Paste destination box B (the identity paste of box A). */
+    private static final BlockPos PASTE_MIN = new BlockPos(160, -59, 160);
+    /** Orientation box C: a single north-facing oak stairs. */
+    private static final BlockPos STAIRS_ORIGIN = new BlockPos(168, -59, 168);
+    /** Synthetic box D: a single delta:synthetic_context cell. */
+    private static final BlockPos SYNTH_ORIGIN = new BlockPos(170, -59, 170);
+    /** Policy box E: a single default-denied command_block. */
+    private static final BlockPos POLICY_ORIGIN = new BlockPos(174, -59, 174);
+    /** Policy paste destination: air, refused before any world write. */
+    private static final BlockPos POLICY_DEST = new BlockPos(176, -59, 176);
+    /** Chunk columns of the clipboard leg area (preloaded by phase 16). */
+    private static final int CLIP_CHUNK_X = CLIP_MIN.getX() >> 4;
+    private static final int CLIP_CHUNK_Z = CLIP_MIN.getZ() >> 4;
+    private static final int CLIP_CHUNK2_X = PASTE_MIN.getX() >> 4;
+    private static final int CLIP_CHUNK2_Z = PASTE_MIN.getZ() >> 4;
+
     /** Position diverged for the §8.3 E_CONFLICT leg, inside the undo box. */
     private static final BlockPos DIVERGE_POS = new BlockPos(75, -55, 75);
 
@@ -255,7 +293,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 17;
+    private static final int HALT_PHASE = 22;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -301,6 +339,21 @@ public final class EndToEndHarness {
     private static final String FLUID_COMMAND =
             "edit fill 95 -59 94 95 -59 94 minecraft:water";
 
+    /** Clipboard commands under proof (#135, §19.5): copy / paste / cut. */
+    private static final String COPY_A_COMMAND = "edit copy 112 -59 112 115 -56 115";
+    private static final String PASTE_B_COMMAND = "edit paste 160 -59 160";
+    private static final String CUT_A_COMMAND = "edit cut 112 -59 112 115 -56 115";
+    /** The bare paste: no destination = the recorded origin (cut's proof). */
+    private static final String PASTE_BACK_COMMAND = "edit paste";
+    private static final String COPY_C_COMMAND = "edit copy 168 -59 168 168 -59 168";
+    /** Destination form: {@code paste <x> <y> <z> rotate <k>}. */
+    private static final String PASTE_C_ROTATED = "edit paste 168 -59 168 rotate 1";
+    private static final String COPY_D_COMMAND = "edit copy 170 -59 170 170 -59 170";
+    /** In-place form: {@code paste rotate <k>} — no destination at all. */
+    private static final String PASTE_D_ROTATED = "edit paste rotate 1";
+    private static final String COPY_E_COMMAND = "edit copy 174 -59 174 174 -59 174";
+    private static final String PASTE_E_COMMAND = "edit paste 176 -59 176";
+
     /**
      * Per-block MODE overrides for the smart legs (#126): the id-form
      * override grammar proven end-to-end; the global mode stays raw.
@@ -339,6 +392,15 @@ public final class EndToEndHarness {
     private static final String DENIED_HINT_KEY = "delta.op_hint.e_unsupported_block";
     /** The unsafe-raw warning key (#126, §22.7) — single source DeltaMessages. */
     private static final String UNSAFE_WARNING_KEY = "delta.op_warning.unsafe_blocks";
+    /** The orientation-unsupported warning key (#135, §22.7) — single source. */
+    private static final String ORIENTATION_WARNING_KEY =
+            "delta.op_warning.orientation_unsupported";
+    /** Clipboard leg lifecycle keys (#135): copy confirmation, paste, cut. */
+    private static final String COPY_DONE_KEY = "delta.command.copy.done";
+    private static final String PASTE_ACCEPTED_KEY = "delta.command.paste.accepted";
+    private static final String PASTE_COMPLETED_KEY = "delta.command.paste.completed";
+    private static final String CUT_ACCEPTED_KEY = "delta.command.cut.accepted";
+    private static final String CUT_COMPLETED_KEY = "delta.command.cut.completed";
 
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
@@ -372,8 +434,8 @@ public final class EndToEndHarness {
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–16 await drain + verify + next
-     * dispatch, 17 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–21 await drain + verify + next
+     * dispatch, 22 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -416,6 +478,12 @@ public final class EndToEndHarness {
     private int parkGold;
     private boolean policyDenyMessage;
     private boolean policyDenyHint;
+    /** Clipboard leg proof fields (#135): appended to the OK line. */
+    private boolean clipboardMatch;
+    private boolean cutOk;
+    private boolean orientMatch;
+    private boolean synthWarn;
+    private boolean policyClipboardRejected;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -438,6 +506,7 @@ public final class EndToEndHarness {
     private CapturingSource retrySource;
     private CapturingSource emptySource;
     private CapturingSource parkSource;
+    private CapturingSource clipSource;
     private ServerPlayer undoPlayer;
     /** Pre-dispatch world state of the refused leg's box, keyed by position. */
     private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
@@ -590,6 +659,27 @@ public final class EndToEndHarness {
             case 16 -> {
                 if (!drained("fluid allow job")) return;
                 verifyFluidLeg();
+                phase = ok && startClipboardLegs() ? 17 : HALT_PHASE;
+            }
+            case 17 -> {
+                if (!drained("clipboard paste job")) return;
+                phase = verifyClipboardPasteAndStartCut() ? 18 : HALT_PHASE;
+            }
+            case 18 -> {
+                if (!drained("cut removal job")) return;
+                phase = verifyCutAndPasteBack() ? 19 : HALT_PHASE;
+            }
+            case 19 -> {
+                if (!drained("clipboard paste-back job")) return;
+                phase = verifyCutPersistedAndStartOrientation() ? 20 : HALT_PHASE;
+            }
+            case 20 -> {
+                if (!drained("orientation paste job")) return;
+                phase = verifyOrientationAndStartSynthetic() ? 21 : HALT_PHASE;
+            }
+            case 21 -> {
+                if (!drained("synthetic paste job")) return;
+                verifySyntheticAndPolicyLegs();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -602,7 +692,8 @@ public final class EndToEndHarness {
                                     + "refusal=message,hint undoFillRc={} undoRcs={},{},{},{} "
                                     + "chestNbt={} beRoundTrip={} conflict={},{} empty={} consumed=true "
                      + "undoKeys=starting,accepted,completed "
-                     + "park={},{} parkGold={} policyDenied={},{}",
+                     + "park={},{} parkGold={} policyDenied={},{} "
+                     + "clipboard={} cut={} orient={} synth={} policy={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -614,7 +705,12 @@ public final class EndToEndHarness {
                             parkCompleted ? "completed" : "missing",
                             parkGold,
                             policyDenyMessage ? "message" : "missing",
-                            policyDenyHint ? "hint" : "missing");
+                            policyDenyHint ? "hint" : "missing",
+                            clipboardMatch ? "match" : "mismatch",
+                            cutOk ? "ok" : "missing",
+                            orientMatch ? "match" : "mismatch",
+                            synthWarn ? "warn" : "missing",
+                            policyClipboardRejected ? "rejected" : "missing");
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -1486,6 +1582,253 @@ public final class EndToEndHarness {
         DeltaConfig.POLICY_OVERRIDES.set(List.of());
         if (!water) {
             fail("fluid allow leg: state=" + written + " (expected water)");
+        }
+    }
+
+    // ——— #135 clipboard legs (§19.5, §20.7, §21.6) ———
+
+    /**
+     * Phase 16 tail: lay the copy box (4×4×4 gold in column (7,7)), copy
+     * it (synchronous — capture reads the world, stores, replies), and
+     * dispatch the identity paste to box B. Both leg columns are
+     * preloaded so the job finds them FULL — the ticket path is the park
+     * leg's proof, not this one's.
+     */
+    private boolean startClipboardLegs() {
+        level.getChunk(CLIP_CHUNK_X, CLIP_CHUNK_Z);
+        level.getChunk(CLIP_CHUNK2_X, CLIP_CHUNK2_Z);
+        clipSource = new CapturingSource(server, level, null, "DeltaE2EClipboard");
+        for (int x = 0; x <= CLIP_SPAN; x++) {
+            for (int y = 0; y <= CLIP_SPAN; y++) {
+                for (int z = 0; z <= CLIP_SPAN; z++) {
+                    level.setBlock(CLIP_MIN.offset(x, y, z),
+                            Blocks.GOLD_BLOCK.defaultBlockState(), 0);
+                }
+            }
+        }
+        int rc;
+        try {
+            rc = server.getCommands().getDispatcher().execute(COPY_A_COMMAND, clipSource);
+        } catch (CommandSyntaxException e) {
+            fail("clipboard copy dispatch: " + e.getMessage());
+            return false;
+        }
+        if (rc != 1 || !clipSource.sawKey(COPY_DONE_KEY)) {
+            fail("copy leg: rc=" + rc + " done=" + clipSource.sawKey(COPY_DONE_KEY));
+            return false;
+        }
+        try {
+            rc = server.getCommands().getDispatcher().execute(PASTE_B_COMMAND, clipSource);
+        } catch (CommandSyntaxException e) {
+            fail("clipboard paste dispatch: " + e.getMessage());
+            return false;
+        }
+        if (rc != 1) {
+            fail("clipboard paste dispatch rc=" + rc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 17: the identity paste landed — every cell of box B equals
+     * its box-A counterpart (paste is additive: the source stays) and
+     * the paste lifecycle keys arrived. Then the cut leg dispatches:
+     * save-then-remove; the removal job is what phase 18 drains.
+     */
+    private boolean verifyClipboardPasteAndStartCut() {
+        int mismatches = 0;
+        for (int x = 0; x <= CLIP_SPAN; x++) {
+            for (int y = 0; y <= CLIP_SPAN; y++) {
+                for (int z = 0; z <= CLIP_SPAN; z++) {
+                    BlockState source = level.getBlockState(CLIP_MIN.offset(x, y, z));
+                    BlockState target = level.getBlockState(PASTE_MIN.offset(x, y, z));
+                    if (!source.equals(target)) {
+                        mismatches++;
+                    }
+                }
+            }
+        }
+        boolean accepted = clipSource.sawKey(PASTE_ACCEPTED_KEY);
+        boolean completed = clipSource.sawKey(PASTE_COMPLETED_KEY);
+        clipboardMatch = mismatches == 0;
+        if (!clipboardMatch || !accepted || !completed) {
+            fail("clipboard paste leg: mismatches=" + mismatches + " accepted="
+                    + accepted + " completed=" + completed);
+            return false;
+        }
+        try {
+            int rc = server.getCommands().getDispatcher().execute(CUT_A_COMMAND, clipSource);
+            if (rc != 1) {
+                fail("cut dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("cut dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 18: the removal landed — box A is all air and the cut
+     * lifecycle keys arrived. Then the bare paste (no destination = the
+     * recorded origin) dispatches: refilling box A can only happen if
+     * the cut's stored clipboard survived the removal (§19.5 cut = copy
+     * + remove, save-first).
+     */
+    private boolean verifyCutAndPasteBack() {
+        int gold = countGold(CLIP_MIN.getX(), CLIP_MIN.getY(), CLIP_MIN.getZ(),
+                CLIP_MIN.getX() + CLIP_SPAN, CLIP_MIN.getY() + CLIP_SPAN,
+                CLIP_MIN.getZ() + CLIP_SPAN);
+        boolean accepted = clipSource.sawKey(CUT_ACCEPTED_KEY);
+        boolean completed = clipSource.sawKey(CUT_COMPLETED_KEY);
+        if (!(gold == 0 && accepted && completed)) {
+            fail("cut leg: gold=" + gold + " (expected 0) accepted=" + accepted
+                    + " completed=" + completed);
+            return false;
+        }
+        try {
+            int rc = server.getCommands().getDispatcher().execute(PASTE_BACK_COMMAND,
+                    clipSource);
+            if (rc != 1) {
+                fail("paste-back dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("paste-back dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 19: the paste-back landed — box A is gold again, proving the
+     * cut stored before it removed. Then the orientation leg: a
+     * north-facing oak stairs, copied and pasted rotated k=1 with the
+     * destination at the recorded origin — the §21.6 rewrite must land
+     * it facing west (core k=1 maps N→W).
+     */
+    private boolean verifyCutPersistedAndStartOrientation() {
+        int expected = (CLIP_SPAN + 1) * (CLIP_SPAN + 1) * (CLIP_SPAN + 1);
+        int gold = countGold(CLIP_MIN.getX(), CLIP_MIN.getY(), CLIP_MIN.getZ(),
+                CLIP_MIN.getX() + CLIP_SPAN, CLIP_MIN.getY() + CLIP_SPAN,
+                CLIP_MIN.getZ() + CLIP_SPAN);
+        cutOk = gold == expected;
+        if (!cutOk) {
+            fail("cut persistence leg: gold=" + gold + " (expected " + expected + ")");
+            return false;
+        }
+        level.setBlock(STAIRS_ORIGIN, Blocks.OAK_STAIRS.defaultBlockState()
+                .setValue(StairBlock.FACING, Direction.NORTH), 0);
+        try {
+            int rc = server.getCommands().getDispatcher().execute(COPY_C_COMMAND, clipSource);
+            if (rc != 1) {
+                fail("orientation copy dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+            rc = server.getCommands().getDispatcher().execute(PASTE_C_ROTATED, clipSource);
+            if (rc != 1) {
+                fail("orientation paste dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("orientation leg dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 20: the rotated paste landed — the stairs at the origin read
+     * facing WEST (§21.6, k=1 = N→W through the block's own rotate).
+     * Then the unimplemented leg: a synthetic cell (modded namespace, no
+     * orientation declaration) copied and pasted rotated — the rewrite
+     * skips it and the visible warning names it (§22.7); the state is
+     * unchanged.
+     */
+    private boolean verifyOrientationAndStartSynthetic() {
+        BlockState placed = level.getBlockState(STAIRS_ORIGIN);
+        orientMatch = placed.is(Blocks.OAK_STAIRS)
+                && placed.getValue(StairBlock.FACING) == Direction.WEST;
+        if (!orientMatch) {
+            fail("orientation leg: state=" + placed
+                    + " (expected west-facing oak stairs)");
+            return false;
+        }
+        level.setBlock(SYNTH_ORIGIN,
+                SyntheticRegistry.SYNTHETIC_CONTEXT.get().defaultBlockState(), 0);
+        try {
+            int rc = server.getCommands().getDispatcher().execute(COPY_D_COMMAND, clipSource);
+            if (rc != 1) {
+                fail("synthetic copy dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+            rc = server.getCommands().getDispatcher().execute(PASTE_D_ROTATED, clipSource);
+            if (rc != 1) {
+                fail("synthetic paste dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("synthetic leg dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 21: the synthetic paste landed — the orientation warning
+     * arrived (§22.7 key), the cell is unchanged. Then the policy leg,
+     * synchronous like its fill precedent: a default-denied seed copies
+     * fine (copy mutates no world — the query gate), but its paste is
+     * refused with the typed {@code E_UNSUPPORTED_BLOCK} message+hint
+     * and the destination stays untouched (the quality goal: denied
+     * blocks are rejected through the clipboard too).
+     */
+    private void verifySyntheticAndPolicyLegs() {
+        synthWarn = clipSource.sawKey(ORIENTATION_WARNING_KEY);
+        BlockState placed = level.getBlockState(SYNTH_ORIGIN);
+        boolean unchanged = placed.equals(
+                SyntheticRegistry.SYNTHETIC_CONTEXT.get().defaultBlockState());
+        if (!synthWarn || !unchanged) {
+            fail("synthetic leg: warning=" + synthWarn + " unchanged=" + unchanged);
+        }
+        // Phase 21 runs ticks after the 17–20 burst: the clipboard columns
+        // may already be dropped (no player, no ticket — spawned chunks
+        // unload before the next dispatch, M4 record), and getChunkNow is
+        // visibility-based, so a bare setBlock reload does not make them
+        // visible to the capture's loaded check (observed: E_UNLOADED on
+        // the policy copy). A real player edit runs under the player's
+        // chunk ticket — the leg does the same: ticket both policy
+        // columns (radius 0), force them FULL, then run the leg. The
+        // tickets die with the server (fresh world per run).
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(CLIP_CHUNK2_X, CLIP_CHUNK2_Z), 0);
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(CLIP_CHUNK2_X + 1, CLIP_CHUNK2_Z + 1), 0);
+        level.getChunk(CLIP_CHUNK2_X, CLIP_CHUNK2_Z);
+        level.getChunk(CLIP_CHUNK2_X + 1, CLIP_CHUNK2_Z + 1);
+        level.setBlock(POLICY_ORIGIN, Blocks.COMMAND_BLOCK.defaultBlockState(), 0);
+        BlockState destBefore = level.getBlockState(POLICY_DEST);
+        int copyRc;
+        int pasteRc;
+        try {
+            copyRc = server.getCommands().getDispatcher().execute(COPY_E_COMMAND, clipSource);
+            pasteRc = server.getCommands().getDispatcher().execute(PASTE_E_COMMAND,
+                    clipSource);
+        } catch (CommandSyntaxException e) {
+            fail("policy clipboard dispatch: " + e.getMessage());
+            return;
+        }
+        boolean message = clipSource.sawKey(DENIED_KEY);
+        boolean hint = clipSource.sawKey(DENIED_HINT_KEY);
+        boolean untouched = level.getBlockState(POLICY_DEST).equals(destBefore);
+        policyClipboardRejected = copyRc == 1 && pasteRc == 0 && message && hint
+                && untouched;
+        if (!policyClipboardRejected) {
+            fail("policy clipboard leg: copyRc=" + copyRc + " pasteRc=" + pasteRc
+                    + " message=" + message + " hint=" + hint + " untouched="
+                    + untouched);
         }
     }
 

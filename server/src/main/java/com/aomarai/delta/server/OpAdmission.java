@@ -186,13 +186,9 @@ public final class OpAdmission {
             return Optional.of(reject(ErrorCode.E_PROTECTED));
         }
         PlayerFacts player = input.player();
-        if (!hasEditorUse(player)) {
-            return Optional.of(reject(ErrorCode.E_NOT_PERMITTED));
-        }
-        boolean passesCreativeGate = !REQUIRE_CREATIVE
-                || player.creative()
-                || player.hasEditorSurvivalNode();
-        if (!passesCreativeGate) {
+        if (!hasMutation(player)) {
+            // Both the base editor permission and the creative gate refuse
+            // with the same typed code (§22.6) — one check, one answer.
             return Optional.of(reject(ErrorCode.E_NOT_PERMITTED));
         }
         // Global memory/backpressure cap (§4.6): bound total active jobs
@@ -221,6 +217,21 @@ public final class OpAdmission {
     public static boolean hasEditorUse(PlayerFacts player) {
         return player.hasEditorUseNode()
                 || player.permissionLevelId() >= DEFAULT_OPERATOR_LEVEL;
+    }
+
+    /**
+     * Whether the facts grant world mutation — the {@code editor.use}
+     * permission PLUS the creative gate — exactly the pair {@link #decide}
+     * applies for network ops. Command-side mutations (#135: {@code /edit
+     * cut}, {@code /edit paste}) gate through this so the two channels can
+     * never drift; read-only commands use {@link #hasEditorUse} instead
+     * (§19.5). Per-tool {@code editor.tool.*} nodes land with M8 (§19.4);
+     * until then both channels share these atoms (the fill command's
+     * precedent).
+     */
+    public static boolean hasMutation(PlayerFacts player) {
+        return hasEditorUse(player)
+                && (!REQUIRE_CREATIVE || player.creative() || player.hasEditorSurvivalNode());
     }
 
     /**

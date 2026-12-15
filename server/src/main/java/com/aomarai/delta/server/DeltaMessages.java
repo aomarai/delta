@@ -33,6 +33,16 @@ public final class DeltaMessages {
      */
     public static final String UNSAFE_WARNING_KEY = "delta.op_warning.unsafe_blocks";
 
+    /**
+     * Visible orientation warning key (#135, §21.6/§22.7): a pasted
+     * clipboard whose rotation or mirror hit block types that declare no
+     * orientation implementation. The argument is a capped id list —
+     * data, not player text — so no locale number formatting is involved.
+     * Single source: the command composes the warning, the client renders
+     * it through this key.
+     */
+    public static final String ORIENTATION_WARNING_KEY = "delta.op_warning.orientation_unsupported";
+
     /** Translation key for a rejection code's player-facing message. */
     public static String messageKey(ErrorCode code) {
         return "delta.op_rejected." + code.name().toLowerCase(Locale.ROOT);

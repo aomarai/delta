@@ -17,6 +17,12 @@ Verdict semantics (§17.7 "confirmed by repeated runs"):
   poison the medians — it still fails the nightly).
 - ANY failed run (BENCH FAIL, or OK with a non-zero pipeline rc) fails the
   nightly and is reported — a hidden failure is worse than a noisy one.
+- The M7 paste leg (#135, §12 exit criterion) is RECORD-ONLY for now:
+  results.txt carries pasteVerdict/pasteWallMs/pasteBps/pasteTickP95Ms/
+  pasteSpikes per run and the summary records their medians under
+  "pasteLeg". No tolerance is enforced until the baseline is seeded with
+  paste figures — a reviewed PR (§27.4) once the numbers are recorded
+  with hardware details (docs/benchmarks/m7-500k-paste.md).
 - tolerance regressions (blocks/sec down, tick p95 up) fail the nightly.
 - fewer than two measured runs → infra failure, no issue (nothing to
   confirm against).
@@ -154,6 +160,17 @@ def main():
     # Median inputs: measured runs with a real wall time.
     metric_runs = [r for r in measured if (fval(r, "wallMs") or 0.0) > 0.0]
 
+    # The M7 paste leg (#135): record-only until the baseline is seeded.
+    # The nightly records the paste verdicts and medians for trend
+    # visibility; no tolerance is enforced — the first paste baseline
+    # figures are a reviewed PR (§27.4) with hardware details.
+    paste_runs = [r for r in measured if r.get("pasteVerdict") in ("OK", "FAIL")]
+    paste_record = {"runs": len(paste_runs)}
+    for key in ("pasteBps", "pasteWallMs", "pasteTickP95Ms", "pasteSpikes"):
+        vals = [v for v in (fval(r, key) for r in paste_runs) if v is not None]
+        if vals:
+            paste_record[key] = statistics.median(vals)
+
     summary = {
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "scenario": baseline.get("scenario"),
@@ -166,6 +183,7 @@ def main():
             "baselineCpu": baseline.get("hardware", {}).get("cpu"),
             "sameClass": same_class,
         },
+        "pasteLeg": paste_record,
     }
 
     if len(measured) < MIN_RUNS:

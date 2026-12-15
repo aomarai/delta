@@ -1,0 +1,167 @@
+package com.aomarai.delta.server;
+
+import com.aomarai.delta.BlockStateResolver;
+import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.DeltaException;
+import com.aomarai.delta.core.ErrorCode;
+import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.Selection;
+import com.aomarai.delta.core.SectionDelta;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.TreeSet;
+import net.minecraft.core.BlockPos.MutableBlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * Reads a selection out of the world into a {@link Patch} (#135, §19.5
+ * "copy: read a region into the clipboard") — the capture side of the edit
+ * loop. The output is a normal forward patch (§20.3 canonical sections), so
+ * everything downstream — store accounting, paste, the pipeline's policy
+ * gates — treats a clipboard like any other patch.
+ *
+ * <p>Semantics, documented per §19.8 and §21.6:
+ * <ul>
+ *   <li><b>Unloaded chunks refuse, they do not wait.</b> A section whose
+ *       chunk is absent fails the whole capture with the typed
+ *       {@code E_UNLOADED}: §19.8's "load within a limit, then refuse" —
+ *       progressive loading is a job concern (§21.4), a synchronous
+ *       command capture is not, and reading absent chunks would copy
+ *       vacuous air instead of the region.</li>
+ *   <li><b>The mask is strict descriptor equality</b> (§21.6 P0 mask
+ *       parameter): a position is captured only when its descriptor equals
+ *       the mask (state + properties). Tag or property-pattern matching is
+ *       not in P0.</li>
+ *   <li><b>Air is skipped unless included.</b> "Air" is exactly
+ *       {@code minecraft:air}: cave_air and void_air are distinct block
+ *       types with their own descriptors — they capture (and paste back
+ *       through the policy gate, denied by default) like any other block.</li>
+ *   <li><b>First-seen descriptor table</b> in visit order (§21.1's stable
+ *       iteration), used-only palettes per section (§20.3 canonical form),
+ *       all-KEEP sections dropped — {@link Patch}'s construction rules then
+ *       produce a canonical patch directly.</li>
+ * </ul>
+ *
+ * <p>Per-position work follows the job path's budget (§21.1): one
+ * {@code getBlockState} through a reused {@link MutableBlockPos} (the
+ * {@code UndoConflictCheck} read-loop pattern) and one descriptor identity
+ * lookup through a per-invocation cache keyed by canonical state —
+ * {@link BlockStateResolver#descriptorOf} runs once per distinct state.
+ * {@code referencedMods} collects the distinct non-minecraft namespaces
+ * (§20.7 "mods referenced"; the version half rides with #137 persistence).
+ */
+final class ClipboardCapture {
+
+    /**
+     * A finished capture: the patch plus its metadata (§20.7 minus the
+     * persistence fields the command stamps: dimension, timestamp, author,
+     * data version).
+     */
+    record Capture(Patch patch, int originX, int originY, int originZ,
+            List<String> referencedMods, long cellCount) {}
+
+    /** The canonical {@code minecraft:air} descriptor — the air-skip test and cut's removal fill (§19.5). */
+    static final BlockDescriptor AIR =
+            BlockStateResolver.descriptorOf(Blocks.AIR.defaultBlockState());
+
+    private ClipboardCapture() {}
+
+    /**
+     * Captures the selection into a patch.
+     *
+     * @param mask strict descriptor equality filter, or null for every block
+     * @param includeAir capture {@code minecraft:air} positions too (they
+     *     matter when the copy is later pasted over a mixed region)
+     * @throws DeltaException {@code E_UNLOADED} when a section's chunk is
+     *     absent (§19.8), or whatever the descriptor resolver throws for a
+     *     state the registry can no longer name (typed codes only, §22.6)
+     */
+    static Capture capture(Level level, Selection selection, BlockDescriptor mask,
+            boolean includeAir) {
+        HashMap<BlockState, BlockDescriptor> stateCache = new HashMap<>();
+        HashMap<BlockDescriptor, Integer> table = new HashMap<>();
+        List<BlockDescriptor> descriptors = new ArrayList<>();
+        List<SectionDelta> sections = new ArrayList<>();
+        long[] cellCount = new long[1];
+        MutableBlockPos pos = new MutableBlockPos();
+        // forEachSection visits in the (y, z, x) order Patch's construction
+        // requires; a box selection never classifies OUTSIDE, and the guard
+        // keeps the capture correct for any future shape.
+        selection.forEachSection((sx, sy, sz, cls) -> {
+            if (cls == Selection.SectionClass.OUTSIDE) {
+                return;
+            }
+            // §19.8: refuse rather than read vacuous air. Section x,z are
+            // chunk x,z (16 blocks per column); the int cast is bounded by
+            // the §20.1 coordinate-space caps — the same guard FillOperation's
+            // section build and UndoConflictCheck rely on.
+            if (level.getChunkSource().getChunkNow((int) sx, (int) sz) == null) {
+                throw new DeltaException(ErrorCode.E_UNLOADED,
+                        "section [" + sx + ", " + sy + ", " + sz
+                                + "] is not loaded; copy refuses instead of reading vacuous air");
+            }
+            // 0 is a valid descriptor ref; unvisited positions must be -1
+            // (the FillOperation section-build pattern).
+            int[] refs = new int[SectionDelta.SECTION_VOLUME];
+            Arrays.fill(refs, -1);
+            long baseX = sx << 4;
+            long baseY = sy << 4;
+            long baseZ = sz << 4;
+            selection.forEachPositionInSection(sx, sy, sz, (x, y, z) -> {
+                BlockState state = level.getBlockState(pos.set(x, y, z));
+                BlockDescriptor desc = stateCache.get(state);
+                if (desc == null) {
+                    desc = BlockStateResolver.descriptorOf(state);
+                    stateCache.put(state, desc);
+                }
+                if (!includeAir && desc.equals(AIR)) {
+                    return;
+                }
+                if (mask != null && !desc.equals(mask)) {
+                    return;
+                }
+                Integer index = table.get(desc);
+                if (index == null) {
+                    index = descriptors.size();
+                    table.put(desc, index);
+                    descriptors.add(desc);
+                }
+                // Local layout: (ly << 8) | (lz << 4) | lx (§21.1).
+                refs[(int) (((y - baseY) << 8) | ((z - baseZ) << 4) | (x - baseX))] = index;
+                cellCount[0]++;
+            });
+            boolean any = false;
+            for (int ref : refs) {
+                if (ref != -1) {
+                    any = true;
+                    break;
+                }
+            }
+            if (any) {
+                sections.add(SectionDelta.fromDescriptorRefs((int) sx, (int) sy, (int) sz, refs));
+            }
+        });
+        // §20.7 referenced mods: distinct non-minecraft namespaces, sorted.
+        // The namespace set is what the #136 missing-mod check and the #137
+        // save format need; versions ride with persistence.
+        TreeSet<String> namespaces = new TreeSet<>();
+        for (BlockDescriptor desc : descriptors) {
+            String name = desc.name();
+            int colon = name.indexOf(':');
+            if (colon > 0 && !"minecraft".equals(name.substring(0, colon))) {
+                namespaces.add(name.substring(0, colon));
+            }
+        }
+        // Origin = the selection's minimum corner (§20.7 "origin"). The int
+        // cast is bounded by the §20.1 coordinate-space invariant, same as
+        // every section coordinate above.
+        return new Capture(
+                Patch.of(descriptors.toArray(new BlockDescriptor[0]), sections),
+                (int) selection.minX(), (int) selection.minY(), (int) selection.minZ(),
+                List.copyOf(namespaces), cellCount[0]);
+    }
+}
