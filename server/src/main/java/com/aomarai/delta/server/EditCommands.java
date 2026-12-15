@@ -1,6 +1,7 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.BlockStateResolver;
+import com.aomarai.delta.ConfigReloader;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
@@ -27,6 +28,7 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -48,22 +50,26 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 /**
  * Operator commands (§19.5): the server-side, client-mod-free surface —
  * {@code /edit fill}, {@code /edit status}, {@code /edit cancel},
- * {@code /edit undo} and the clipboard trio {@code /edit copy}, {@code
- * /edit cut}, {@code /edit paste} (#135) — registered on the server so
- * players without the client mod and the server console can use the
- * permitted ones.
+ * {@code /edit undo}, the clipboard trio {@code /edit copy}, {@code
+ * /edit cut}, {@code /edit paste} (#135) and the admin row {@code
+ * /edit admin} (#146) — registered on the server so players without the
+ * client mod and the server console can use the permitted ones.
  * Every command works from the console, with audit entries attributed to
  * the console (§19.5, §25.3) — except {@code undo}: the console has no
- * own history to undo, so it is refused (CL-1, #61 review).
+ * own history to undo, so it is refused (CL-1, #61 review); the admin
+ * row reaches other players' history through
+ * {@code /edit admin history <player> undo} instead.
  *
  * <p>Single decision convention: the command path funnels through the SAME
  * pure {@link OpAdmission} decision and the SAME stateless {@link OpPipeline}
@@ -117,10 +123,10 @@ public final class EditCommands {
     /**
      * The command tree (§19.5): {@code /edit fill|status|cancel|undo|copy|
      * cut|paste}, plus {@code save|load} (#137 — blueprint persistence,
-     * beyond the table). The surface grows per milestone — fill/status/
-     * cancel (M2), undo (M3, #61), copy/cut/paste (M7, #135); the redo,
-     * admin and dry-run rows of the §19.5 table land with later milestones
-     * and the permission system.
+     * beyond the table) and {@code /edit admin} (#146 — the operator
+     * tooling row). The surface grows per milestone — fill/status/cancel
+     * (M2), undo (M3, #61), copy/cut/paste (M7, #135), admin (M8, #146);
+     * the redo and dry-run rows of the §19.5 table stay deferred.
      *
      * <p>Positional-optionals convention: an optional argument can only
      * follow the options before it, so {@code /edit copy} takes the air
@@ -250,7 +256,34 @@ public final class EditCommands {
                 .then(Commands.literal("load")
                         .then(Commands.argument("name", StringArgumentType.word())
                                 .executes(ctx -> load(ctx,
-                                        StringArgumentType.getString(ctx, "name"))))));
+                                        StringArgumentType.getString(ctx, "name")))))
+                // Admin rows (§19.5, #146): operator tooling — queue,
+                // metrics, audit query, config reload, and the
+                // inspect/undo/purge history rows (§25.4). Gates: admin
+                // tier for queue/metrics/audit/reload;
+                // editor.history.others for the history rows.
+                .then(Commands.literal("admin")
+                        .then(Commands.literal("queue").executes(EditCommands::queue))
+                        .then(Commands.literal("metrics").executes(EditCommands::metrics))
+                        .then(Commands.literal("audit")
+                                .executes(ctx -> audit(ctx, 20))
+                                .then(Commands.argument("count",
+                                        IntegerArgumentType.integer(1, 500))
+                                        .executes(ctx -> audit(ctx, IntegerArgumentType
+                                                .getInteger(ctx, "count")))))
+                        .then(Commands.literal("reload").executes(EditCommands::reload))
+                        .then(Commands.literal("history")
+                                .then(Commands.argument("player", StringArgumentType.word())
+                                        .executes(EditCommands::historyInspect)
+                                        .then(Commands.literal("undo")
+                                                .executes(ctx -> historyUndo(ctx, 1))
+                                                .then(Commands.argument("count",
+                                                        IntegerArgumentType.integer(1))
+                                                        .executes(ctx -> historyUndo(ctx,
+                                                                IntegerArgumentType.getInteger(
+                                                                        ctx, "count")))))
+                                        .then(Commands.literal("purge")
+                                                .executes(EditCommands::historyPurge))))));
     }
 
     /**
@@ -516,22 +549,45 @@ public final class EditCommands {
         ServerPlayer player = playerOf(source);
         if (player == null) {
             // No own history exists for the console, and undoing over
-            // other players is M8 admin tooling (§19.4, editor.history.others).
+            // other players is admin tooling (§19.5, the /edit admin
+            // history row — editor.history.others, #146).
             logUndoRejected(source, n, ErrorCode.E_NOT_PERMITTED, null);
             feedback(source, notPermitted());
             return 0;
         }
-        UUID owner = player.getUUID();
+        return submitUndo(source, player, player.getUUID(), n, false);
+    }
+
+    /**
+     * The undo submission body (#146 refactor): the actor's
+     * {@code /edit undo [n]} and the admin row's {@code /edit admin
+     * history <player> undo [count]} share it. The gate differs —
+     * history.undo vs editor.history.others (§19.4) — and the owner is
+     * the target when acting over others, the actor otherwise.
+     * Everything else (rate token, busy caps, the §8.3 conflict scan,
+     * per-entry submit, history removal) is identical by design: one
+     * pipeline, one accounting.
+     */
+    private static int submitUndo(CommandSourceStack source, ServerPlayer actor, UUID owner,
+            int n, boolean othersGate) {
         // One rate token per invocation, consumed on arrival regardless of
         // the outcome (§26.1 — the fill command's semantics: OpRequestHandler
         // consumes before decide()'s gates too); the E_QUOTA feedback still
         // waits for the busy checks (decide()'s order: permissions before
-        // resource caps).
-        boolean rateLimited = !RequestRateLimiter.instance().tryConsume(owner, System.nanoTime());
+        // resource caps). The console actor holds no token — the trusted
+        // operator channel (§19.5).
+        boolean rateLimited = actor != null && !RequestRateLimiter.instance()
+                .tryConsume(owner, System.nanoTime());
         // Undo is not tool-gated (#144): the fact pass carries no tool
-        // key; the gate is history.undo (node or operator level).
-        PlayerFacts facts = OpRequestHandler.playerFacts(player, null);
-        if (!OpAdmission.hasHistoryUndo(facts, OpRequestHandler.permissionsFromConfig())) {
+        // key; the gate is history.undo — or history.others for the admin
+        // row (node or operator level).
+        PlayerFacts facts = actor != null
+                ? OpRequestHandler.playerFacts(actor, null)
+                : CONSOLE_FACTS;
+        boolean allowed = othersGate
+                ? OpAdmission.hasHistoryOthers(facts, OpRequestHandler.permissionsFromConfig())
+                : OpAdmission.hasHistoryUndo(facts, OpRequestHandler.permissionsFromConfig());
+        if (!allowed) {
             logUndoRejected(source, n, ErrorCode.E_NOT_PERMITTED, null);
             feedback(source, notPermitted());
             return 0;
@@ -623,7 +679,7 @@ public final class EditCommands {
                 + "requestIds={}", actorId(source), source.getTextName(), submitted, requestIds);
         final int announced = submitted;
         source.sendSuccess(() -> Component.translatable("delta.command.undo.starting",
-                DeltaMessages.number(player, announced)), false);
+                DeltaMessages.number(actor, announced)), false);
         return 1;
     }
 
@@ -1167,5 +1223,282 @@ public final class EditCommands {
         return source.getEntity() instanceof ServerPlayer player
                 ? player.getUUID().toString()
                 : "console";
+    }
+
+    /**
+     * The gate shared by the admin rows (§19.5, #146): admin TIER —
+     * level ≥ the configured operator level (§19.4). The §19.4 table
+     * has no permission node for the admin rows themselves. The console
+     * is the trusted operator channel (§19.5): its facts are OWNERS
+     * level and pass every gate.
+     */
+    private static Rejection adminDenial(CommandSourceStack source) {
+        return OpAdmission.hasAdminTier(factsOf(source), OpRequestHandler.permissionsFromConfig())
+                ? null
+                : new Rejection(ErrorCode.E_NOT_PERMITTED);
+    }
+
+    /** The history rows' gate: the editor.history.others node OR admin level (§19.4). */
+    private static Rejection historyDenial(CommandSourceStack source) {
+        return OpAdmission.hasHistoryOthers(factsOf(source),
+                OpRequestHandler.permissionsFromConfig())
+                ? null
+                : new Rejection(ErrorCode.E_NOT_PERMITTED);
+    }
+
+    /** The acting player's facts, or the console facts for a source without an entity. */
+    private static PlayerFacts factsOf(CommandSourceStack source) {
+        ServerPlayer player = playerOf(source);
+        return player != null ? OpRequestHandler.playerFacts(player, null) : CONSOLE_FACTS;
+    }
+
+    /**
+     * The admin {@code <player>} token → UUID (§19.5 row): a UUID
+     * literal first, then the server's name cache — the same resolver
+     * path {@code GameProfileArgument} uses, without its UUID gap. Null
+     * when neither matches; the caller answers the unknown_player key.
+     */
+    private static UUID resolveTarget(CommandSourceStack source, String token) {
+        try {
+            return UUID.fromString(token);
+        } catch (IllegalArgumentException ignored) {
+            // Not a UUID literal — fall through to the name cache.
+        }
+        return source.getServer().services().nameToIdCache().get(token)
+                .map(NameAndId::id)
+                .orElse(null);
+    }
+
+    /** The owner's display name when the server's name cache knows it, else the UUID. */
+    private static String ownerDisplayName(CommandSourceStack source, UUID owner) {
+        return source.getServer().services().nameToIdCache().get(owner)
+                .map(NameAndId::name)
+                .orElse(owner.toString());
+    }
+
+    // ---- admin rows (§19.5, #146) ----
+
+    /**
+     * {@code /edit admin queue}: the jobs in flight, oldest first
+     * (§19.5). Read-only — not audited (a query is not an action).
+     */
+    private static int queue(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = adminDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        List<OpJob> jobs = OpScheduler.activeJobsSnapshot();
+        if (jobs.isEmpty()) {
+            source.sendSuccess(() -> Component.translatable("delta.command.admin.queue.empty"),
+                    false);
+            return 1;
+        }
+        ServerPlayer viewer = playerOf(source);
+        for (OpJob job : jobs) {
+            String ownerName = job.owner() == null ? "-"
+                    : ownerDisplayName(source, job.owner());
+            String tool = job.toolKey() == null ? "-" : job.toolKey();
+            long done = job.blocksDone;
+            long total = job.blocksTotal();
+            source.sendSuccess(() -> Component.translatable("delta.command.admin.queue.entry",
+                    job.requestId, ownerName, DeltaMessages.number(viewer, done),
+                    DeltaMessages.number(viewer, total), tool), false);
+        }
+        return 1;
+    }
+
+    /**
+     * {@code /edit admin metrics}: the telemetry snapshot (§25.3's
+     * metrics surface — #47's counters). Read-only — not audited.
+     */
+    private static int metrics(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = adminDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        ServerPlayer viewer = playerOf(source);
+        TickMetrics metrics = TickMetrics.INSTANCE;
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.metrics.throughput",
+                DeltaMessages.number(viewer, (long) metrics.blocksPerSecond()),
+                DeltaMessages.number(viewer, metrics.totalBlocksApplied())), false);
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.metrics.tick",
+                DeltaMessages.number(viewer, (long) metrics.tickWithEditP50Ms()),
+                DeltaMessages.number(viewer, (long) metrics.tickWithEditP95Ms()),
+                DeltaMessages.number(viewer, (long) metrics.tickWithEditMaxMs())), false);
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.metrics.idle",
+                DeltaMessages.number(viewer, (long) metrics.tickIdleP50Ms()),
+                DeltaMessages.number(viewer, (long) metrics.tickIdleP95Ms()),
+                DeltaMessages.number(viewer, (long) metrics.tickIdleMaxMs())), false);
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.metrics.edit",
+                DeltaMessages.number(viewer, (long) metrics.editWorkP50Ms()),
+                DeltaMessages.number(viewer, (long) metrics.editWorkP95Ms()),
+                DeltaMessages.number(viewer, (long) metrics.editWorkMaxMs())), false);
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.metrics.queue",
+                DeltaMessages.number(viewer, metrics.queueDepth()),
+                DeltaMessages.number(viewer, (long) metrics.oldestJobAgeMs())), false);
+        for (ErrorCode code : ErrorCode.values()) {
+            long rejections = metrics.rejections(code);
+            if (rejections > 0) {
+                String name = code.name();
+                source.sendSuccess(() -> Component.translatable(
+                                "delta.command.admin.metrics.rejections", name,
+                                DeltaMessages.number(viewer, rejections)), false);
+            }
+        }
+        return 1;
+    }
+
+    /**
+     * {@code /edit admin audit [count]}: the queryable audit ring
+     * (§25.3's "queryable by an admin command"). Read-only — not audited.
+     */
+    private static int audit(CommandContext<CommandSourceStack> ctx, int count) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = adminDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        List<String> records = AuditLog.INSTANCE.recent(count);
+        if (records.isEmpty()) {
+            source.sendSuccess(() -> Component.translatable("delta.command.admin.audit.empty"),
+                    false);
+            return 1;
+        }
+        for (String record : records) {
+            source.sendSuccess(() -> Component.translatable("delta.command.admin.audit.entry",
+                    record), false);
+        }
+        return 1;
+    }
+
+    /**
+     * {@code /edit admin reload}: re-read the Delta config file from
+     * disk without a restart. Audited — a config reload is a
+     * state-changing admin action (§25.3). A malformed file fails at
+     * parse BEFORE any spec mutation ({@link ConfigReloader}): the
+     * running config stands.
+     */
+    private static int reload(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = adminDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        Path file = FMLPaths.CONFIGDIR.get().resolve(DeltaMod.DELTA_COMMON_CONFIG_FILE);
+        try {
+            ConfigReloader.reload(DeltaMod.COMMON_MOD_CONFIG, file);
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.warn("Delta config reload failed: {}", file, e);
+            OpAudit.admin(actorId(source), source.getTextName(), "admin.reload", "failed");
+            feedback(source, new Rejection(ErrorCode.E_INTERNAL));
+            return 0;
+        }
+        OpAudit.admin(actorId(source), source.getTextName(), "admin.reload", "completed");
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.reload.done"),
+                false);
+        return 1;
+    }
+
+    /**
+     * {@code /edit admin history <player>}: inspect a player's history
+     * (§19.5 row; gate editor.history.others or admin level). Read-only
+     * — not audited.
+     */
+    private static int historyInspect(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = historyDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        String token = StringArgumentType.getString(ctx, "player");
+        UUID target = resolveTarget(source, token);
+        if (target == null) {
+            source.sendFailure(Component.translatable("delta.command.admin.unknown_player",
+                    token));
+            return 0;
+        }
+        List<HistoryStore.Entry> entries = HistoryStore.INSTANCE.entries(target);
+        if (entries.isEmpty()) {
+            source.sendFailure(Component.translatable("delta.command.admin.history.empty",
+                    target.toString()));
+            return 1;
+        }
+        long bytes = 0L;
+        for (HistoryStore.Entry entry : entries) {
+            bytes += entry.sizeBytes();
+        }
+        final long totalBytes = bytes;
+        final int count = entries.size();
+        ServerPlayer viewer = playerOf(source);
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.history.entry",
+                target.toString(), DeltaMessages.number(viewer, count),
+                DeltaMessages.number(viewer, totalBytes)), false);
+        return 1;
+    }
+
+    /**
+     * {@code /edit admin history <player> undo [count]}: submit the
+     * target's newest history entries as undo jobs through the shared
+     * {@link #submitUndo} body. Audited on submission — acting over
+     * another player's history is a state-changing admin action.
+     */
+    private static int historyUndo(CommandContext<CommandSourceStack> ctx, int n) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = historyDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        String token = StringArgumentType.getString(ctx, "player");
+        UUID target = resolveTarget(source, token);
+        if (target == null) {
+            source.sendFailure(Component.translatable("delta.command.admin.unknown_player",
+                    token));
+            return 0;
+        }
+        int rc = submitUndo(source, playerOf(source), target, n, true);
+        if (rc > 0) {
+            OpAudit.admin(actorId(source), source.getTextName(),
+                    "admin.history.undo", "submitted:" + target);
+        }
+        return rc;
+    }
+
+    /**
+     * {@code /edit admin history <player> purge} (§25.4): the target's
+     * history AND audit records removed in one action — the audit half
+     * rewrites the queryable ring and every rotated file (§25.3).
+     * Audited.
+     */
+    private static int historyPurge(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = historyDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        String token = StringArgumentType.getString(ctx, "player");
+        UUID target = resolveTarget(source, token);
+        if (target == null) {
+            source.sendFailure(Component.translatable("delta.command.admin.unknown_player",
+                    token));
+            return 0;
+        }
+        int history = HistoryStore.INSTANCE.removeAll(target);
+        int audit = AuditLog.INSTANCE.purge(target.toString());
+        OpAudit.admin(actorId(source), source.getTextName(), "admin.history.purge",
+                "completed:" + target + ":history=" + history + ":audit=" + audit);
+        ServerPlayer viewer = playerOf(source);
+        source.sendSuccess(() -> Component.translatable("delta.command.admin.purge.done",
+                DeltaMessages.number(viewer, history), DeltaMessages.number(viewer, audit),
+                target.toString()), false);
+        return 1;
     }
 }

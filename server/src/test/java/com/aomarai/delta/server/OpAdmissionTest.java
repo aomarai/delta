@@ -627,4 +627,24 @@ class OpAdmissionTest {
         assertTrue(OpAdmission.hasMutation(operatorSurvival(true), DEFAULT_POLICY),
                 "the survival node passes the creative gate");
     }
+
+    @Test
+    void adminTierGateIsLevelOnly() {
+        // #146: queue/metrics/audit/reload gate on the admin TIER —
+        // level ≥ admin_level; §19.4's node table defines no node for
+        // them, so no facts route passes but the level itself.
+        assertTrue(OpAdmission.hasAdminTier(new OpAdmission.PlayerFacts(4, false, false,
+                false, false, false, false, false, false), DEFAULT_POLICY),
+                "level 4 = admin_level passes");
+        assertFalse(OpAdmission.hasAdminTier(new OpAdmission.PlayerFacts(3, false, false,
+                false, false, false, false, false, false), DEFAULT_POLICY),
+                "level 3 falls one short");
+        // The console's facts carry OWNERS (level 4) — §19.5's trusted
+        // operator channel passes every admin row.
+        assertTrue(OpAdmission.hasAdminTier(new OpAdmission.PlayerFacts(4, true, true, true,
+                true, true, false, false, true), DEFAULT_POLICY));
+        // A level-0 node holder does NOT pass: the tier is level-only.
+        assertFalse(OpAdmission.hasAdminTier(nodeHolderCreative(), DEFAULT_POLICY),
+                "nodes never carry the admin tier");
+    }
 }

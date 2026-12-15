@@ -171,6 +171,17 @@ final class HistoryStore {
     }
 
     /**
+     * Drops one player's entire history (§25.4 purge, #146): the admin
+     * purge row removes the audit records in the same action (the
+     * command wires both halves). Returns how many entries were
+     * removed; empty stacks drop like everywhere else.
+     */
+    int removeAll(UUID owner) {
+        PlayerStack stack = byPlayer.remove(owner);
+        return stack == null ? 0 : stack.entries.size();
+    }
+
+    /**
      * Serialized patch + blob sizes + fingerprint slots (§8.2 accounting).
      * {@code serialize()} runs once per recorded edit — transient buffers
      * proportional to patch size, bounded by the limits that gate apply —

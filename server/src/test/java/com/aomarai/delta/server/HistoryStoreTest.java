@@ -197,4 +197,20 @@ class HistoryStoreTest {
         assertTrue(store.entries(ALICE).isEmpty());
         assertTrue(store.entries(BOB).isEmpty());
     }
+
+    @Test
+    void removeAllDropsOnePlayersHistoryAndCountsIt() {
+        // §25.4 purge (#146): the admin purge row removes one player's
+        // whole stack in one action and reports the count; the emptied
+        // stack drops like everywhere else, other players untouched.
+        HistoryStore store = store(Long.MAX_VALUE);
+        store.record(ALICE, capture(1L), DIM);
+        store.record(ALICE, capture(2L), DIM);
+        store.record(BOB, capture(3L), DIM);
+        assertEquals(2, store.removeAll(ALICE));
+        assertTrue(store.entries(ALICE).isEmpty());
+        assertEquals(1, store.entries(BOB).size());
+        assertEquals(0, store.removeAll(ALICE)); // nothing left to remove
+        assertEquals(0, store.removeAll(UUID.randomUUID())); // unknown owner
+    }
 }

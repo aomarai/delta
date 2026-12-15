@@ -260,6 +260,15 @@ public final class OpJob {
     }
 
     /**
+     * The plan estimate (§26.1): progress on the admin queue row is
+     * {@code blocksDone}/this (§19.5, #146). Package-visible like the
+     * scheduler's aggregates.
+     */
+    long blocksTotal() {
+        return blocksTotal;
+    }
+
+    /**
      * Requests cancellation (§19.4 permission revoked mid-flight): the
      * flag is consumed between units at the next {@link #advance} — the
      * current unit completes, applied work stays undoable through
@@ -321,6 +330,16 @@ public final class OpJob {
             finished = true; // terminal: mark done before replying so a
             // failed send can never strand the job slot (§4.1).
             recordHistory();
+            // §25.3 completion record (#146) at the decision point —
+            // counts, BE blob totals and duration; the actor name rides
+            // the owner's online profile ("-" when fabricated/offline).
+            ServerPlayer ownerPlayer = owner == null ? null : ownerPlayer();
+            OpAudit.completed(owner == null ? "console" : owner.toString(),
+                    ownerPlayer == null ? "-" : ownerPlayer.getGameProfile().name(),
+                    requestId, toolKey, level.dimension().identifier().toString(), blocksDone,
+                    forwardBlobs == null ? 0 : forwardBlobs.size(),
+                    restoreBlobs == null ? 0 : restoreBlobs.size(),
+                    (System.nanoTime() - startNanos) / 1_000_000L);
             // §6.1 dev-build agreement: one digest per job at the terminal
             // reply — PatchHash.hexOf streams the body through SHA-256 with
             // no full-size copy (AGENTS L74), one-shot, never per tick.
@@ -365,6 +384,14 @@ public final class OpJob {
             DeltaMod.LOGGER.error("Delta op failure tail cleanup failed: requestId={}",
                     requestId, e);
         } finally {
+            // §25.3 terminal record (#146): the cancelled-vs-failed
+            // outcome plus the typed code and duration — cancellation
+            // routes through here too (the flag is consumed in advance).
+            ServerPlayer ownerPlayer = owner == null ? null : ownerPlayer();
+            OpAudit.failed(owner == null ? "console" : owner.toString(),
+                    ownerPlayer == null ? "-" : ownerPlayer.getGameProfile().name(),
+                    requestId, toolKey, level.dimension().identifier().toString(), blocksDone,
+                    code, (System.nanoTime() - startNanos) / 1_000_000L, cancelRequested);
             OpPipeline.reject(reply, requestId, code);
         }
     }

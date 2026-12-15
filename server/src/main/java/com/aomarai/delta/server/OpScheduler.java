@@ -73,6 +73,15 @@ public final class OpScheduler {
     }
 
     /**
+     * Snapshot of the active jobs, FIFO preserved (§19.5 admin queue row,
+     * #146): a copied list so the command iterates without holding the
+     * internal one. Server thread only (hard rule 3).
+     */
+    static List<OpJob> activeJobsSnapshot() {
+        return List.copyOf(ACTIVE_JOBS);
+    }
+
+    /**
      * Requests cancellation of the owner's jobs whose gates no longer pass
      * (§19.4 permission re-validation, #144): queued jobs cancel before
      * their first unit, running jobs after their current one — the flag
