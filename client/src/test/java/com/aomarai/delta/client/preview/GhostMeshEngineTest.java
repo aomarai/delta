@@ -276,4 +276,130 @@ class GhostMeshEngineTest {
 
         assertNull(engine.pollResult());
     }
+
+    // ---- Pattern mode (§26.2 preview.pattern_mode; AGENTS L192; #117 item 3) ----
+
+    @Test
+    void patternOffLeavesTheSingleColorMeshUntouched() {
+        engine.submit(List.of(up(0, 63, 0), up(1, 63, 0)),
+                generous(DegradationLevel.FULL), 0x6638B6FF);
+
+        GhostMeshEngine.MeshBatch batch = awaitBatch(engine, 1L);
+
+        assertNotNull(batch);
+        SectionMesh mesh = batch.meshes().get(0);
+        // The §26.2 default keeps the v1 rendering byte-identical — one
+        // color, no per-vertex array, unit quads (nightly baselines
+        // depend on it).
+        assertNull(mesh.vertexColors());
+        assertEquals(0x6638B6FF, mesh.colorArgb());
+        assertEquals(2, mesh.quadCount());
+        assertEquals(24, mesh.vertices().length);
+    }
+
+    @Test
+    void patternModeCheckerboardsUnitFaces() {
+        engine.submit(List.of(up(0, 63, 0)),
+                generous(DegradationLevel.FULL), 0x6638B6FF, 1);
+
+        GhostMeshEngine.MeshBatch batch = awaitBatch(engine, 1L);
+
+        assertNotNull(batch);
+        SectionMesh mesh = batch.meshes().get(0);
+        assertEquals(4, mesh.quadCount(), "one unit face → a 2×2 cell checkerboard");
+        assertEquals(48, mesh.vertices().length, "4 cells × 4 verts × xyz");
+        int[] colors = mesh.vertexColors();
+        assertNotNull(colors);
+        assertEquals(16, colors.length);
+        int light = 0x6638B6FF;
+        int dark = PatternTint.dark(light);
+        assertEquals(0x2338B6FF, dark, "alpha 102 → 35 (35%), RGB untouched");
+        // Cell order is j-outer/i-inner; world-locked parity gives
+        // (0,0) light, (1,0) dark, (0,1) dark, (1,1) light — a
+        // checkerboard, not stripes.
+        assertCell(colors, 0, light);
+        assertCell(colors, 1, dark);
+        assertCell(colors, 2, dark);
+        assertCell(colors, 3, light);
+        // Cell (0,0) tiles the face's anchor corner exactly: the UP face
+        // of block (0,63,0) sits on the y=64 plane, U=+X, V=+Z.
+        float[] v = mesh.vertices();
+        assertEquals(0f, v[0]);
+        assertEquals(64f, v[1]);
+        assertEquals(0f, v[2]);
+        assertEquals(0.5f, v[3]); // c1 = c0 + U·0.5
+        assertEquals(64f, v[4]);
+        assertEquals(0f, v[5]);
+        assertEquals(0.5f, v[6]); // c2 = c0 + (U+V)·0.5
+        assertEquals(64f, v[7]);
+        assertEquals(0.5f, v[8]);
+        assertEquals(0f, v[9]); // c3 = c0 + V·0.5
+        assertEquals(64f, v[10]);
+        assertEquals(0.5f, v[11]);
+    }
+
+    @Test
+    void patternModeExpandsMergedQuadsCellForCell() {
+        engine.submit(List.of(up(0, 63, 0), up(1, 63, 0)),
+                generous(DegradationLevel.SIMPLIFIED), 0xFFFFFFFF, 1);
+
+        GhostMeshEngine.MeshBatch batch = awaitBatch(engine, 1L);
+
+        assertNotNull(batch);
+        SectionMesh mesh = batch.meshes().get(0);
+        // Greedy merge → one 2×1 quad → 2 cells per block edge → 4×2 cells.
+        assertEquals(8, mesh.quadCount());
+        assertEquals(96, mesh.vertices().length);
+        assertNotNull(mesh.vertexColors());
+        assertEquals(32, mesh.vertexColors().length);
+    }
+
+    @Test
+    void patternModeCellsCountTowardTheVertexCap() {
+        // Cap 16 vertices = 4 quads → limit 5 cells. FULL pattern wants 2
+        // faces × 4 cells = 8 > 5 → the truncated attempt lands exactly at
+        // the limit (the degrade signal) → SIMPLIFIED merges to one 2×1
+        // quad = 8 cells > 5 → still over → OUTLINE. The truncated meshes
+        // are never published (§5.2 caps bind pattern cells like quads).
+        engine.submit(List.of(up(0, 63, 0), up(1, 63, 0)),
+                budget(16, 60_000, 64L * 1024 * 1024, DegradationLevel.FULL),
+                0x6638B6FF, 1);
+
+        GhostMeshEngine.MeshBatch batch = awaitBatch(engine, 1L);
+
+        assertNotNull(batch);
+        assertTrue(batch.meshes().isEmpty(),
+                "pattern cells are vertex-budgeted like any quad (§5.2 caps)");
+        assertEquals(DegradationLevel.OUTLINE, engine.lastStats().level());
+    }
+
+    @Test
+    void patternParityIsWorldLockedAcrossSections() {
+        // Two faces one section apart: the doubled anchor terms are even,
+        // so both first cells are light — the checkerboard does not seam
+        // at section boundaries.
+        engine.submit(List.of(up(0, 63, 0), up(20, 63, 0)),
+                generous(DegradationLevel.FULL), 0x6638B6FF, 1);
+
+        GhostMeshEngine.MeshBatch batch = awaitBatch(engine, 1L);
+
+        assertNotNull(batch);
+        assertEquals(2, batch.meshes().size());
+        int light = 0x6638B6FF;
+        int dark = PatternTint.dark(light);
+        for (SectionMesh mesh : batch.meshes()) {
+            int[] colors = mesh.vertexColors();
+            assertNotNull(colors);
+            assertCell(colors, 0, light);
+            assertCell(colors, 1, dark);
+        }
+    }
+
+    /** All four vertices of one cell carry the cell's tone. */
+    private static void assertCell(int[] colors, int cell, int argb) {
+        assertEquals(argb, colors[cell * 4], "cell " + cell + " vertex 0");
+        assertEquals(argb, colors[cell * 4 + 1], "cell " + cell + " vertex 1");
+        assertEquals(argb, colors[cell * 4 + 2], "cell " + cell + " vertex 2");
+        assertEquals(argb, colors[cell * 4 + 3], "cell " + cell + " vertex 3");
+    }
 }

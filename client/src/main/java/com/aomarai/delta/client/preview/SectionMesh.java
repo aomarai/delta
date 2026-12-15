@@ -22,21 +22,32 @@ package com.aomarai.delta.client.preview;
  * @param level the degradation level the mesh was built at (§5.2)
  * @param vertices absolute world-coordinate xyz triples
  * @param colorArgb packed ARGB tint for the whole mesh (§5.4 single
- *     color tint plus alpha)
- * @param quadCount quads in the mesh (vertex-cap accounting, §26.4)
+ *     color tint plus alpha) — the light checkerboard tone when pattern
+ *     mode is on (§26.2 {@code preview.pattern_mode})
+ * @param vertexColors per-vertex packed ARGB for the pattern-mode
+ *     checkerboard (the AGENTS L192 non-color cue, #117 item 3): one
+ *     entry per vertex triple; NULL when pattern mode is off and the
+ *     whole mesh draws {@link #colorArgb}
+ * @param quadCount quads in the mesh (vertex-cap accounting, §26.4;
+ *     pattern-mode meshes count checkerboard cells)
  * @param buildNanos measured worker build time for this section (§26.4
  *     "preview mesh time"; profiling hook for #110)
  */
 public record SectionMesh(int sx, int sy, int sz, DegradationLevel level,
-        float[] vertices, int colorArgb, int quadCount, long buildNanos) {
+        float[] vertices, int colorArgb, int[] vertexColors, int quadCount,
+        long buildNanos) {
 
     public SectionMesh {
         // Defensive copy — the record is immutable across the thread handoff.
         vertices = vertices.clone();
+        vertexColors = vertexColors == null ? null : vertexColors.clone();
     }
 
     /** Rough heap footprint for the memory-budget accounting (§5.4). */
     public long approxBytes() {
-        return (long) vertices.length * Float.BYTES + 64L;
+        return (long) vertices.length * Float.BYTES
+                + (vertexColors == null ? 0L
+                        : (long) vertexColors.length * Integer.BYTES)
+                + 64L;
     }
 }

@@ -336,7 +336,8 @@ public final class PreviewOverlay {
                 ? List.of()
                 : GhostDiff.visibleFaces(patch, reader, target, sameState);
         lastMeshGeneration = meshEngine.submit(faces, meshBudget(),
-                DeltaClientConfig.GHOST_TINT.getAsInt());
+                DeltaClientConfig.GHOST_TINT.getAsInt(),
+                DeltaClientConfig.PATTERN_MODE.getAsInt());
     }
 
     /**
