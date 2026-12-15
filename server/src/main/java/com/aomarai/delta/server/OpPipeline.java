@@ -17,9 +17,12 @@ import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpRejected;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
@@ -192,7 +195,10 @@ public final class OpPipeline {
      * acceptance like the pipeline's own (§22.7), through the same sink
      * resolution as {@link #execute}. {@code owner} doubles as the history
      * capture owner: a paste is one undo step (§8.1 — the job captures the
-     * inverse plus block-entity blobs before writing).
+     * inverse plus block-entity blobs before writing). {@code
+     * forwardBlobs} carries the clipboard's captured block-entity data
+     * (#137, §4.5) — written back at each position after its state write,
+     * or null when the paste has none (a cut removal, a plain fill).
      *
      * <p>Returns whether the job was submitted: a typed rejection here
      * (denied descriptors, a state the registry can no longer name after
@@ -200,7 +206,7 @@ public final class OpPipeline {
      */
     public static boolean executePaste(Level level, Patch patch, List<OpWarning> extraWarnings,
             Consumer<CustomPacketPayload> reply, UUID owner, long requestId,
-            PolicySubject subject, WarningSink warnings) {
+            PolicySubject subject, WarningSink warnings, Map<BlockPos, CompoundTag> forwardBlobs) {
         try {
             Plan plan = validate(patch, subject);
             List<OpWarning> all = new ArrayList<>(extraWarnings);
@@ -212,7 +218,8 @@ public final class OpPipeline {
             reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     plan.estimatedBlocks()));
             submitUnderSlot(() -> new OpJob(level, requestId, reply, owner,
-                    plan.patch(), plan.states(), plan.estimatedBlocks(), plan.modes()), owner);
+                    plan.patch(), plan.states(), plan.estimatedBlocks(), plan.modes(),
+                    forwardBlobs), owner);
             return true;
         } catch (DeltaException e) {
             // §25.3 audit line: actor, request id, typed code, and the

@@ -8,9 +8,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.SectionDelta;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -216,5 +223,37 @@ class ClipboardStoreTest {
         assertEquals(ClipboardStore.STORED, store.put(ALICE, clipboard(oneCellPatch(), ALICE)));
         assertEquals(ClipboardStore.sizeOf(store.get(ALICE).orElseThrow()),
                 store.totalBytes());
+    }
+
+    // --- #137: blob-carrying clipboards (§21.14 accounting) ---
+
+    /** Serialized length of one NBT payload (the test-side mirror). */
+    private static int nbtLength(CompoundTag tag) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+            NbtIo.write(tag, new DataOutputStream(out));
+            return out.toByteArray().length;
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    @Test
+    void sizeOfAddsTheSerializedBlobBytes() {
+        CompoundTag tag = new CompoundTag();
+        tag.putInt("charge", 7);
+        Map<BlockPos, CompoundTag> blobs = Map.of(new BlockPos(9, 9, 9), tag);
+        ClipboardStore.Clipboard withBlobs = new ClipboardStore.Clipboard(oneCellPatch(),
+                1, 2, 3, "minecraft:overworld", 123L, ALICE, ClipboardStore.DATA_VERSION,
+                List.of("examplemod"), List.of("9.9.9"), blobs);
+        long expected = oneCellPatch().serialize().length + nbtLength(tag);
+        assertEquals(expected, ClipboardStore.sizeOf(withBlobs));
+    }
+
+    @Test
+    void v1ShapeConstructorLeavesTheTrailerListsEmpty() {
+        ClipboardStore.Clipboard v1 = clipboard(oneCellPatch(), ALICE);
+        assertTrue(v1.blockEntities().isEmpty());
+        assertTrue(v1.referencedModVersions().isEmpty());
     }
 }

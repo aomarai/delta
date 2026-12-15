@@ -11,8 +11,13 @@ import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.SectionDelta;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -45,6 +50,20 @@ class ClipboardArtifactTest {
     private static byte[] envelope(int formatTag, int dataVersion) {
         return ClipboardArtifact.encode(formatTag, dataVersion, 10, -64, 200,
                 "minecraft:overworld", smallPatch());
+    }
+
+    /** A valid NBT blob payload (the trailer carries raw bytes, §4.5). */
+    private static byte[] tagBytes() {
+        CompoundTag tag = new CompoundTag();
+        tag.putInt("charge", 7);
+        tag.putString("label", "delta");
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+            NbtIo.write(tag, new DataOutputStream(out));
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
     }
 
     @Test
@@ -115,6 +134,88 @@ class ClipboardArtifactTest {
         byte[] env = envelope(ClipboardArtifact.FORMAT_INTERNAL, 1);
         // Flip the trailing ISIZE byte: the gzip stream ends corrupted.
         env[env.length - 1] ^= (byte) 0xFF;
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> ClipboardArtifact.decode(env, DECOMP_CAP));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+    }
+
+    // --- #137: the v2 trailer (§20.7 block-entity blobs + mod versions) ---
+
+    @Test
+    void v2RoundTripCarriesBlobEntriesAndVersions() {
+        byte[] nbt = tagBytes();
+        List<ClipboardArtifact.BlockEntityEntry> entries = List.of(
+                new ClipboardArtifact.BlockEntityEntry(1, 2, 3, nbt),
+                new ClipboardArtifact.BlockEntityEntry(-4, 0, 7, nbt));
+        List<String> versions = List.of("1.2.3", "21.11.48");
+        byte[] env = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 2,
+                10, -64, 200, "minecraft:overworld", smallPatch(), entries, versions);
+        ClipboardArtifact.Decoded decoded = ClipboardArtifact.decode(env, DECOMP_CAP);
+        assertEquals(2, decoded.dataVersion());
+        assertArrayEquals(smallPatch().serialize(), decoded.patch().serialize());
+        assertEquals(2, decoded.blockEntities().size());
+        assertEquals(1, decoded.blockEntities().get(0).x());
+        assertEquals(2, decoded.blockEntities().get(0).y());
+        assertEquals(3, decoded.blockEntities().get(0).z());
+        assertArrayEquals(nbt, decoded.blockEntities().get(0).nbt());
+        assertArrayEquals(nbt, decoded.blockEntities().get(1).nbt());
+        assertEquals(versions, decoded.referencedModVersions());
+    }
+
+    @Test
+    void v1DecodeCarriesEmptyTrailerLists() {
+        // The v1 shape: trailer lists handed to encode but ignored — a v1
+        // envelope carries no trailer at all (the upgrade path, #137).
+        byte[] env = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 1,
+                10, -64, 200, "minecraft:overworld", smallPatch(),
+                List.of(new ClipboardArtifact.BlockEntityEntry(0, 0, 0, tagBytes())),
+                List.of("1.0"));
+        ClipboardArtifact.Decoded decoded = ClipboardArtifact.decode(env, DECOMP_CAP);
+        assertEquals(1, decoded.dataVersion());
+        assertTrue(decoded.blockEntities().isEmpty());
+        assertTrue(decoded.referencedModVersions().isEmpty());
+    }
+
+    @Test
+    void v2BlobCountOverCapRejects() {
+        byte[] env = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 2,
+                10, -64, 200, "minecraft:overworld", smallPatch(),
+                List.of(new ClipboardArtifact.BlockEntityEntry(0, 0, 0, tagBytes())),
+                List.of());
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> ClipboardArtifact.decode(env, DECOMP_CAP, 0,
+                        ClipboardArtifact.DEFAULT_MAX_BLOB_BYTES));
+        assertEquals(ErrorCode.E_TOO_LARGE, e.code());
+    }
+
+    @Test
+    void v2BlobLenOverCapRejects() {
+        byte[] env = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 2,
+                10, -64, 200, "minecraft:overworld", smallPatch(),
+                List.of(new ClipboardArtifact.BlockEntityEntry(0, 0, 0, tagBytes())),
+                List.of());
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> ClipboardArtifact.decode(env, DECOMP_CAP, 64, 4));
+        assertEquals(ErrorCode.E_TOO_LARGE, e.code());
+    }
+
+    @Test
+    void v2TrailerTruncationRejects() {
+        byte[] env = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 2,
+                10, -64, 200, "minecraft:overworld", smallPatch(), List.of(),
+                List.of("1.2.3"));
+        byte[] truncated = Arrays.copyOf(env, env.length - 1);
+        DeltaException e = assertThrows(DeltaException.class,
+                () -> ClipboardArtifact.decode(truncated, DECOMP_CAP));
+        assertEquals(ErrorCode.E_MALFORMED, e.code());
+    }
+
+    @Test
+    void v2VersionStringOverTheBoundRejects() {
+        String fat = "x".repeat(ClipboardArtifact.MAX_DIMENSION_BYTES + 1);
+        byte[] env = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 2,
+                10, -64, 200, "minecraft:overworld", smallPatch(), List.of(),
+                List.of(fat));
         DeltaException e = assertThrows(DeltaException.class,
                 () -> ClipboardArtifact.decode(env, DECOMP_CAP));
         assertEquals(ErrorCode.E_MALFORMED, e.code());

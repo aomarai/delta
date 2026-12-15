@@ -4,8 +4,11 @@ import com.aomarai.delta.DeltaConfig;
 import com.aomarai.delta.core.Patch;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.LongSupplier;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 
 /**
  * The server-held clipboard (#135, §19.5/§19.8): one {@link Clipboard} per
@@ -42,11 +45,12 @@ import java.util.function.LongSupplier;
 final class ClipboardStore {
 
     /**
-     * The internal clipboard format version (#135): 1. Saved clipboards
-     * (#137, §20.7) carry it so a later format can upgrade on load; the
-     * in-memory store only stamps new entries.
+     * The internal clipboard format version (#135 seed; #137 v2): 2.
+     * Saved clipboards (§20.7) carry it so a later format can upgrade on
+     * load; v1 artifacts are accepted and upgraded in memory (empty blob
+     * map, versions resolved at load) — the documented upgrade path.
      */
-    static final int DATA_VERSION = 1;
+    static final int DATA_VERSION = 2;
 
     /** Put succeeded (stored, replacing any previous clipboard). */
     static final int STORED = 0;
@@ -73,14 +77,29 @@ final class ClipboardStore {
      * copy was taken — informational; paste applies in the CURRENT
      * dimension (§19.8 cross-dimension paste). {@code referencedMods} lists
      * the non-minecraft namespaces the descriptors name (§20.7 "mods and
-     * versions referenced" — versions ride with #137 persistence); today it
-     * seeds the #136 missing-mod check and the #137 save format.
+     * versions referenced"); {@code referencedModVersions} is the
+     * loader-reported version list parallel to it (#137), {@value
+     * ClipboardMetadata#UNKNOWN_VERSION} when the loader cannot answer.
+     * {@code blockEntities} carries the §4.5 captured blobs (full-metadata
+     * snapshots, world positions) — paste writes them back after the
+     * state; a v1 clipboard carries empty ones (the upgrade path).
      */
     record Clipboard(Patch patch, int originX, int originY, int originZ, String dimension,
-            long createdMillis, String author, int dataVersion, List<String> referencedMods) {
+            long createdMillis, String author, int dataVersion, List<String> referencedMods,
+            List<String> referencedModVersions, Map<BlockPos, CompoundTag> blockEntities) {
 
         Clipboard {
             referencedMods = List.copyOf(referencedMods);
+            referencedModVersions = List.copyOf(referencedModVersions);
+            blockEntities = Map.copyOf(blockEntities);
+        }
+
+        /** The v1-shape constructor: no blobs, no versions (#137 upgrade). */
+        Clipboard(Patch patch, int originX, int originY, int originZ, String dimension,
+                long createdMillis, String author, int dataVersion,
+                List<String> referencedMods) {
+            this(patch, originX, originY, originZ, dimension, createdMillis, author,
+                    dataVersion, referencedMods, List.of(), Map.of());
         }
     }
 
@@ -139,11 +158,18 @@ final class ClipboardStore {
     }
 
     /**
-     * Serialized-payload byte size (§20.3 canonical form) — the same
-     * accounting HistoryStore uses, so the two caps compare like for like.
+     * Serialized-payload byte size (§20.3 canonical form) plus every
+     * block-entity blob's serialized length (§21.14: the clipboard
+     * retains contents too) — the same accounting HistoryStore uses for
+     * patches, so the two caps compare like for like. A v1 clipboard
+     * (empty blob map) costs exactly the patch bytes.
      */
     static long sizeOf(Clipboard clipboard) {
-        return clipboard.patch().serialize().length;
+        long patchBytes = clipboard.patch().serialize().length;
+        if (clipboard.blockEntities().isEmpty()) {
+            return patchBytes;
+        }
+        return patchBytes + ClipboardMetadata.blobBytes(clipboard.blockEntities());
     }
 
     /** Server-wide resident clipboard bytes (§21.14 aggregate; audit). */

@@ -301,6 +301,22 @@ public final class EndToEndHarness {
     private static final int UPLOAD_CHUNK_BYTES = 64;
     /** Transfer ids of the upload leg — disjoint from every other harness id space. */
     private static final long UPLOAD_TID = 900_001L;
+
+    // ——— #137 blueprint leg area (§20.7): box A (copy source), the decoy
+    // cell, and the paste destination all sit in chunk column (15, 15) on
+    // the y=-59 layer, past every earlier leg's area. ———
+
+    /** Blueprint box A: 2×2×2 — one synthetic container + seven dirt cells. */
+    private static final BlockPos BP_ORIGIN = new BlockPos(240, -59, 240);
+    /** Blueprint paste destination: fresh 2×2×2 cells, ticketed by the leg. */
+    private static final BlockPos BP_DEST = new BlockPos(248, -59, 248);
+    /** Decoy cell: copied after the save, so the load must restore from disk. */
+    private static final BlockPos BP_DECOY = new BlockPos(252, -59, 252);
+    private static final int BP_CHUNK_X = BP_ORIGIN.getX() >> 4;
+    private static final int BP_CHUNK_Z = BP_ORIGIN.getZ() >> 4;
+    /** Charge 7 ≠ the default 0: the payload proves the blob rode the disk. */
+    private static final int BP_CHARGE = 7;
+    private static final String BP_LABEL = "delta-e2e-bp";
     /** Chunk columns of the clipboard leg area (preloaded by phase 16). */
     private static final int CLIP_CHUNK_X = CLIP_MIN.getX() >> 4;
     private static final int CLIP_CHUNK_Z = CLIP_MIN.getZ() >> 4;
@@ -319,7 +335,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 24;
+    private static final int HALT_PHASE = 26;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -383,6 +399,18 @@ public final class EndToEndHarness {
     private static final String UPLOAD_PASTE_COMMAND = "edit paste 208 -59 208";
 
     /**
+     * Blueprint persistence commands under proof (#137, §20.7): copy box
+     * A, save under {@code bp-e2e}, copy the decoy (replacing the
+     * in-memory clipboard), load (restoring from disk), paste at the
+     * destination.
+     */
+    private static final String BP_COPY_A_COMMAND = "edit copy 240 -59 240 241 -58 241";
+    private static final String BP_SAVE_COMMAND = "edit save bp-e2e";
+    private static final String BP_COPY_DECOY_COMMAND = "edit copy 252 -59 252 252 -59 252";
+    private static final String BP_LOAD_COMMAND = "edit load bp-e2e";
+    private static final String BP_PASTE_COMMAND = "edit paste 248 -59 248";
+
+    /**
      * Per-block MODE overrides for the smart legs (#126): the id-form
      * override grammar proven end-to-end; the global mode stays raw.
      */
@@ -429,6 +457,9 @@ public final class EndToEndHarness {
     private static final String PASTE_COMPLETED_KEY = "delta.command.paste.completed";
     private static final String CUT_ACCEPTED_KEY = "delta.command.cut.accepted";
     private static final String CUT_COMPLETED_KEY = "delta.command.cut.completed";
+    /** Blueprint persistence keys (#137, §22.7). */
+    private static final String SAVE_DONE_KEY = "delta.command.save.done";
+    private static final String LOAD_DONE_KEY = "delta.command.load.done";
 
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
@@ -462,8 +493,8 @@ public final class EndToEndHarness {
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–21 await drain + verify + next
-     * dispatch, 22 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–25 await drain + verify + next
+     * dispatch, 26 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -515,6 +546,11 @@ public final class EndToEndHarness {
     private boolean uploadStored;
     private boolean uploadPasteOk;
     private int uploadHostile;
+    /** Blueprint leg proof fields (#137): appended to the OK line. */
+    private boolean blueprintSaved;
+    private boolean blueprintLoaded;
+    private boolean blueprintPasteOk;
+    private boolean blueprintBeMatch;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -538,6 +574,7 @@ public final class EndToEndHarness {
     private CapturingSource emptySource;
     private CapturingSource parkSource;
     private CapturingSource clipSource;
+    private CapturingSource blueprintSource;
     private ServerPlayer undoPlayer;
     /** Pre-dispatch world state of the refused leg's box, keyed by position. */
     private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
@@ -716,6 +753,19 @@ public final class EndToEndHarness {
             case 22 -> {
                 if (!drained("upload paste-back job")) return;
                 verifyUploadPasteBack();
+                phase = ok && startBlueprintLeg() ? 23 : HALT_PHASE;
+            }
+            case 23 -> {
+                if (!drained("blueprint copy job")) return;
+                phase = verifyBlueprintCopyAndStartSave() ? 24 : HALT_PHASE;
+            }
+            case 24 -> {
+                if (!drained("blueprint decoy copy job")) return;
+                phase = verifyBlueprintLoadAndStartPaste() ? 25 : HALT_PHASE;
+            }
+            case 25 -> {
+                if (!drained("blueprint paste job")) return;
+                verifyBlueprintLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -730,7 +780,8 @@ public final class EndToEndHarness {
                      + "undoKeys=starting,accepted,completed "
                      + "park={},{} parkGold={} policyDenied={},{} "
                      + "clipboard={} cut={} orient={} synth={} policy={} "
-                     + "upload={} uploadPaste={} uploadHostile={}",
+                     + "upload={} uploadPaste={} uploadHostile={} "
+                     + "blueprint={} blueprintBe={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -750,7 +801,10 @@ public final class EndToEndHarness {
                             policyClipboardRejected ? "rejected" : "missing",
                             uploadStored ? "stored" : "missing",
                             uploadPasteOk ? "ok" : "missing",
-                            uploadHostile);
+                            uploadHostile,
+                            blueprintSaved && blueprintLoaded && blueprintPasteOk
+                                    ? "match" : "mismatch",
+                            blueprintBeMatch ? "match" : "mismatch");
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -1966,8 +2020,9 @@ public final class EndToEndHarness {
                 ClipboardArtifact.FORMAT_INTERNAL, 0L);
         // H6: unknown format tag.
         driveBegin(actor, hostileReply, UPLOAD_TID + 7, envelope.length, 99, envelopeCrc);
-        // H7: data version above the store's (the upgrade path is #137).
-        byte[] future = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 2,
+        // H7: data version above the store's (the store is on v2; v1 rides
+        // the upgrade path, anything newer is refused).
+        byte[] future = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 3,
                 UPLOAD_ORIGIN.getX(), UPLOAD_ORIGIN.getY(), UPLOAD_ORIGIN.getZ(),
                 level.dimension().identifier().toString(), uploadPatch());
         driveBegin(actor, hostileReply, UPLOAD_TID + 8, future.length,
@@ -2056,10 +2111,186 @@ public final class EndToEndHarness {
     }
 
     /**
+     * Phase 22 tail: the blueprint persistence leg (#137, §20.7) through
+     * the real command path. Box A (a synthetic container with a
+     * non-default payload plus seven dirt cells) gets copied; phases
+     * 23–25 then save it under {@code bp-e2e}, replace the in-memory
+     * clipboard with a decoy copy, load it back from disk, and paste:
+     * the destination must show box A and the container payload must be
+     * intact — charge 7 ≠ the default proves the blob rode the disk
+     * round-trip.
+     */
+    private boolean startBlueprintLeg() {
+        // Ticket + force-load the leg's column (box A, the decoy and the
+        // destination all sit in chunk (15, 15); the phase-21 pattern).
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(BP_CHUNK_X, BP_CHUNK_Z), 0);
+        level.getChunk(BP_CHUNK_X, BP_CHUNK_Z);
+        BlockState synthetic = SyntheticRegistry.SYNTHETIC_CONTAINER.get()
+                .defaultBlockState();
+        level.setBlock(BP_ORIGIN, synthetic, 0);
+        if (!(level.getBlockEntity(BP_ORIGIN) instanceof SyntheticContainerBlockEntity synth)) {
+            fail("blueprint leg: synthetic fixture did not materialise at " + BP_ORIGIN);
+            return false;
+        }
+        synth.setCharge(BP_CHARGE);
+        synth.setLabel(BP_LABEL);
+        BlockState dirt = Blocks.DIRT.defaultBlockState();
+        for (int dx = 0; dx <= 1; dx++) {
+            for (int dy = 0; dy <= 1; dy++) {
+                for (int dz = 0; dz <= 1; dz++) {
+                    BlockPos pos = BP_ORIGIN.offset(dx, dy, dz);
+                    if (!pos.equals(BP_ORIGIN)) {
+                        level.setBlock(pos, dirt, 0);
+                    }
+                }
+            }
+        }
+        level.setBlock(BP_DECOY, dirt, 0);
+        // A fresh capturing source: the leg's key proofs must not see the
+        // clipboard leg's accumulated sends (sawKey is cumulative).
+        blueprintSource = new CapturingSource(server, level, null, "DeltaE2EBlueprint");
+        try {
+            int rc = server.getCommands().getDispatcher()
+                    .execute(BP_COPY_A_COMMAND, blueprintSource);
+            if (rc != 1) {
+                fail("blueprint copy A dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("blueprint copy A dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 23: the copy landed — save dispatches (synchronous: the
+     * store write rides the command path) and its done key must arrive;
+     * then the decoy copy dispatches, replacing the in-memory clipboard.
+     * A load that does not restore from disk would paste the decoy.
+     */
+    private boolean verifyBlueprintCopyAndStartSave() {
+        if (!blueprintSource.sawKey(COPY_DONE_KEY)) {
+            fail("blueprint copy leg: done key missing");
+            return false;
+        }
+        int rc;
+        try {
+            rc = server.getCommands().getDispatcher()
+                    .execute(BP_SAVE_COMMAND, blueprintSource);
+        } catch (CommandSyntaxException e) {
+            fail("blueprint save dispatch: " + e.getClass().getSimpleName()
+                    + " " + e.getMessage() + " cause=" + describeCause(e));
+            return false;
+        }
+        blueprintSaved = rc == 1 && blueprintSource.sawKey(SAVE_DONE_KEY);
+        if (!blueprintSaved) {
+            fail("blueprint save: rc=" + rc
+                    + " done=" + blueprintSource.sawKey(SAVE_DONE_KEY));
+            return false;
+        }
+        try {
+            rc = server.getCommands().getDispatcher()
+                    .execute(BP_COPY_DECOY_COMMAND, blueprintSource);
+        } catch (CommandSyntaxException e) {
+            fail("blueprint decoy dispatch: " + e.getClass().getSimpleName()
+                    + " " + e.getMessage() + " cause=" + describeCause(e));
+            return false;
+        }
+        if (rc != 1) {
+            fail("blueprint decoy copy dispatch rc=" + rc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /** Flattens the cause chain of a command exception into one line. */
+    private static String describeCause(Throwable t) {
+        StringBuilder sb = new StringBuilder();
+        for (Throwable c = t.getCause(); c != null && sb.length() < 200;
+                c = c.getCause()) {
+            if (sb.length() > 0) {
+                sb.append(" <- ");
+            }
+            sb.append(c.getClass().getSimpleName()).append(": ")
+                    .append(c.getMessage());
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Phase 24: the decoy copy landed (the clipboard now holds one dirt
+     * cell) — load dispatches (synchronous: disk read + clipboard
+     * replace) and its done key must arrive; then the paste dispatches
+     * at the fresh destination.
+     */
+    private boolean verifyBlueprintLoadAndStartPaste() {
+        try {
+            int rc = server.getCommands().getDispatcher()
+                    .execute(BP_LOAD_COMMAND, blueprintSource);
+            blueprintLoaded = rc == 1 && blueprintSource.sawKey(LOAD_DONE_KEY);
+            if (!blueprintLoaded) {
+                fail("blueprint load: rc=" + rc
+                        + " done=" + blueprintSource.sawKey(LOAD_DONE_KEY));
+                return false;
+            }
+            rc = server.getCommands().getDispatcher()
+                    .execute(BP_PASTE_COMMAND, blueprintSource);
+            if (rc != 1) {
+                fail("blueprint paste dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("blueprint load/paste dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 25: the paste landed — every destination cell equals its
+     * box-A counterpart (paste is additive: the source stays), the
+     * paste lifecycle keys arrived, and the destination container kept
+     * the saved payload (charge + label): the block-entity blob
+     * round-tripped save → disk → load → paste (§4.5 order, #124).
+     */
+    private void verifyBlueprintLeg() {
+        int mismatches = 0;
+        for (int dx = 0; dx <= 1; dx++) {
+            for (int dy = 0; dy <= 1; dy++) {
+                for (int dz = 0; dz <= 1; dz++) {
+                    BlockState source = level.getBlockState(BP_ORIGIN.offset(dx, dy, dz));
+                    BlockState target = level.getBlockState(BP_DEST.offset(dx, dy, dz));
+                    if (!source.equals(target)) {
+                        mismatches++;
+                    }
+                }
+            }
+        }
+        blueprintPasteOk = mismatches == 0
+                && blueprintSource.sawKey(PASTE_ACCEPTED_KEY)
+                && blueprintSource.sawKey(PASTE_COMPLETED_KEY);
+        if (!blueprintPasteOk) {
+            fail("blueprint paste leg: mismatches=" + mismatches
+                    + " accepted=" + blueprintSource.sawKey(PASTE_ACCEPTED_KEY)
+                    + " completed=" + blueprintSource.sawKey(PASTE_COMPLETED_KEY));
+        }
+        blueprintBeMatch = level.getBlockEntity(BP_DEST)
+                instanceof SyntheticContainerBlockEntity be
+                && be.getCharge() == BP_CHARGE
+                && be.getLabel().equals(BP_LABEL);
+        if (!blueprintBeMatch) {
+            fail("blueprint paste leg: the block entity payload did not survive"
+                    + " the disk round-trip");
+        }
+    }
+
+    /**
      * The synthetic internal artifact (§20.3 patch in a §20.7 envelope):
      * a 2×2×2 dirt box at the upload origin, everything else KEEP. The
-     * data version is 1 — {@code ClipboardStore.DATA_VERSION} is
-     * package-private and #137 owns the upgrade path.
+     * data version is 1, one below the store's (package-private v2): the
+     * transfer accepts it and upgrades the record in memory (#137).
      */
     private byte[] uploadEnvelope() {
         return ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 1,

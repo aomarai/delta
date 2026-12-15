@@ -11,9 +11,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.BlockPos.MutableBlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -51,17 +55,25 @@ import net.minecraft.world.level.block.state.BlockState;
  * lookup through a per-invocation cache keyed by canonical state —
  * {@link BlockStateResolver#descriptorOf} runs once per distinct state.
  * {@code referencedMods} collects the distinct non-minecraft namespaces
- * (§20.7 "mods referenced"; the version half rides with #137 persistence).
+ * (§20.7 "mods referenced"); their loader versions ride along (#137).
+ * Block-entity cells snapshot their full metadata while still in place
+ * (§4.5's capture-before-removal order).
  */
 final class ClipboardCapture {
 
     /**
      * A finished capture: the patch plus its metadata (§20.7 minus the
      * persistence fields the command stamps: dimension, timestamp, author,
-     * data version).
+     * data version). {@code blockEntities} carries the §4.5 blobs (full
+     * metadata, world positions) of every captured cell that had one —
+     * cut stores them BEFORE the removal replaces the blocks; a cell
+     * whose entity the level could not produce contributes no blob (§33.11
+     * lenient). {@code referencedModVersions} is the loader-resolved list
+     * parallel to {@code referencedMods} (#137).
      */
     record Capture(Patch patch, int originX, int originY, int originZ,
-            List<String> referencedMods, long cellCount) {}
+            List<String> referencedMods, Map<BlockPos, CompoundTag> blockEntities,
+            List<String> referencedModVersions, long cellCount) {}
 
     /** The canonical {@code minecraft:air} descriptor — the air-skip test and cut's removal fill (§19.5). */
     static final BlockDescriptor AIR =
@@ -85,6 +97,7 @@ final class ClipboardCapture {
         HashMap<BlockDescriptor, Integer> table = new HashMap<>();
         List<BlockDescriptor> descriptors = new ArrayList<>();
         List<SectionDelta> sections = new ArrayList<>();
+        HashMap<BlockPos, CompoundTag> blobs = new HashMap<>();
         long[] cellCount = new long[1];
         MutableBlockPos pos = new MutableBlockPos();
         // forEachSection visits in the (y, z, x) order Patch's construction
@@ -131,6 +144,18 @@ final class ClipboardCapture {
                 }
                 // Local layout: (ly << 8) | (lz << 4) | lx (§21.1).
                 refs[(int) (((y - baseY) << 8) | ((z - baseZ) << 4) | (x - baseX))] = index;
+                // §4.5 capture order: the blob is snapshotted WHILE the
+                // block is still in place (cut stores before the removal
+                // replaces it). A level that cannot produce the entity
+                // contributes no blob — §33.11 lenient, the state still
+                // captures.
+                if (state.hasBlockEntity()) {
+                    BlockEntity entity = level.getBlockEntity(pos);
+                    if (entity != null) {
+                        blobs.put(new BlockPos((int) x, (int) y, (int) z),
+                                entity.saveWithFullMetadata(level.registryAccess()));
+                    }
+                }
                 cellCount[0]++;
             });
             boolean any = false;
@@ -148,13 +173,15 @@ final class ClipboardCapture {
         // #136 upload path (ClipboardArtifact.referencedModsOf — kept there
         // because this class holds an eagerly-initialized MC constant).
         BlockDescriptor[] descriptorTable = descriptors.toArray(new BlockDescriptor[0]);
+        List<String> referencedMods = ClipboardArtifact.referencedModsOf(descriptorTable);
         // Origin = the selection's minimum corner (§20.7 "origin"). The int
         // cast is bounded by the §20.1 coordinate-space invariant, same as
         // every section coordinate above.
         return new Capture(
                 Patch.of(descriptorTable, sections),
                 (int) selection.minX(), (int) selection.minY(), (int) selection.minZ(),
-                ClipboardArtifact.referencedModsOf(descriptorTable), cellCount[0]);
+                referencedMods, Map.copyOf(blobs),
+                ClipboardMetadata.resolveVersions(referencedMods), cellCount[0]);
     }
 
 }

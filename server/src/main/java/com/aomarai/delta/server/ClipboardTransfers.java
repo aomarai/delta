@@ -18,6 +18,8 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.zip.CRC32;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -44,8 +46,10 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  *     with a typed rejection and frees the buffer.</li>
  * <li>end: received length and whole-artifact CRC-32, envelope decode
  *     ({@link ClipboardArtifact}, decompression-bomb guarded), format-tag
- *     agreement, data-version gate ({@link ClipboardStore#DATA_VERSION}; the
- *     upgrade path is #137), the missing-mods descriptor sweep, then the
+ *     agreement, data-version gate ({@link ClipboardStore#DATA_VERSION};
+ *     a v1 artifact is accepted and upgraded — empty blobs, versions
+ *     resolved from the loader), the v2 trailer's blob materialization
+ *     under the §20.7 caps, the missing-mods descriptor sweep, then the
  *     §20.7 clipboard record into {@link ClipboardStore} under the actor.
  *     The step-4 cost estimate (cells not KEEP) rides the accept.</li>
  * <li>timeouts apply to every step: a transfer idle past
@@ -80,6 +84,8 @@ public final class ClipboardTransfers {
             DeltaConfig.UPLOAD_CHUNK_BYTES::get,
             DeltaConfig.UPLOAD_ARTIFACT_BYTES::get,
             DeltaConfig.UPLOAD_DECOMPRESSED_BYTES::get,
+            DeltaConfig.SCHEMATIC_MAX_BLOCK_ENTITIES::get,
+            DeltaConfig.SCHEMATIC_MAX_BLOB_BYTES::get,
             DeltaConfig.UPLOAD_INFLIGHT_BYTES_GLOBAL::get,
             DeltaConfig.UPLOAD_SLOTS_PER_PLAYER::get,
             DeltaConfig.UPLOAD_IDLE_TIMEOUT_MS::get,
@@ -90,6 +96,8 @@ public final class ClipboardTransfers {
     private final LongSupplier chunkCapBytes;
     private final LongSupplier artifactCapBytes;
     private final LongSupplier decompressedCapBytes;
+    private final LongSupplier blockEntitiesCap;
+    private final LongSupplier blobBytesCap;
     private final LongSupplier inflightCapBytes;
     private final LongSupplier slotsPerPlayer;
     private final LongSupplier idleTimeoutMs;
@@ -106,13 +114,16 @@ public final class ClipboardTransfers {
      * (§21.9 determinism — the {@code ClipboardStore} seam shape).
      */
     ClipboardTransfers(LongSupplier chunkCapBytes, LongSupplier artifactCapBytes,
-            LongSupplier decompressedCapBytes, LongSupplier inflightCapBytes,
+            LongSupplier decompressedCapBytes, LongSupplier blockEntitiesCap,
+            LongSupplier blobBytesCap, LongSupplier inflightCapBytes,
             LongSupplier slotsPerPlayer, LongSupplier idleTimeoutMs, LongSupplier clock,
             ClipboardStore store,
             Consumer<BlockDescriptor[]> descriptorChecker) {
         this.chunkCapBytes = chunkCapBytes;
         this.artifactCapBytes = artifactCapBytes;
         this.decompressedCapBytes = decompressedCapBytes;
+        this.blockEntitiesCap = blockEntitiesCap;
+        this.blobBytesCap = blobBytesCap;
         this.inflightCapBytes = inflightCapBytes;
         this.slotsPerPlayer = slotsPerPlayer;
         this.idleTimeoutMs = idleTimeoutMs;
@@ -248,8 +259,11 @@ public final class ClipboardTransfers {
         ClipboardArtifact.Decoded decoded;
         try {
             // buffer.length == receivedBytes: the length check above passed.
+            // The §20.7 v2-trailer caps (#137) ride the same decode call.
             decoded = ClipboardArtifact.decode(transfer.buffer,
-                    decompressedCapBytes.getAsLong());
+                    decompressedCapBytes.getAsLong(),
+                    (int) Math.min(blockEntitiesCap.getAsLong(), (long) Integer.MAX_VALUE),
+                    blobBytesCap.getAsLong());
         } catch (DeltaException e) {
             abort(transfer, reply, e.code(), "artifact decode: " + e.getMessage());
             return;
@@ -263,7 +277,7 @@ public final class ClipboardTransfers {
         if (decoded.dataVersion() > ClipboardStore.DATA_VERSION) {
             abort(transfer, reply, ErrorCode.E_VERSION,
                     "artifact data version " + decoded.dataVersion() + " > "
-                            + ClipboardStore.DATA_VERSION + " (upgrade path is #137)");
+                            + ClipboardStore.DATA_VERSION);
             return;
         }
         Patch patch = decoded.patch();
@@ -274,13 +288,30 @@ public final class ClipboardTransfers {
             return;
         }
         List<String> referencedMods = ClipboardArtifact.referencedModsOf(patch.descriptorTable());
+        // §20.7 versions (#137): the v2 trailer carries them; a v1
+        // artifact (the upgrade path) resolves them from the loader now.
+        List<String> versions = decoded.referencedModVersions().isEmpty()
+                ? ClipboardMetadata.resolveVersions(referencedMods)
+                : decoded.referencedModVersions();
         long costBlocks = 0L;
         for (SectionDelta section : patch.sections()) {
             costBlocks += section.countChanged();
         }
+        // §4.5 blobs: the decode bounds their bytes; parsing a corrupt
+        // blob aborts typed (E_MALFORMED), never partially (§21.12
+        // contents-are-captured).
+        Map<BlockPos, CompoundTag> blobs;
+        try {
+            blobs = ClipboardMetadata.materialize(decoded.blockEntities(),
+                    decoded.originX(), decoded.originY(), decoded.originZ());
+        } catch (DeltaException e) {
+            abort(transfer, reply, e.code(), "block-entity blobs: " + e.getMessage());
+            return;
+        }
         ClipboardStore.Clipboard clipboard = new ClipboardStore.Clipboard(patch,
                 decoded.originX(), decoded.originY(), decoded.originZ(), decoded.dimension(),
-                clock.getAsLong(), transfer.actor, ClipboardStore.DATA_VERSION, referencedMods);
+                clock.getAsLong(), transfer.actor, ClipboardStore.DATA_VERSION, referencedMods,
+                versions, blobs);
         int outcome = store.put(transfer.actor, clipboard);
         if (outcome == ClipboardStore.STORED) {
             free(transfer);

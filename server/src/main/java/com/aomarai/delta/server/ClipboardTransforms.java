@@ -4,8 +4,12 @@ import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.SectionDelta;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 
 /**
  * Paste-transform composition (#135, §21.6 "translation, rotation by
@@ -67,6 +71,89 @@ final class ClipboardTransforms {
             return transformed.translated(destX, destY, destZ);
         }
         return transformed.translated(originX, originY, originZ);
+    }
+
+    /**
+     * Composes the SAME paste transform for a clipboard's block-entity
+     * blobs (#137, §4.5): translate to the origin, rotate, mirror, then
+     * translate to the destination (or back to the origin) — position math
+     * identical to {@link Patch}'s compositional chaining, exact integers
+     * (§21.6, no rounding). An empty or identity-transformed input returns
+     * the raw instance (AGENTS L74: no allocation on the identity path).
+     *
+     * <p>Only POSITIONS transform: the blob DATA is written back verbatim
+     * — editing entity contents is out of scope (§20.7's clipboard carries
+     * block descriptors and their entities' data as captured; rotating a
+     * chest's contents is not a paste transform).
+     */
+    static Map<BlockPos, CompoundTag> applyBlockEntities(Map<BlockPos, CompoundTag> blobs,
+            int originX, int originY, int originZ,
+            int destX, int destY, int destZ, boolean hasDestination,
+            int quarterTurns, Patch.MirrorAxis mirrorAxis) {
+        if (blobs.isEmpty()) {
+            return blobs;
+        }
+        if (!hasDestination && quarterTurns == 0 && mirrorAxis == null) {
+            // Identity: the blobs land exactly where they were captured.
+            return blobs;
+        }
+        HashMap<BlockPos, CompoundTag> out = new HashMap<>(blobs.size() * 2);
+        int turns = quarterTurns & 3;
+        for (Map.Entry<BlockPos, CompoundTag> blob : blobs.entrySet()) {
+            BlockPos pos = blob.getKey();
+            int x = pos.getX() - originX;
+            int y = pos.getY() - originY;
+            int z = pos.getZ() - originZ;
+            // Patch.rotatedVertical's exact mapping (right-handed +Y).
+            switch (turns) {
+                case 1: {
+                    int nx = z;
+                    int nz = -x;
+                    x = nx;
+                    z = nz;
+                    break;
+                }
+                case 2: {
+                    x = -x;
+                    z = -z;
+                    break;
+                }
+                case 3: {
+                    int nx = -z;
+                    int nz = x;
+                    x = nx;
+                    z = nz;
+                    break;
+                }
+                default:
+                    break; // 0: no rotation
+            }
+            // Patch.mirrored's exact mapping, composed AFTER rotation.
+            if (mirrorAxis != null) {
+                switch (mirrorAxis) {
+                    case X:
+                        x = -x;
+                        break;
+                    case Y:
+                        y = -y;
+                        break;
+                    default:
+                        z = -z;
+                        break;
+                }
+            }
+            if (hasDestination) {
+                x += destX;
+                y += destY;
+                z += destZ;
+            } else {
+                x += originX;
+                y += originY;
+                z += originZ;
+            }
+            out.put(new BlockPos(x, y, z), blob.getValue());
+        }
+        return Map.copyOf(out);
     }
 
     /**

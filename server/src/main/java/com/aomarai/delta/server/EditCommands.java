@@ -8,6 +8,7 @@ import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
@@ -23,10 +24,12 @@ import com.aomarai.delta.server.OpAdmission.WorldFacts;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -38,6 +41,7 @@ import net.minecraft.commands.arguments.blocks.BlockInput;
 import net.minecraft.commands.arguments.blocks.BlockStateArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerLevel;
@@ -106,10 +110,11 @@ public final class EditCommands {
 
     /**
      * The command tree (§19.5): {@code /edit fill|status|cancel|undo|copy|
-     * cut|paste}. The surface grows per milestone — fill/status/cancel
-     * (M2), undo (M3, #61), copy/cut/paste (M7, #135); the redo, admin and
-     * dry-run rows of the §19.5 table land with later milestones and the
-     * permission system.
+     * cut|paste}, plus {@code save|load} (#137 — blueprint persistence,
+     * beyond the table). The surface grows per milestone — fill/status/
+     * cancel (M2), undo (M3, #61), copy/cut/paste (M7, #135); the redo,
+     * admin and dry-run rows of the §19.5 table land with later milestones
+     * and the permission system.
      *
      * <p>Positional-optionals convention: an optional argument can only
      * follow the options before it, so {@code /edit copy} takes the air
@@ -226,11 +231,144 @@ public final class EditCommands {
                                                                                                 "k"),
                                                                                 Patch.MirrorAxis.Y)))
                                                                 .then(Commands.literal("z")
-                                                                        .executes(ctx -> pasteDest(ctx,
-                                                                                IntegerArgumentType
-                                                                                        .getInteger(ctx,
-                                                                                                "k"),
-                                                                                Patch.MirrorAxis.Z))))))))));
+                                                                .executes(ctx -> pasteDest(ctx,
+                                                                                                IntegerArgumentType
+                                                                                                        .getInteger(
+                                                                                                                ctx,
+                                                                                                                "k"),
+                                                                                                Patch.MirrorAxis.Z)))))))))
+                .then(Commands.literal("save")
+                        .then(Commands.argument("name", StringArgumentType.word())
+                                .executes(ctx -> save(ctx,
+                                        StringArgumentType.getString(ctx, "name")))))
+                .then(Commands.literal("load")
+                        .then(Commands.argument("name", StringArgumentType.word())
+                                .executes(ctx -> load(ctx,
+                                        StringArgumentType.getString(ctx, "name"))))));
+    }
+
+    /**
+     * {@code /edit save <name>} (#137, §20.7): persist the actor's
+     * clipboard as a server-held blueprint. Gate: the export permission
+     * (§19.5 table :1494 — the {@code editor.clipboard.export} node OR
+     * operator level; the console is the trusted operator channel, §19.5).
+     * The storage name is SERVER-GENERATED (§20.7 :1789-1790); the user
+     * name is the catalog key. Saving an existing name overwrites it.
+     */
+    private static int save(CommandContext<CommandSourceStack> ctx, String name) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = exportDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        ServerPlayer player = playerOf(source);
+        String actor = actorId(source);
+        Optional<ClipboardStore.Clipboard> found = ClipboardStore.INSTANCE.get(actor);
+        if (found.isEmpty()) {
+            DeltaMod.LOGGER.info("Delta save refused (command): actor={} ({}) "
+                    + "reason=empty-clipboard", actor, source.getTextName());
+            source.sendFailure(Component.translatable("delta.command.save.empty"));
+            return 0;
+        }
+        try {
+            BlueprintStore.Saved saved = BlueprintStore.INSTANCE.save(source.getServer(),
+                    name, actor, found.get());
+            DeltaMod.LOGGER.info("Delta blueprint saved (command): actor={} ({}) name={} "
+                    + "storage={} bytes={}", actor, source.getTextName(), saved.name(),
+                    saved.storage(), saved.bytes());
+            source.sendSuccess(() -> Component.translatable("delta.command.save.done",
+                    name, DeltaMessages.number(player, saved.bytes())), false);
+            return 1;
+        } catch (DeltaException e) {
+            DeltaMod.LOGGER.warn("Delta command build failure (save): code={} reason={}",
+                    e.code(), e.getMessage());
+            feedback(source, new Rejection(e.code()));
+            return 0;
+        }
+    }
+
+    /**
+     * {@code /edit load <name>} (#137, §20.7): replace the actor's
+     * clipboard with a saved blueprint. Gate: the import permission (the
+     * same atom {@code /edit}-upload uses — §19.5 table :1493; the console
+     * is the trusted operator channel). The parse enforces the §20.7
+     * hostile limits; the store cap decides acceptance (§21.14
+     * backpressure — the previous clipboard survives a refusal).
+     */
+    private static int load(CommandContext<CommandSourceStack> ctx, String name) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = importDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        ServerPlayer player = playerOf(source);
+        String actor = actorId(source);
+        ClipboardStore.Clipboard clip;
+        try {
+            clip = BlueprintStore.INSTANCE.load(source.getServer(), name);
+        } catch (DeltaException e) {
+            DeltaMod.LOGGER.warn("Delta command build failure (load): code={} reason={}",
+                    e.code(), e.getMessage());
+            feedback(source, new Rejection(e.code()));
+            return 0;
+        }
+        if (clip == null) {
+            DeltaMod.LOGGER.info("Delta load refused (command): actor={} ({}) "
+                    + "reason=unknown-blueprint name={}", actor, source.getTextName(), name);
+            source.sendFailure(Component.translatable("delta.command.load.unknown", name));
+            return 0;
+        }
+        int outcome = ClipboardStore.INSTANCE.put(actor, clip);
+        if (outcome != ClipboardStore.STORED) {
+            logClipboardRejected(source, "load", ErrorCode.E_TOO_LARGE,
+                    "bytes=" + ClipboardStore.sizeOf(clip)
+                            + " cap=" + (outcome == ClipboardStore.NOT_RECORDED_OVER_CAP
+                                    ? "per-player" : "global"));
+            feedback(source, new Rejection(ErrorCode.E_TOO_LARGE));
+            return 0;
+        }
+        long acc = 0L;
+        for (SectionDelta section : clip.patch().sections()) {
+            acc += section.countChanged();
+        }
+        final long cells = acc;
+        DeltaMod.LOGGER.info("Delta blueprint loaded (command): actor={} ({}) name={} "
+                + "blocks={} origin=[{}, {}, {}]", actor, source.getTextName(), name, cells,
+                clip.originX(), clip.originY(), clip.originZ());
+        source.sendSuccess(() -> Component.translatable("delta.command.load.done",
+                name, DeltaMessages.number(player, cells),
+                DeltaMessages.number(player, clip.originX()),
+                DeltaMessages.number(player, clip.originY()),
+                DeltaMessages.number(player, clip.originZ())), false);
+        return 1;
+    }
+
+    /**
+     * The export gate (§19.5 table :1494): {@code /edit save} — the
+     * {@code editor.clipboard.export} node OR operator level; the console
+     * is the trusted operator channel (§19.5), like every other command.
+     */
+    private static Rejection exportDenial(CommandSourceStack source) {
+        ServerPlayer player = playerOf(source);
+        if (player == null) {
+            return null;
+        }
+        return ClipboardUploadHandler.canExport(player) ? null : notPermitted();
+    }
+
+    /**
+     * The import gate (§19.5 table :1493): {@code /edit load} — the same
+     * {@code editor.clipboard.import} atom the upload channel checks
+     * (#136), so the two import surfaces can never drift.
+     */
+    private static Rejection importDenial(CommandSourceStack source) {
+        ServerPlayer player = playerOf(source);
+        if (player == null) {
+            return null;
+        }
+        return ClipboardUploadHandler.canImport(player) ? null : notPermitted();
     }
 
     /**
@@ -563,7 +701,8 @@ public final class EditCommands {
                     capture.originZ(),
                     source.getLevel().dimension().identifier().toString(),
                     System.currentTimeMillis(), actor, ClipboardStore.DATA_VERSION,
-                    capture.referencedMods());
+                    capture.referencedMods(), capture.referencedModVersions(),
+                    capture.blockEntities());
             long size = ClipboardStore.sizeOf(clipboard);
             int outcome = ClipboardStore.INSTANCE.put(actor, clipboard);
             if (outcome == ClipboardStore.STORED) {
@@ -634,7 +773,8 @@ public final class EditCommands {
                     capture.originZ(),
                     source.getLevel().dimension().identifier().toString(),
                     System.currentTimeMillis(), actor, ClipboardStore.DATA_VERSION,
-                    capture.referencedMods());
+                    capture.referencedMods(), capture.referencedModVersions(),
+                    capture.blockEntities());
             long size = ClipboardStore.sizeOf(clipboard);
             int outcome = ClipboardStore.INSTANCE.put(actor, clipboard);
             if (outcome != ClipboardStore.STORED) {
@@ -654,8 +794,11 @@ public final class EditCommands {
             // admin denied it).
             Patch removal = ClipboardTransforms.replaceWith(capture.patch(),
                     ClipboardCapture.AIR);
+            // The removal carries NO blobs: the region goes to air and the
+            // undo step restores the captured contents (§8.1 — the job's
+            // own inverse blobs, not the clipboard's).
             return submitPatch(source, player, removal, List.of(), "delta.command.cut.",
-                    "cut");
+                    "cut", null);
         } catch (DeltaException e) {
             DeltaMod.LOGGER.warn("Delta command build failure (cut): code={} reason={}",
                     e.code(), e.getMessage());
@@ -704,6 +847,14 @@ public final class EditCommands {
                     dest != null ? dest.getX() : 0, dest != null ? dest.getY() : 0,
                     dest != null ? dest.getZ() : 0, dest != null, quarterTurns,
                     mirrorAxis);
+            // §4.5 paste ordering: the captured block-entity blobs ride
+            // the SAME position transform (exact integers); their data
+            // round-trips verbatim.
+            Map<BlockPos, CompoundTag> blobs = ClipboardTransforms.applyBlockEntities(
+                    clip.blockEntities(), clip.originX(), clip.originY(), clip.originZ(),
+                    dest != null ? dest.getX() : 0, dest != null ? dest.getY() : 0,
+                    dest != null ? dest.getZ() : 0, dest != null, quarterTurns,
+                    mirrorAxis);
             // §21.6 orientation re-tabulation — only when a state
             // expectation exists (a Y mirror repositions without MC
             // orientation semantics; the states pass through).
@@ -719,7 +870,7 @@ public final class EditCommands {
                 }
             }
             return submitPatch(source, player, patch, warnings, "delta.command.paste.",
-                    "paste");
+                    "paste", blobs);
         } catch (DeltaException e) {
             // Typed build failure (bounds caps, a descriptor that no longer
             // resolves after mod removal): typed codes only (§22.6).
@@ -751,7 +902,8 @@ public final class EditCommands {
      * @return 1 when submitted, 0 on a typed rejection (already replied)
      */
     private static int submitPatch(CommandSourceStack source, ServerPlayer player, Patch patch,
-            List<OpPipeline.OpWarning> warnings, String keyPrefix, String what) {
+            List<OpPipeline.OpWarning> warnings, String keyPrefix, String what,
+            Map<BlockPos, CompoundTag> forwardBlobs) {
         // CommandSourceStack.getLevel() is the ServerLevel (the same view the
         // fill command passes to worldFacts).
         ServerLevel level = source.getLevel();
@@ -824,7 +976,7 @@ public final class EditCommands {
         boolean submitted = OpPipeline.executePaste(level, patch, warnings, reply,
                 player != null ? player.getUUID() : null, requestId, subject,
                 (key, argument) -> source.sendSuccess(
-                        () -> Component.translatable(key, argument), false));
+                        () -> Component.translatable(key, argument), false), forwardBlobs);
         return submitted ? 1 : 0;
     }
 
