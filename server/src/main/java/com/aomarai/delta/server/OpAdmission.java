@@ -302,6 +302,19 @@ public final class OpAdmission {
     }
 
     /**
+     * Whether the facts place the actor at the admin tier for the §19.5
+     * admin-only rows (#146): queue, metrics, reload and the audit query
+     * are LEVEL-gated — §19.4's node table defines no node for them — so
+     * the gate is "level at or above the configured {@code admin_level}".
+     * The console's facts carry the owners level (§19.5 trusted-operator
+     * channel) and pass; the history row does NOT use this gate (it
+     * resolves through {@link #hasHistoryOthers}, the node's own row).
+     */
+    public static boolean hasAdminTier(PlayerFacts player, PermissionSettings policy) {
+        return player.permissionLevelId() >= policy.adminLevelId();
+    }
+
+    /**
      * Whether the facts bypass the selection-volume cap (§19.4 {@code
      * editor.bypass.limits}, node-table default Admins): the explicit node
      * OR an admin level at or above the configured {@code admin_level}.

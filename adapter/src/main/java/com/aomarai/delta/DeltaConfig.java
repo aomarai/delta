@@ -270,6 +270,35 @@ public final class DeltaConfig {
     public static final ModConfigSpec.BooleanValue PROTECTION_SPAWN_ENABLED;
 
     /**
+     * Audit-file rotation threshold in bytes (§25.3 :2561-2585: "dedicated
+     * log file with rotation and optional retention limits"; #146).
+     * Default 8 MiB — origin: the same magnitude as the upload artifact
+     * cap (a structured record line is a few hundred bytes, so 8 MiB is
+     * tens of thousands of records between rotations). Read at use time
+     * (#47 pattern).
+     */
+    public static final ModConfigSpec.IntValue AUDIT_MAX_FILE_BYTES;
+
+    /**
+     * Audit retention: files kept including the current one (§25.3
+     * "optional retention limits"; #146). Default 5 — origin: 5 × the
+     * 8 MiB default rotation size bounds the audit footprint at ~40 MiB
+     * without a time-based policy (§25.4 "store only identifiers needed";
+     * no telemetry). 1 disables retention (the overflowed file is
+     * dropped). Read at use time.
+     */
+    public static final ModConfigSpec.IntValue AUDIT_MAX_FILES;
+
+    /**
+     * In-memory records kept for the admin audit query (§25.3
+     * "queryable by an admin command"; #146). Default 512 — origin: the
+     * §19.5 query row shows recent records; older ones remain in the
+     * rotated files. Bounds the query ring's memory (each record is one
+     * structured line). Read at use time.
+     */
+    public static final ModConfigSpec.IntValue AUDIT_QUERY_WINDOW;
+
+    /**
      * Config-level entry validation (§26.1: config is validated on load) —
      * non-blank strings; entry grammar is parsed by core's BlockPolicy,
      * whose malformed entries the engine warns-and-skips per op.
@@ -418,6 +447,22 @@ public final class DeltaConfig {
                         + "player holds delta:editor.bypass.regions). The radius follows the "
                         + "server's spawn-protection setting. Off = nothing protected (default).")
                 .define("spawn_enabled", false);
+        builder.pop();
+        // Audit log (§25.3, #146): dedicated rotating file under the
+        // server's logs directory, retention by file count, and an
+        // in-memory ring bounding the admin query output.
+        builder.push("audit");
+        AUDIT_MAX_FILE_BYTES = builder
+                .comment("Rotate the audit file once it exceeds this many bytes (§25.3 rotation).")
+                .defineInRange("max_file_bytes", 8 * 1024 * 1024, 4096, Integer.MAX_VALUE);
+        AUDIT_MAX_FILES = builder
+                .comment("Audit files kept including the current one (§25.3 retention limit); "
+                        + "1 disables retention (the overflowed file is dropped).")
+                .defineInRange("max_files", 5, 1, 64);
+        AUDIT_QUERY_WINDOW = builder
+                .comment("In-memory records kept for the admin audit query (§25.3 "
+                        + "queryability); older records remain in the rotated files.")
+                .defineInRange("query_window", 512, 1, 100000);
         builder.pop();
         SPEC = builder.build();
     }

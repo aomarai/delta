@@ -34,6 +34,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -78,6 +80,7 @@ import net.minecraft.world.level.block.state.properties.RailShape;
 import net.minecraft.world.level.block.state.properties.StairsShape;
 import net.minecraft.world.level.storage.LevelData;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -373,7 +376,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 29;
+    private static final int HALT_PHASE = 32;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -545,6 +548,25 @@ public final class EndToEndHarness {
     private static final String PROTECTED_KEY = "delta.op_rejected.e_protected";
     private static final String PROTECTED_HINT_KEY = "delta.op_hint.e_protected";
 
+    /** #146 admin leg: the fabricated players, target box D and row keys. */
+    private static final UUID ADMIN_TARGET_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-admin-target".getBytes(StandardCharsets.UTF_8));
+    private static final UUID ADMIN_NODE_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-admin-node".getBytes(StandardCharsets.UTF_8));
+    private static final UUID ADMIN_DENY_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-admin-deny".getBytes(StandardCharsets.UTF_8));
+    /** Box D: 4×4×4 fresh cells in the (17, 16) column the prior legs ticketed. */
+    private static final BlockPos ADMIN_TARGET_MIN = new BlockPos(280, -59, 256);
+    private static final int ADMIN_SPAN = 3;
+    private static final String ADMIN_TARGET_FILL_COMMAND =
+            "edit fill 280 -59 256 283 -56 259 minecraft:gold_block";
+    private static final String ADMIN_QUEUE_EMPTY_KEY = "delta.command.admin.queue.empty";
+    private static final String ADMIN_METRICS_THROUGHPUT_KEY =
+            "delta.command.admin.metrics.throughput";
+    private static final String ADMIN_AUDIT_ENTRY_KEY = "delta.command.admin.audit.entry";
+    private static final String ADMIN_HISTORY_ENTRY_KEY = "delta.command.admin.history.entry";
+    private static final String ADMIN_HISTORY_EMPTY_KEY = "delta.command.admin.history.empty";
+
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
      * Permission.Atom} is a record — structural equals, so the atoms
@@ -570,6 +592,9 @@ public final class EndToEndHarness {
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.bypass.limits"));
     private static final Permission EDITOR_BYPASS_REGIONS_ATOM = Permission.Atom.create(
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.bypass.regions"));
+    /** #146 history row: the editor.history.others node (EditorNodes.HISTORY_OTHERS). */
+    private static final Permission EDITOR_HISTORY_OTHERS_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.history.others"));
 
     /**
      * The base §19.4 nodes (#62): use, survival, history.undo — the set
@@ -634,11 +659,24 @@ public final class EndToEndHarness {
         }
     };
 
+    /**
+     * #146 admin history row: base nodes + the history.others node. No
+     * op level (the fabricated player is level 0), so the node grant
+     * alone carries the inspect row — the §19.4 node path.
+     */
+    private static final PermissionSet ADMIN_HISTORY_PERMISSIONS = new PermissionSet() {
+        @Override
+        public boolean hasPermission(Permission permission) {
+            return BASE_NODE_PERMISSIONS.hasPermission(permission)
+                    || permission.equals(EDITOR_HISTORY_OTHERS_ATOM);
+        }
+    };
+
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–28 await drain + verify + next
-     * dispatch, 29 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–31 await drain + verify + next
+     * dispatch, 32 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -712,6 +750,18 @@ public final class EndToEndHarness {
     private boolean spawnDenyMessage;
     private boolean spawnDenyHint;
     private boolean spawnBypassOk;
+    /** #146 admin-leg proof fields: comma-joined into the OK line's admin token. */
+    private boolean adminQueueOk;
+    private boolean adminMetricsOk;
+    private boolean adminAuditOk;
+    private boolean adminReloadOk;
+    private boolean adminHistoryOk;
+    private boolean adminUndoSubmitted;
+    private boolean adminUndoOk;
+    private boolean adminPurgeOk;
+    private boolean adminNodeOk;
+    private boolean adminDenyOk;
+    private boolean adminFileOk;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -743,6 +793,8 @@ public final class EndToEndHarness {
     private ServerPlayer undoPlayer;
     /** Pre-dispatch world state of the refused leg's box, keyed by position. */
     private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
+    /** Pre-dispatch world state of the admin target's box D, keyed by position. */
+    private final Map<BlockPos, BlockState> adminTargetSnapshot = new HashMap<>();
     /** Pre-fill world state of the undo box (fixtures included), keyed by position. */
     private final Map<BlockPos, BlockState> undoSnapshot = new HashMap<>();
     /**
@@ -957,6 +1009,25 @@ public final class EndToEndHarness {
             case 28 -> {
                 if (!drained("protection bypass fill job")) return;
                 verifyProtectionLeg();
+                // #146: the admin leg starts here — the target player's
+                // fill is what phase 29 drains; everything after it is
+                // synchronous except the undo submission (phase 30) and
+                // the second target fill (phase 31).
+                phase = ok && startAdminTargetLeg() ? 29 : HALT_PHASE;
+            }
+            case 29 -> {
+                if (!drained("admin target fill job")) return;
+                runAdminLegs();
+                phase = 30;
+            }
+            case 30 -> {
+                if (!drained("admin undo job")) return;
+                verifyAdminUndoLeg();
+                phase = ok && startAdminSecondFill() ? 31 : HALT_PHASE;
+            }
+            case 31 -> {
+                if (!drained("admin target second fill job")) return;
+                verifyAdminPurgeLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -974,7 +1045,7 @@ public final class EndToEndHarness {
                      + "upload={} uploadPaste={} uploadHostile={} "
                      + "blueprint={} blueprintBe={} "
                      + "toolDeny={},{} toolGrant={} capControl={},{} bypass={} "
-                     + "spawnDeny={},{} spawnBypass={}",
+                     + "spawnDeny={},{} spawnBypass={} admin={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -1006,7 +1077,8 @@ public final class EndToEndHarness {
                             bypassOk ? "bypassed" : "missing",
                             spawnDenyMessage ? "message" : "missing",
                             spawnDenyHint ? "hint" : "missing",
-                            spawnBypassOk ? "bypassed" : "missing");
+                            spawnBypassOk ? "bypassed" : "missing",
+                            adminProof());
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -2788,6 +2860,286 @@ public final class EndToEndHarness {
     }
 
     /**
+     * Phase 28 tail: the #146 admin leg's target — a fresh node player
+     * fills box D (4×4×4 gold), recording one history entry under its
+     * UUID. The dispatch is synchronous (rc=1 submits the job); phase
+     * 29 drains it and runs the admin rows. Same chunk column, same
+     * ticket discipline as every prior leg.
+     */
+    private boolean startAdminTargetLeg() {
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(TOOL_CHUNK2_X, TOOL_CHUNK2_Z), 0);
+        level.getChunk(TOOL_CHUNK2_X, TOOL_CHUNK2_Z);
+        adminTargetSnapshot.clear();
+        for (int x = 0; x <= ADMIN_SPAN; x++) {
+            for (int y = 0; y <= ADMIN_SPAN; y++) {
+                for (int z = 0; z <= ADMIN_SPAN; z++) {
+                    BlockPos pos = ADMIN_TARGET_MIN.offset(x, y, z);
+                    adminTargetSnapshot.put(pos, level.getBlockState(pos));
+                }
+            }
+        }
+        ServerPlayer target;
+        try {
+            target = new NodePlayer(server, level, ADMIN_TARGET_UUID, "DeltaE2EAdminTarget");
+        } catch (RuntimeException e) {
+            fail("admin target player fabrication: " + e);
+            return false;
+        }
+        // Fresh capture source per dispatch: each leg's assertions must
+        // see only its own keys (the sweep-harness lesson).
+        CapturingSource source = new CapturingSource(server, level, target,
+                "DeltaE2EAdminTarget");
+        int rc;
+        try {
+            rc = server.getCommands().getDispatcher()
+                    .execute(ADMIN_TARGET_FILL_COMMAND, source);
+        } catch (CommandSyntaxException e) {
+            fail("admin target dispatch: " + e);
+            return false;
+        }
+        if (rc != 1) {
+            fail("admin target fill rc=" + rc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 29: the #146 admin rows — console first (§19.5 trusted
+     * operator channel: CONSOLE_FACTS passes the admin tier), then the
+     * history rows over the target's UUID: inspect, the node-path pass,
+     * the level-0 deny, and finally the undo submission (phase 30
+     * drains its job, phase 31 proves the purge). A fresh capture
+     * source per dispatch — the negative assertions (deny, purge) must
+     * not see earlier legs' keys.
+     */
+    private void runAdminLegs() {
+        CapturingSource queueSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminQueue");
+        adminQueueOk = dispatchAdmin("edit admin queue", queueSource) == 1
+                && queueSource.sawKey(ADMIN_QUEUE_EMPTY_KEY);
+        if (!adminQueueOk) {
+            fail("admin queue leg: empty-key missing");
+        }
+        CapturingSource metricsSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminMetrics");
+        adminMetricsOk = dispatchAdmin("edit admin metrics", metricsSource) == 1
+                && metricsSource.sawKey(ADMIN_METRICS_THROUGHPUT_KEY);
+        if (!adminMetricsOk) {
+            fail("admin metrics leg: throughput line missing");
+        }
+        CapturingSource auditSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminAudit");
+        adminAuditOk = dispatchAdmin("edit admin audit 20", auditSource) == 1
+                && auditSource.sawKey(ADMIN_AUDIT_ENTRY_KEY);
+        if (!adminAuditOk) {
+            fail("admin audit leg: ring query returned no entries");
+        }
+        adminReloadOk = adminReloadLeg();
+        String target = ADMIN_TARGET_UUID.toString();
+        CapturingSource inspectSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminInspect");
+        adminHistoryOk = dispatchAdmin("edit admin history " + target, inspectSource) == 1
+                && inspectSource.sawKey(ADMIN_HISTORY_ENTRY_KEY);
+        if (!adminHistoryOk) {
+            fail("admin history inspect leg: entry line missing");
+        }
+        ServerPlayer nodePlayer;
+        try {
+            nodePlayer = new NodePlayer(server, level, ADMIN_NODE_UUID, "DeltaE2EAdminNode",
+                    ADMIN_HISTORY_PERMISSIONS);
+        } catch (RuntimeException e) {
+            fail("admin node player fabrication: " + e);
+            return;
+        }
+        CapturingSource nodeSource = new CapturingSource(server, level, nodePlayer,
+                "DeltaE2EAdminNode");
+        adminNodeOk = dispatchAdmin("edit admin history " + target, nodeSource) == 1
+                && nodeSource.sawKey(ADMIN_HISTORY_ENTRY_KEY);
+        if (!adminNodeOk) {
+            fail("admin node leg: the history.others node did not carry the row");
+        }
+        ServerPlayer denyPlayer;
+        try {
+            denyPlayer = new NodePlayer(server, level, ADMIN_DENY_UUID, "DeltaE2EAdminDeny");
+        } catch (RuntimeException e) {
+            fail("admin deny player fabrication: " + e);
+            return;
+        }
+        CapturingSource denySource = new CapturingSource(server, level, denyPlayer,
+                "DeltaE2EAdminDeny");
+        CapturingSource denyQueueSource = new CapturingSource(server, level, denyPlayer,
+                "DeltaE2EAdminDenyQueue");
+        adminDenyOk = dispatchAdmin("edit admin history " + target, denySource) == 0
+                && denySource.sawKey(REFUSED_KEY) && denySource.sawKey(REFUSAL_HINT_KEY)
+                && dispatchAdmin("edit admin queue", denyQueueSource) == 0
+                && denyQueueSource.sawKey(REFUSED_KEY);
+        if (!adminDenyOk) {
+            fail("admin deny leg: the level-0 player was not refused");
+        }
+        CapturingSource undoSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminUndo");
+        adminUndoSubmitted = dispatchAdmin("edit admin history " + target + " undo 1",
+                undoSource) == 1;
+        if (!adminUndoSubmitted) {
+            fail("admin undo leg: submission rc != 1");
+        }
+    }
+
+    /**
+     * The reload leg: flip requests_per_second on disk (5 → 7), reload
+     * through the admin row, assert the running config took it, then
+     * restore the file and reload again — the baseline must be back
+     * for every later leg (#144 cap-leg discipline: no mutation
+     * outlives its leg).
+     */
+    private boolean adminReloadLeg() {
+        Path configFile = FMLPaths.CONFIGDIR.get().resolve(DeltaMod.DELTA_COMMON_CONFIG_FILE);
+        byte[] original;
+        try {
+            original = Files.readAllBytes(configFile);
+        } catch (IOException e) {
+            fail("admin reload leg: config unreadable: " + e);
+            return false;
+        }
+        String content = new String(original, StandardCharsets.UTF_8);
+        if (!content.contains("requests_per_second = 5")) {
+            fail("admin reload leg: baseline drift (no 'requests_per_second = 5')");
+            return false;
+        }
+        try {
+            Files.writeString(configFile, content.replace("requests_per_second = 5",
+                    "requests_per_second = 7"), StandardCharsets.UTF_8);
+            int rc = dispatchAdmin("edit admin reload", new CapturingSource(server, level, null,
+                    "DeltaE2EAdminReload"));
+            boolean applied = rc == 1 && DeltaConfig.REQUESTS_PER_SECOND.getAsInt() == 7;
+            // Malformed file: the parse must fail BEFORE anything touches
+            // the running config — the applied 7 stands, rc 0 (#146).
+            Files.writeString(configFile, "[general\nrequests_per_second = = 7\n",
+                    StandardCharsets.UTF_8);
+            int badRc = dispatchAdmin("edit admin reload", new CapturingSource(server, level,
+                    null, "DeltaE2EAdminReloadBad"));
+            boolean badStood = badRc == 0 && DeltaConfig.REQUESTS_PER_SECOND.getAsInt() == 7;
+            Files.write(configFile, original);
+            int restoreRc = dispatchAdmin("edit admin reload",
+                    new CapturingSource(server, level, null, "DeltaE2EAdminReloadRestore"));
+            boolean restored = restoreRc == 1 && DeltaConfig.REQUESTS_PER_SECOND.getAsInt() == 5;
+            if (!applied || !badStood || !restored) {
+                fail("admin reload leg: applied=" + applied + " badStood=" + badStood
+                        + " restored=" + restored);
+            }
+            return applied && badStood && restored;
+        } catch (IOException e) {
+            fail("admin reload leg: " + e);
+            return false;
+        }
+    }
+
+    /** Dispatches one admin command; a syntax exception records the failure, returns -1. */
+    private int dispatchAdmin(String command, CapturingSource source) {
+        try {
+            return server.getCommands().getDispatcher().execute(command, source);
+        } catch (CommandSyntaxException e) {
+            fail("admin dispatch '" + command + "': " + e);
+            return -1;
+        }
+    }
+
+    /**
+     * Phase 30: the admin undo landed — box D is exactly as the target
+     * player left it before the fill (restored through the §8.3
+     * conflict-free path), and the history entry was consumed at
+     * acceptance. The target then fills again: the purge leg needs a
+     * fresh entry to prove §25.4's history half removes something.
+     */
+    private void verifyAdminUndoLeg() {
+        int unrestored = 0;
+        for (Map.Entry<BlockPos, BlockState> entry : adminTargetSnapshot.entrySet()) {
+            if (!level.getBlockState(entry.getKey()).equals(entry.getValue())) {
+                unrestored++;
+            }
+        }
+        adminUndoOk = adminUndoSubmitted && unrestored == 0;
+        if (!adminUndoOk) {
+            fail("admin undo leg: submitted=" + adminUndoSubmitted
+                    + " unrestored=" + unrestored);
+        }
+    }
+
+    /** The second target fill of phase 30's tail — one fresh history entry. */
+    private boolean startAdminSecondFill() {
+        ServerPlayer target;
+        try {
+            target = new NodePlayer(server, level, ADMIN_TARGET_UUID, "DeltaE2EAdminTarget");
+        } catch (RuntimeException e) {
+            fail("admin second-fill player fabrication: " + e);
+            return false;
+        }
+        CapturingSource source = new CapturingSource(server, level, target,
+                "DeltaE2EAdminTarget");
+        int rc;
+        try {
+            rc = server.getCommands().getDispatcher()
+                    .execute(ADMIN_TARGET_FILL_COMMAND, source);
+        } catch (CommandSyntaxException e) {
+            fail("admin second-fill dispatch: " + e);
+            return false;
+        }
+        if (rc != 1) {
+            fail("admin second fill rc=" + rc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 31: the purge leg (§25.4) — inspect shows the target one
+     * entry, purge removes history AND audit records in one action,
+     * inspect answers the empty key, the ring query no longer shows
+     * the target's records, and the audit FILE on disk carries none
+     * either (the purge rewrites the rotation family). Other actors'
+     * records survive: the file exists and is non-empty.
+     */
+    private void verifyAdminPurgeLeg() {
+        String target = ADMIN_TARGET_UUID.toString();
+        String marker = "actor=" + target + " (";
+        CapturingSource inspectSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminInspectBefore");
+        boolean entryKey = dispatchAdmin("edit admin history " + target, inspectSource) == 1
+                && inspectSource.sawKey(ADMIN_HISTORY_ENTRY_KEY);
+        CapturingSource purgeSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminPurge");
+        boolean purgeRc = dispatchAdmin("edit admin history " + target + " purge",
+                purgeSource) == 1;
+        CapturingSource afterSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminInspectAfter");
+        boolean emptyKey = dispatchAdmin("edit admin history " + target, afterSource) == 1
+                && afterSource.sawKey(ADMIN_HISTORY_EMPTY_KEY);
+        CapturingSource auditSource = new CapturingSource(server, level, null,
+                "DeltaE2EAdminAuditAfter");
+        int auditRc = dispatchAdmin("edit admin audit 200", auditSource);
+        boolean auditClean = auditRc == 1 && !auditSource.sawKey(marker);
+        adminPurgeOk = entryKey && purgeRc && emptyKey && auditClean;
+        if (!adminPurgeOk) {
+            fail("admin purge leg: entryKey=" + entryKey + " purgeRc=" + purgeRc
+                    + " emptyKey=" + emptyKey + " auditClean=" + auditClean);
+        }
+        Path auditFile = FMLPaths.GAMEDIR.get().resolve("logs").resolve("delta-audit.log");
+        try {
+            adminFileOk = Files.exists(auditFile) && Files.size(auditFile) > 0
+                    && !Files.readString(auditFile, StandardCharsets.UTF_8).contains(marker);
+        } catch (IOException e) {
+            adminFileOk = false;
+            fail("admin audit file leg: " + e);
+            return;
+        }
+        if (!adminFileOk) {
+            fail("admin audit file leg: missing, empty, or leaked the target marker");
+        }
+    }
+
+    /**
      * The synthetic internal artifact (§20.3 patch in a §20.7 envelope):
      * a 2×2×2 dirt box at the upload origin, everything else KEEP. The
      * data version is 1, one below the store's (package-private v2): the
@@ -2983,6 +3335,28 @@ public final class EndToEndHarness {
             failure = detail;
         }
         ok = false;
+    }
+
+    /**
+     * The #146 admin proof token: one comma-joined piece per row —
+     * the row's name on success, {@code name=FAIL} otherwise, so a
+     * regression names itself on the OK/FAIL line.
+     */
+    private String adminProof() {
+        return adminPiece(adminQueueOk, "queue") + ","
+                + adminPiece(adminMetricsOk, "metrics") + ","
+                + adminPiece(adminAuditOk, "audit") + ","
+                + adminPiece(adminReloadOk, "reload") + ","
+                + adminPiece(adminHistoryOk, "history") + ","
+                + adminPiece(adminUndoOk, "undo") + ","
+                + adminPiece(adminPurgeOk, "purge") + ","
+                + adminPiece(adminNodeOk, "node") + ","
+                + adminPiece(adminDenyOk, "deny") + ","
+                + adminPiece(adminFileOk, "file");
+    }
+
+    private static String adminPiece(boolean ok, String name) {
+        return ok ? name : name + "=FAIL";
     }
 
     /**
