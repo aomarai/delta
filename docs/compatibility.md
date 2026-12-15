@@ -30,6 +30,22 @@ sweep must not miss:
 *(empty — this list is fed by the sweep report and its deduplicated
 issues; nothing is known incompatible today.)*
 
+## Claim/protection matrix (§17.8)
+
+Delta refuses mutating edits into protected regions through one SPI
+(`ProtectionProvider`, registered per dimension) — three categories
+resolve:
+
+| Category | Mechanism | Status | Evidence |
+| --- | --- | --- | --- |
+| Protected spawn | built-in `SpawnProtectionAdapter`, config-gated (`protection.spawn_enabled`, default off) | **supported** | #145 unit lane (7 tests: boundary/straddle/negative coords); E2E `spawnDeny`/`spawnBypass` legs |
+| Mod claims | `DeltaClaims.register(Identifier, ProtectionProvider)` — any-true composition in registration order | **supported** | #147 fake-claim-mod leg (E2E `claim=` token: deny → bypass → audit flag → rows → purge); the author guide is `docs/claim-mod-authors.md` |
+| Fake-player regions | no vanilla/NeoForge API models them — the SPI IS the mechanism | **mechanism landed** | #145 registry + #147 leg prove the path; claim systems materializing claims via fake players register here |
+
+Validation against a REAL claim mod is deliberately not a CI dependency
+(README decision 6: heavy, version-locked); the manual procedure lives in
+`docs/claim-mod-authors.md`, with a nightly lane as the candidate home.
+
 ## Report contract
 
 - **Local run:** `DELTA_DEV_SYNTHETIC_REGISTRY=1 DELTA_DEV_REGISTRY_SWEEP=1
@@ -45,5 +61,4 @@ issues; nothing is known incompatible today.)*
 
 - **Checks 1-3** (block index, icon fallbacks, property editor) —
   UI2-gated (§33.15); the icon pipeline does not exist yet.
-- **Claim/protection matrix** (§17.8) — M8.
 - **Real modpack matrix** — decision 2026-12-13 (see above).
