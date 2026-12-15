@@ -64,7 +64,7 @@ import net.minecraft.world.level.block.state.BlockState;
  * fails, or is dropped because the server session ended (#60). Server
  * thread only (§AGENTS.md).
  */
-final class OpJob {
+public final class OpJob {
 
     /**
      * One written position with its pre-write state — input to the client
@@ -446,7 +446,8 @@ final class OpJob {
             BlockDescriptor targetDescriptor = null;
             CompoundTag blob = null;
             if (capture != null) {
-                // Snapshots BEFORE the write: the flags-0 setBlock path
+                // Snapshots BEFORE the write — §4.5 ordering (capture →
+                // write → restore → record): the flags-0 setBlock path
                 // removes the old block entity (§8.1 blobs).
                 oldDescriptor = descriptorOfCached(before);
                 targetDescriptor = descriptorOfCached(target);
@@ -457,14 +458,12 @@ final class OpJob {
             if (restoreBlobs != null) {
                 // Undo (#61, §8.1 blobs): the position's captured contents
                 // go back with it — the write path removed the stale entity.
-                // A failed blob restore is logged, never fatal: the state
-                // write is committed and must still reach clients through
-                // the per-tick fix-up (#61 review).
-                try {
-                    restoreBlockEntity(pos, target, restoreBlobs.get(pos));
-                } catch (RuntimeException e) {
+                // A failed blob restore is reported, never fatal (§33.11):
+                // the state write is committed and must still reach clients
+                // through the per-tick fix-up (#61 review).
+                if (!restoreBlob(level, pos, target, restoreBlobs.get(pos))) {
                     DeltaMod.LOGGER.error("Delta undo blob restore failed: requestId={} pos={}",
-                            requestId, pos, e);
+                            requestId, pos);
                 }
             }
             if (capture != null) {
@@ -492,19 +491,33 @@ final class OpJob {
     /**
      * Writes a captured block-entity blob back at a restored position
      * (#61, §8.1 blobs): undo makes the world exactly what the capture
-     * saw, contents included (§12 M3 exit). The blob is copied — loading
-     * can consume tag material, and the stored capture stays read-only by
-     * contract — and an unresolvable entity type leaves the position at
-     * the restored block state. The per-tick §4.3 fix-up pass carries the
-     * client view of both the state and the entity.
+     * saw, contents included (§12 M3 exit). Returns false when the blob
+     * is present but cannot be restored — an unresolvable entity type
+     * (§33.11: a mod removed between capture and restore) leaves the
+     * position at the restored block state, and the caller reports the
+     * failure. The blob is copied — loading can consume tag material,
+     * and the stored capture stays read-only by contract. Public static
+     * so the E2E harness can probe the unresolvable-type path directly
+     * (#124). The per-tick §4.3 fix-up pass carries the client view of
+     * both the state and the entity.
      */
-    private void restoreBlockEntity(BlockPos pos, BlockState target, CompoundTag blob) {
+    public static boolean restoreBlob(Level level, BlockPos pos, BlockState target,
+            CompoundTag blob) {
         if (blob == null) {
-            return;
+            return true;
         }
-        BlockEntity be = BlockEntity.loadStatic(pos, target, blob.copy(), level.registryAccess());
-        if (be != null) {
+        try {
+            BlockEntity be = BlockEntity.loadStatic(pos, target, blob.copy(),
+                    level.registryAccess());
+            if (be == null) {
+                return false;
+            }
             level.setBlockEntity(be);
+            return true;
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.warn("Delta undo blob restore: entity type unresolvable at {}",
+                    pos, e);
+            return false;
         }
     }
 

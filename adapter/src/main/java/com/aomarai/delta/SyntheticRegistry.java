@@ -1,0 +1,60 @@
+package com.aomarai.delta;
+
+import java.util.Set;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.registries.DeferredBlock;
+import net.neoforged.neoforge.registries.DeferredHolder;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+/**
+ * Synthetic dev registry (#124, §33.15): registers one modded-style block
+ * with a custom-data block entity, so the representative block-entity set
+ * under round-trip proof (§12 M6) covers arbitrary mod payloads, not just
+ * vanilla schemas.
+ *
+ * <p>Registration is gated on a dev-run environment variable — production
+ * registries stay untouched and the class is never even loaded outside dev
+ * runs. {@code DELTA_DEV_E2E=1} (the headless proof run) and
+ * {@code DELTA_DEV_SYNTHETIC_REGISTRY=1} (registry-sweep runs, #127) both
+ * enable it.</p>
+ */
+public final class SyntheticRegistry {
+
+    /** Registry id shared by the synthetic block and its entity type. */
+    public static final String ID = "synthetic_container";
+
+    // The Blocks helper wires each Properties with its registry id before
+    // construction (the 1.21.11 drop/loot defaults resolve against it) —
+    // the generic DeferredRegister path does not, and the block
+    // constructor NPEs ("Block id not set").
+    private static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(
+            DeltaMod.MODID);
+    private static final DeferredRegister<BlockEntityType<?>> BLOCK_ENTITIES = DeferredRegister
+            .create(Registries.BLOCK_ENTITY_TYPE, DeltaMod.MODID);
+
+    /** The synthetic block; its state materialises the entity on placement. */
+    public static final DeferredBlock<SyntheticContainerBlock> SYNTHETIC_CONTAINER = BLOCKS
+            .register(ID, SyntheticContainerBlock::new);
+
+    /** The entity type — valid for the synthetic block only. */
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<SyntheticContainerBlockEntity>> SYNTHETIC_BE_TYPE = BLOCK_ENTITIES
+            .register(ID, () -> new BlockEntityType<>(SyntheticContainerBlockEntity::new,
+                    Set.of(SYNTHETIC_CONTAINER.get())));
+
+    private SyntheticRegistry() {
+    }
+
+    /** True when the dev-run environment asks for the synthetic registry. */
+    public static boolean enabled() {
+        return System.getenv("DELTA_DEV_E2E") != null
+                || System.getenv("DELTA_DEV_SYNTHETIC_REGISTRY") != null;
+    }
+
+    /** Subscribes both registries to the mod event bus (gated by the caller). */
+    public static void register(IEventBus modEventBus) {
+        BLOCKS.register(modEventBus);
+        BLOCK_ENTITIES.register(modEventBus);
+    }
+}
