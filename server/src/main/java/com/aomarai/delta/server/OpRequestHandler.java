@@ -45,13 +45,6 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
  */
 public final class OpRequestHandler {
 
-    /**
-     * M2 has no claim system: nothing is protected until M8 lands the
-     * claim adapters behind this seam (§19.4). Admission already consumes
-     * the answer, so swapping the provider is a one-line change.
-     */
-    private static final ProtectionProvider PROTECTION = ProtectionProvider.ALLOW_ALL;
-
     private OpRequestHandler() {}
 
     public static void handle(C2SOpRequest payload, IPayloadContext context) {
@@ -205,8 +198,8 @@ public final class OpRequestHandler {
     /**
      * World geometry facts for a selection. {@code player} is null for the
      * console (§19.5: all commands work from the server console): claim
-     * providers are player-scoped (§19.4, M8), so console selections are
-     * never region-protected here — the M2 provider answers false anyway.
+     * providers are player-scoped (§19.4, #145), so console selections are
+     * never region-protected here.
      */
     static WorldFacts worldFacts(ServerLevel level, Selection selection, ServerPlayer player) {
         DimensionType dimension = level.dimensionType();
@@ -220,8 +213,11 @@ public final class OpRequestHandler {
                 (double) selection.maxX() + 1.0, (double) selection.maxY() + 1.0,
                 (double) selection.maxZ() + 1.0);
         boolean withinWorldBorder = level.getWorldBorder().isWithinBounds(box);
+        // #145: the per-dimension composed provider (registered claim
+        // adapters + the config-gated built-in spawn adapter) — cached
+        // per dimension, zero per-request allocation (L74).
         boolean regionProtected = player != null
-                && PROTECTION.isRegionProtected(player, level, selection);
+                && DeltaClaims.providerFor(level).isRegionProtected(player, level, selection);
         return new WorldFacts(minBuildHeight, maxBuildHeight, withinWorldBorder, regionProtected);
     }
 

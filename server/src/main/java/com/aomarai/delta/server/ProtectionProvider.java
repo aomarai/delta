@@ -6,10 +6,10 @@ import net.minecraft.server.level.ServerPlayer;
 
 /**
  * Whether a selection intersects a protected region (§19.4, §22.6
- * {@code E_PROTECTED}). M2 has no claim system: the only implementation is
- * {@link #ALLOW_ALL}. M8 lands the claim adapters (protected spawn,
- * fake-player regions, mod claims) behind this seam, and #47 makes the
- * provider pluggable per world.
+ * {@code E_PROTECTED}). Landed in M8 (#145): the built-in
+ * {@link SpawnProtectionAdapter} (config-gated) and the mod-claim
+ * registry {@link DeltaClaims} compose behind this seam. #47 makes the
+ * provider pluggable per world (registration is per dimension).
  *
  * <p>Implementations must be cheap and side-effect free — admission calls
  * them per request, and the answer feeds a typed rejection (§22.6), never
@@ -18,8 +18,10 @@ import net.minecraft.server.level.ServerPlayer;
 public interface ProtectionProvider {
 
     /**
-     * The M2 default: nothing is protected until the claim system lands
-     * (§19.4, M8).
+     * The default semantics: nothing is protected until an admin enables
+     * the built-in adapter or a claim mod registers (#145, §19.4).
+     * {@link DeltaClaims} composes to exactly this behavior while the
+     * spawn gate is off and no adapters are registered.
      */
     ProtectionProvider ALLOW_ALL = new ProtectionProvider() {
         @Override
