@@ -3,6 +3,7 @@ package com.aomarai.delta.server.dev;
 import com.aomarai.delta.BlockStateResolver;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.BlockReference;
 import com.aomarai.delta.core.Determinism;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
@@ -21,6 +22,7 @@ import com.aomarai.delta.server.ServerOperations;
 import com.aomarai.delta.server.SimpleOperationRegistry;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerLevel;
@@ -61,6 +63,14 @@ import org.slf4j.Logger;
  *       a test-double type id registered NON_DETERMINISTIC in a
  *       harness-local registry: even diverging digests stay APPROXIMATE —
  *       a marked op is never compared.</li>
+ *   <li><b>reference kinds</b> — one leg per §33.4 kind (exact,
+ *       constrained, tag, namespace mask; §33.15 check 6: "resolves
+ *       correctly through every reference kind (exact, constrained, tag,
+ *       namespace mask)"): the member set must be deterministic (two
+ *       resolutions equal — §21.9), sorted by game string, and of the
+ *       expected size; the first member then fills through the real
+ *       pipeline with a MATCH verdict — §6.5 agreement for every kind
+ *       (#128).</li>
  * </ol>
  *
  * <p>The real client runtime consumption lands with client-driven ops (the
@@ -97,6 +107,35 @@ public final class AgreementHarness {
     private static final int B_MAX_Y = -56;
     private static final int B_MAX_Z = 115;
 
+    /** Reference-leg boxes C-F (#128), inclusive: 64 positions each, all in chunk column (7, 7). */
+    private static final int C_MIN_X = 116;
+    private static final int C_MIN_Y = -59;
+    private static final int C_MIN_Z = 116;
+    private static final int C_MAX_X = 119;
+    private static final int C_MAX_Y = -56;
+    private static final int C_MAX_Z = 119;
+
+    private static final int D_MIN_X = 120;
+    private static final int D_MIN_Y = -59;
+    private static final int D_MIN_Z = 116;
+    private static final int D_MAX_X = 123;
+    private static final int D_MAX_Y = -56;
+    private static final int D_MAX_Z = 119;
+
+    private static final int E_MIN_X = 124;
+    private static final int E_MIN_Y = -59;
+    private static final int E_MIN_Z = 116;
+    private static final int E_MAX_X = 127;
+    private static final int E_MAX_Y = -56;
+    private static final int E_MAX_Z = 119;
+
+    private static final int F_MIN_X = 120;
+    private static final int F_MIN_Y = -59;
+    private static final int F_MIN_Z = 120;
+    private static final int F_MAX_X = 123;
+    private static final int F_MAX_Y = -56;
+    private static final int F_MAX_Z = 123;
+
     private static final int EXPECTED_BLOCKS = 64;
 
     /** Leg 1 runs unseeded (the command channel's seed, 0); leg 2 carries an op seed (§5.3). */
@@ -107,6 +146,26 @@ public final class AgreementHarness {
     private static final long REQUEST_SEEDED = 2L;
     private static final long REQUEST_UNKNOWN_PREVIEW = 3L;
     private static final long REQUEST_NONDETERMINISTIC = 4L;
+    private static final long REQUEST_REF_EXACT = 5L;
+    private static final long REQUEST_REF_CONSTRAINED = 6L;
+    private static final long REQUEST_REF_TAG = 7L;
+    private static final long REQUEST_REF_MASK = 8L;
+
+    /**
+     * Reference-kind leg targets (§33.4 / §33.15 check 6 — every kind).
+     * The constrained reference expects exactly 5 members: 1.21.11
+     * oak_stairs shapes are straight, inner_left, inner_right,
+     * outer_left, outer_right (version-pinned to NeoForge 21.11.48 —
+     * facing/half/waterlogged are fixed, shape is the wildcard). The tag
+     * leg asserts only non-empty (tag membership may drift across game
+     * versions); the mask leg asserts non-empty (whole-namespace
+     * enumeration is heavy but one-time).
+     */
+    private static final String REFERENCE_EXACT = "minecraft:gold_block";
+    private static final String REFERENCE_CONSTRAINED =
+            "minecraft:oak_stairs[facing=north,half=bottom,shape=*,waterlogged=false]";
+    private static final String REFERENCE_TAG = "#minecraft:planks";
+    private static final String REFERENCE_MASK = "minecraft:*";
 
     /** Test-double type id for the marking path (§6 :693): ASCII "TEST". */
     private static final int TEST_TYPE_ID = 0x54455354;
@@ -114,17 +173,40 @@ public final class AgreementHarness {
     /** Tick budget to wait for a terminal reply before declaring failure. */
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
+    /** Halt phase: logs the OK/FAIL summary line, then halts. */
+    private static final int HALT_PHASE = 13;
+
     private ServerLevel level;
-    /** 0 submit leg 1, 1 await+evaluate leg 1, 2 submit leg 2, 3 await+evaluate leg 2, 4 synthetic legs, 5 halt. */
+
+    /**
+     * Phase machine: 0 submit leg 1, 1 await+evaluate leg 1, 2 submit
+     * leg 2, 3 await+evaluate leg 2, 4 submit exact-reference leg, 5
+     * evaluate it, 6 submit constrained-reference leg, 7 evaluate it, 8
+     * submit tag-reference leg, 9 evaluate it, 10 submit
+     * namespace-mask leg, 11 evaluate it, 12 synthetic legs, 13 halt.
+     */
     private int phase;
     private int waitTicks;
     private boolean ok = true;
     private String failure;
     private final List<CustomPacketPayload> leg1Replies = new ArrayList<>();
     private final List<CustomPacketPayload> leg2Replies = new ArrayList<>();
+    private final List<CustomPacketPayload> refExactReplies = new ArrayList<>();
+    private final List<CustomPacketPayload> refConstrainedReplies = new ArrayList<>();
+    private final List<CustomPacketPayload> refTagReplies = new ArrayList<>();
+    private final List<CustomPacketPayload> refMaskReplies = new ArrayList<>();
     private final Counters counters = new Counters();
     /** Leg 2's committed digest — leg 3 proves partial classification against a real hash. */
     private String lastServerHash;
+    /**
+     * Reference-leg fill targets: resolved (and checked) in the submit
+     * phase, consumed by the evaluate phase — member[0] of each
+     * reference's sorted member set.
+     */
+    private BlockDescriptor refExactTarget;
+    private BlockDescriptor refConstrainedTarget;
+    private BlockDescriptor refTagTarget;
+    private BlockDescriptor refMaskTarget;
     /** Harness-local registry for the non-deterministic test double (#109 marking path). */
     private final SimpleOperationRegistry doubleRegistry = new SimpleOperationRegistry();
 
@@ -139,10 +221,11 @@ public final class AgreementHarness {
         switch (phase) {
             case 0 -> {
                 // Synchronous chunk loads: both legs' columns ((6, 6) and
-                // (7, 7)) must be FULL before the jobs dispatch.
+                // (7, 7)) must be FULL before the jobs dispatch — the
+                // reference-leg boxes C-F all sit inside column (7, 7).
                 level.getChunk(A_MIN_X >> 4, A_MIN_Z >> 4);
                 level.getChunk(B_MIN_X >> 4, B_MIN_Z >> 4);
-                submit(REQUEST_DETERMINISTIC, boxA(), SEED_UNSEEDED, leg1Replies);
+                submit(REQUEST_DETERMINISTIC, boxA(), SEED_UNSEEDED, leg1Replies, target());
                 phase = 1;
             }
             case 1 -> {
@@ -150,12 +233,12 @@ public final class AgreementHarness {
                     awaitTimeout("deterministic");
                 } else {
                     phase = evaluateRealLeg("deterministic", REQUEST_DETERMINISTIC, boxA(),
-                            SEED_UNSEEDED, leg1Replies) ? 2 : 5;
+                            SEED_UNSEEDED, leg1Replies, target()) ? 2 : HALT_PHASE;
                 }
             }
             case 2 -> {
                 waitTicks = 0;
-                submit(REQUEST_SEEDED, boxB(), SEED_OPS, leg2Replies);
+                submit(REQUEST_SEEDED, boxB(), SEED_OPS, leg2Replies, target());
                 phase = 3;
             }
             case 3 -> {
@@ -163,12 +246,89 @@ public final class AgreementHarness {
                     awaitTimeout("seeded");
                 } else {
                     phase = evaluateRealLeg("seeded", REQUEST_SEEDED, boxB(), SEED_OPS,
-                            leg2Replies) ? 4 : 5;
+                            leg2Replies, target()) ? 4 : HALT_PHASE;
                 }
             }
             case 4 -> {
+                waitTicks = 0;
+                refExactTarget = referenceMember("exact-reference", REFERENCE_EXACT, 1);
+                if (refExactTarget == null) {
+                    phase = HALT_PHASE;
+                } else {
+                    submit(REQUEST_REF_EXACT, boxC(), SEED_UNSEEDED, refExactReplies,
+                            refExactTarget);
+                    phase = 5;
+                }
+            }
+            case 5 -> {
+                if (!terminal(refExactReplies)) {
+                    awaitTimeout("exact-reference");
+                } else {
+                    phase = evaluateRealLeg("exact-reference", REQUEST_REF_EXACT, boxC(),
+                            SEED_UNSEEDED, refExactReplies, refExactTarget) ? 6 : HALT_PHASE;
+                }
+            }
+            case 6 -> {
+                waitTicks = 0;
+                refConstrainedTarget = referenceMember("constrained-reference",
+                        REFERENCE_CONSTRAINED, 5);
+                if (refConstrainedTarget == null) {
+                    phase = HALT_PHASE;
+                } else {
+                    submit(REQUEST_REF_CONSTRAINED, boxD(), SEED_UNSEEDED,
+                            refConstrainedReplies, refConstrainedTarget);
+                    phase = 7;
+                }
+            }
+            case 7 -> {
+                if (!terminal(refConstrainedReplies)) {
+                    awaitTimeout("constrained-reference");
+                } else {
+                    phase = evaluateRealLeg("constrained-reference", REQUEST_REF_CONSTRAINED,
+                            boxD(), SEED_UNSEEDED, refConstrainedReplies,
+                            refConstrainedTarget) ? 8 : HALT_PHASE;
+                }
+            }
+            case 8 -> {
+                waitTicks = 0;
+                refTagTarget = referenceMember("tag-reference", REFERENCE_TAG, -1);
+                if (refTagTarget == null) {
+                    phase = HALT_PHASE;
+                } else {
+                    submit(REQUEST_REF_TAG, boxE(), SEED_UNSEEDED, refTagReplies, refTagTarget);
+                    phase = 9;
+                }
+            }
+            case 9 -> {
+                if (!terminal(refTagReplies)) {
+                    awaitTimeout("tag-reference");
+                } else {
+                    phase = evaluateRealLeg("tag-reference", REQUEST_REF_TAG, boxE(),
+                            SEED_UNSEEDED, refTagReplies, refTagTarget) ? 10 : HALT_PHASE;
+                }
+            }
+            case 10 -> {
+                waitTicks = 0;
+                refMaskTarget = referenceMember("namespace-mask", REFERENCE_MASK, -1);
+                if (refMaskTarget == null) {
+                    phase = HALT_PHASE;
+                } else {
+                    submit(REQUEST_REF_MASK, boxF(), SEED_UNSEEDED, refMaskReplies,
+                            refMaskTarget);
+                    phase = 11;
+                }
+            }
+            case 11 -> {
+                if (!terminal(refMaskReplies)) {
+                    awaitTimeout("namespace-mask");
+                } else {
+                    phase = evaluateRealLeg("namespace-mask", REQUEST_REF_MASK, boxF(),
+                            SEED_UNSEEDED, refMaskReplies, refMaskTarget) ? 12 : HALT_PHASE;
+                }
+            }
+            case 12 -> {
                 syntheticLegs();
-                phase = 5;
+                phase = HALT_PHASE;
             }
             default -> {
                 // One extra tick so the run's log lines land and the tick
@@ -184,12 +344,17 @@ public final class AgreementHarness {
         }
     }
 
-    /** Submits one fill leg through the real pipeline; owner null = console-shaped trusted channel. */
+    /**
+     * Submits one fill leg through the real pipeline; owner null =
+     * console-shaped trusted channel. {@code fillTarget} is the request's
+     * fill descriptor — {@link #target()} for the gold legs, the resolved
+     * reference member for reference-kind legs (§33.4).
+     */
     private void submit(long requestId, Selection selection, long seed,
-            List<CustomPacketPayload> replies) {
+            List<CustomPacketPayload> replies, BlockDescriptor fillTarget) {
         C2SOpRequest request = new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION, requestId,
                 FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, selection,
-                FillParameters.of(target()).toBytes(), seed, 0, EXPECTED_BLOCKS);
+                FillParameters.of(fillTarget).toBytes(), seed, 0, EXPECTED_BLOCKS);
         // owner = null: the harness job holds no JobTracker slot
         // (FillApplyHarness's pattern) — it cannot interact with the
         // in-flight cap.
@@ -215,7 +380,7 @@ public final class AgreementHarness {
      * failure (the run halts with the FAIL line).
      */
     private boolean evaluateRealLeg(String leg, long requestId, Selection selection, long seed,
-            List<CustomPacketPayload> replies) {
+            List<CustomPacketPayload> replies, BlockDescriptor fillTarget) {
         S2COpCompleted completed = null;
         for (CustomPacketPayload reply : replies) {
             if (reply instanceof S2COpCompleted c) {
@@ -229,7 +394,7 @@ public final class AgreementHarness {
             fail(leg + " leg produced no completion payload");
             return false;
         }
-        String previewHash = PreviewAgreement.fillPreviewHash(target(), selection, seed);
+        String previewHash = PreviewAgreement.fillPreviewHash(fillTarget, selection, seed);
         Determinism determinism = ServerOperations.REGISTRY.determinismOf(FillOperation.TYPE_ID);
         logVerdict(leg, PreviewAgreement.evaluate(requestId, previewHash,
                 completed.patchHash(), determinism));
@@ -279,11 +444,46 @@ public final class AgreementHarness {
         }
     }
 
+    /**
+     * Resolves one reference-kind leg's member set (§33.4 / §33.15 check
+     * 6) and returns its fill target — member[0] of the sorted set. The
+     * set must be deterministic (two resolutions equal — §21.9), sorted
+     * by game string, and of the expected size ({@code expectedCount < 0}
+     * asserts only non-empty: tag membership and namespace enumeration
+     * may drift across game versions; exact always yields exactly one;
+     * constrained is version-pinned). Returns null after recording the
+     * failure; the caller then jumps to the halt phase.
+     */
+    private BlockDescriptor referenceMember(String leg, String text, int expectedCount) {
+        BlockReference reference = BlockReference.parse(text);
+        BlockDescriptor[] members = BlockStateResolver.resolveDescriptors(reference);
+        BlockDescriptor[] again = BlockStateResolver.resolveDescriptors(reference);
+        if (!Arrays.equals(members, again)) {
+            fail(leg + " leg: resolution not deterministic (two resolutions differ)");
+            return null;
+        }
+        for (int i = 1; i < members.length; i++) {
+            String previous = new BlockReference.Exact(members[i - 1]).serialize();
+            String current = new BlockReference.Exact(members[i]).serialize();
+            if (previous.compareTo(current) > 0) {
+                fail(leg + " leg: members not sorted by game string at index " + i);
+                return null;
+            }
+        }
+        if (members.length == 0
+                || (expectedCount >= 0 && members.length != expectedCount)) {
+            fail(leg + " leg: " + members.length + " members (expected "
+                    + (expectedCount >= 0 ? String.valueOf(expectedCount) : "non-empty") + ")");
+            return null;
+        }
+        return members[0];
+    }
+
     /** Records a wait-phase timeout as the failure; the caller jumps to the halt phase. */
     private void awaitTimeout(String leg) {
         if (++waitTicks > WAIT_TIMEOUT_TICKS) {
             fail(leg + " leg: no terminal reply after " + waitTicks + " ticks");
-            phase = 5;
+            phase = HALT_PHASE;
         }
     }
 
@@ -293,6 +493,22 @@ public final class AgreementHarness {
 
     private static Selection boxB() {
         return Selection.box(B_MIN_X, B_MIN_Y, B_MIN_Z, B_MAX_X, B_MAX_Y, B_MAX_Z);
+    }
+
+    private static Selection boxC() {
+        return Selection.box(C_MIN_X, C_MIN_Y, C_MIN_Z, C_MAX_X, C_MAX_Y, C_MAX_Z);
+    }
+
+    private static Selection boxD() {
+        return Selection.box(D_MIN_X, D_MIN_Y, D_MIN_Z, D_MAX_X, D_MAX_Y, D_MAX_Z);
+    }
+
+    private static Selection boxE() {
+        return Selection.box(E_MIN_X, E_MIN_Y, E_MIN_Z, E_MAX_X, E_MAX_Y, E_MAX_Z);
+    }
+
+    private static Selection boxF() {
+        return Selection.box(F_MIN_X, F_MIN_Y, F_MIN_Z, F_MAX_X, F_MAX_Y, F_MAX_Z);
     }
 
     /**

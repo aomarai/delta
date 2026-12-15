@@ -1,12 +1,20 @@
 package com.aomarai.delta;
 
 import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.BlockReference;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
+import java.util.TreeSet;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
@@ -29,9 +37,24 @@ import net.minecraft.world.level.block.state.properties.Property;
  * property must exist with a legal value
  * ({@link ErrorCode#E_UNSUPPORTED_BLOCK}); the result is the registry's
  * canonical state whose property values match every declared pair (no such
- * combination → E_UNSUPPORTED_BLOCK).
+ * combination → E_UNSUPPORTED_BLOCK). A name that is not in the registry
+ * rejects with {@link ErrorCode#E_MISSING_BLOCKS} listing the missing mods
+ * (§33.4 :4929-4930, §20.2 — the clipboard references blocks from mods
+ * that are not installed; unknown references are never dropped silently).
+ *
+ * <p>{@link #resolveDescriptors(BlockReference)} expands any reference
+ * kind (§33.4) to concrete descriptors in deterministic sorted order:
+ * exact passes through, tag expands to the registry tag members,
+ * constrained expands to every state matching all constraints (a
+ * {@code "*"} value is unconstrained), and a namespace mask expands to
+ * every state of every block in the namespace. Registry knowledge lives
+ * here (adapter) and in the pipeline — never in the core model (§33.4
+ * :4926-4928).
  */
 public final class BlockStateResolver {
+
+    /** Maximum unknown block names listed in a missing-mods message (bounded text). */
+    private static final int MAX_LISTED_NAMES = 8;
 
     private BlockStateResolver() {}
 
@@ -48,8 +71,8 @@ public final class BlockStateResolver {
         // fall back to a default element for unknown ids — a typo'd name
         // must reject, never silently fill with the default.
         if (!BuiltInRegistries.BLOCK.containsKey(id)) {
-            throw new DeltaException(ErrorCode.E_UNSUPPORTED_BLOCK,
-                    "unknown block: " + descriptor.name());
+            throw new DeltaException(ErrorCode.E_MISSING_BLOCKS,
+                    missingModsMessage(List.of(descriptor.name())));
         }
         Block block = BuiltInRegistries.BLOCK.getValue(id);
         StateDefinition<Block, BlockState> definition = block.getStateDefinition();
@@ -83,13 +106,206 @@ public final class BlockStateResolver {
                         + " matches the declared properties");
     }
 
-    /** Resolves a whole descriptor table (patch index order preserved). */
+    /**
+     * Resolves a whole descriptor table (patch index order preserved).
+     *
+     * <p>Unknown names are collected across the entire table first and
+     * reject once with the complete missing-mods list (§33.4
+     * :4929-4930) — the player learns every missing mod at once. Strict
+     * order: malformed names first (per-entry, E_MALFORMED), then the
+     * missing-blocks sweep (E_MISSING_BLOCKS), then per-entry resolution.
+     */
     public static BlockState[] resolveAll(BlockDescriptor[] table) {
+        TreeSet<String> unknown = new TreeSet<>();
+        for (int i = 0; i < table.length; i++) {
+            String name = table[i].name();
+            Identifier id = Identifier.tryParse(name);
+            if (id == null) {
+                throw new DeltaException(ErrorCode.E_MALFORMED,
+                        "invalid block name syntax: " + name);
+            }
+            if (!BuiltInRegistries.BLOCK.containsKey(id)) {
+                unknown.add(name);
+            }
+        }
+        if (!unknown.isEmpty()) {
+            throw new DeltaException(ErrorCode.E_MISSING_BLOCKS, missingModsMessage(unknown));
+        }
         BlockState[] states = new BlockState[table.length];
         for (int i = 0; i < table.length; i++) {
             states[i] = resolve(table[i]);
         }
         return states;
+    }
+
+    /**
+     * Resolves one block reference to concrete descriptors (§33.4):
+     * exact passes through unchanged (registry validation happens
+     * downstream in the pipeline), tag expands to every state of every
+     * registry member, constrained expands to every state matching all
+     * non-wildcard constraints, and a namespace mask expands to every
+     * state of every block in the namespace.
+     *
+     * <p>Order is deterministic (§21.9): descriptors are sorted by their
+     * game string (stable index sort). Zero matches is legitimate for
+     * tag, mask and constrained references (empty result); exact always
+     * yields exactly one.
+     *
+     * <p>Unknown names reject with {@link ErrorCode#E_MISSING_BLOCKS}
+     * listing the missing mods (§33.4 :4929-4930); unknown properties or
+     * illegal values reject with {@link ErrorCode#E_UNSUPPORTED_BLOCK}
+     * exactly like {@link #resolve}.
+     */
+    public static BlockDescriptor[] resolveDescriptors(BlockReference reference) {
+        return switch (reference) {
+            case BlockReference.Exact exact -> new BlockDescriptor[] {exact.descriptor()};
+            case BlockReference.Constrained constrained -> sortedDescriptors(
+                    constrainedStates(constrained));
+            case BlockReference.Tag tag -> sortedDescriptors(tagStates(tag));
+            case BlockReference.NamespaceMask mask -> sortedDescriptors(maskStates(mask));
+        };
+    }
+
+    /** Tag members' states (§33.4): every possible state of every member block. */
+    private static List<BlockDescriptor> tagStates(BlockReference.Tag tag) {
+        Identifier tagId = Identifier.tryParse(tag.tagKey());
+        if (tagId == null) {
+            throw new DeltaException(ErrorCode.E_MALFORMED,
+                    "invalid tag key syntax: " + tag.tagKey());
+        }
+        List<BlockDescriptor> out = new ArrayList<>();
+        for (Holder<Block> member : BuiltInRegistries.BLOCK
+                .getTagOrEmpty(TagKey.create(Registries.BLOCK, tagId))) {
+            addAllStates(out, member.value());
+        }
+        return out;
+    }
+
+    /**
+     * Constraint expansion (§33.4 :4931-4932): every state matching all
+     * non-wildcard constraint values. The reference stores constraints,
+     * never combinations — expansion happens here, at resolution.
+     */
+    private static List<BlockDescriptor> constrainedStates(BlockReference.Constrained constrained) {
+        Identifier id = Identifier.tryParse(constrained.name());
+        if (id == null) {
+            throw new DeltaException(ErrorCode.E_MALFORMED,
+                    "invalid block name syntax: " + constrained.name());
+        }
+        if (!BuiltInRegistries.BLOCK.containsKey(id)) {
+            throw new DeltaException(ErrorCode.E_MISSING_BLOCKS,
+                    missingModsMessage(List.of(constrained.name())));
+        }
+        Block block = BuiltInRegistries.BLOCK.getValue(id);
+        StateDefinition<Block, BlockState> definition = block.getStateDefinition();
+        String[] keys = constrained.keys();
+        String[] values = constrained.values();
+        Property<?>[] properties = new Property<?>[keys.length];
+        Object[] resolvedValues = new Object[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            if (BlockReference.WILDCARD.equals(values[i])) {
+                continue; // unconstrained property
+            }
+            Property<?> property = definition.getProperty(keys[i]);
+            if (property == null) {
+                throw new DeltaException(ErrorCode.E_UNSUPPORTED_BLOCK,
+                        "unknown property " + keys[i] + " for block " + constrained.name());
+            }
+            properties[i] = property;
+            resolvedValues[i] = resolveValue(property, values[i], constrained.name(), keys[i]);
+        }
+        List<BlockDescriptor> out = new ArrayList<>();
+        for (BlockState candidate : definition.getPossibleStates()) {
+            boolean matches = true;
+            for (int i = 0; i < keys.length; i++) {
+                if (properties[i] != null && !Objects.equals(resolvedValues[i],
+                        candidate.getValue(properties[i]))) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (matches) {
+                out.add(descriptorOf(candidate));
+            }
+        }
+        return out;
+    }
+
+    /** Namespace mask (§33.12): every state of every block in the namespace. */
+    private static List<BlockDescriptor> maskStates(BlockReference.NamespaceMask mask) {
+        String namespace = mask.namespace();
+        List<BlockDescriptor> out = new ArrayList<>();
+        for (Identifier key : BuiltInRegistries.BLOCK.keySet()) {
+            if (!key.getNamespace().equals(namespace)) {
+                continue;
+            }
+            // keySet only yields registered ids — no DefaultedRegistry
+            // fallback trap here (the containsKey discipline above).
+            addAllStates(out, BuiltInRegistries.BLOCK.getValue(key));
+        }
+        return out;
+    }
+
+    /** Every possible state of one block as descriptors. */
+    private static void addAllStates(List<BlockDescriptor> out, Block block) {
+        for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+            out.add(descriptorOf(state));
+        }
+    }
+
+    /**
+     * Deterministic order (§21.9): sorted by game string with a stable
+     * index sort (mirrors {@code BlockDescriptor.of}); sort keys are
+     * precomputed once so comparisons never re-serialize.
+     */
+    private static BlockDescriptor[] sortedDescriptors(List<BlockDescriptor> descriptors) {
+        BlockDescriptor[] out = descriptors.toArray(new BlockDescriptor[0]);
+        String[] keys = new String[out.length];
+        for (int i = 0; i < out.length; i++) {
+            keys[i] = new BlockReference.Exact(out[i]).serialize();
+        }
+        Integer[] order = new Integer[out.length];
+        for (int i = 0; i < out.length; i++) {
+            order[i] = i;
+        }
+        Arrays.sort(order, (a, b) -> keys[a].compareTo(keys[b]));
+        BlockDescriptor[] sorted = new BlockDescriptor[out.length];
+        for (int i = 0; i < out.length; i++) {
+            sorted[i] = out[order[i]];
+        }
+        return sorted;
+    }
+
+    /**
+     * Missing-mods message (§22.6 E_MISSING_BLOCKS, §33.4 :4929-4930):
+     * deduplicated sorted namespaces, then the capped, sorted unknown
+     * block names ("+N more" beyond the cap — bounded dev/log text).
+     */
+    private static String missingModsMessage(Collection<String> unknownNames) {
+        TreeSet<String> namespaces = new TreeSet<>();
+        TreeSet<String> sortedNames = new TreeSet<>(unknownNames);
+        for (String name : unknownNames) {
+            int colon = name.indexOf(':');
+            namespaces.add(colon >= 0 ? name.substring(0, colon) : name);
+        }
+        StringBuilder text = new StringBuilder();
+        text.append("missing mods: ").append(String.join(", ", namespaces));
+        text.append(" (unknown blocks: ");
+        int listed = Math.min(sortedNames.size(), MAX_LISTED_NAMES);
+        int i = 0;
+        for (String name : sortedNames) {
+            if (i++ >= listed) {
+                break;
+            }
+            if (i > 1) {
+                text.append(", ");
+            }
+            text.append(name);
+        }
+        if (sortedNames.size() > MAX_LISTED_NAMES) {
+            text.append(", +").append(sortedNames.size() - MAX_LISTED_NAMES).append(" more");
+        }
+        return text.append(")").toString();
     }
 
     private static <T extends Comparable<T>> Object resolveValue(
