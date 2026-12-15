@@ -24,6 +24,12 @@ import net.neoforged.neoforge.registries.DeferredRegister;
  * placement hook reads the world (smart-placement proof on a non-vanilla
  * block, §33.8). The container block is untouched — #124's legs depend
  * on it exactly as it is.</p>
+ *
+ * <p>#127 adds the registry-sweep representatives — one synthetic block
+ * per §33.15 class the set did not yet span: shelf (property-heavy /
+ * huge-property-space), basin (fluid/waterloggable-style), lattice
+ * (connection-style multi-part), relay (technical). All four are passive
+ * state containers; the nightly sweep drives them through checks 4-6.
  */
 public final class SyntheticRegistry {
 
@@ -32,6 +38,12 @@ public final class SyntheticRegistry {
 
     /** Registry id of the context-sensitive synthetic block (#126). */
     public static final String CONTEXT_ID = "synthetic_context";
+
+    /** Registry ids of the sweep representatives (#127). */
+    public static final String SHELF_ID = "synthetic_shelf";
+    public static final String BASIN_ID = "synthetic_basin";
+    public static final String LATTICE_ID = "synthetic_lattice";
+    public static final String RELAY_ID = "synthetic_relay";
 
     // The Blocks helper wires each Properties with its registry id before
     // construction (the 1.21.11 drop/loot defaults resolve against it) —
@@ -49,6 +61,22 @@ public final class SyntheticRegistry {
     /** The context-sensitive synthetic block (#126, §33.8): hook reads north. */
     public static final DeferredBlock<SyntheticContextBlock> SYNTHETIC_CONTEXT = BLOCKS
             .register(CONTEXT_ID, SyntheticContextBlock::new);
+
+    /** Property-heavy / huge-property-space representative (#127). */
+    public static final DeferredBlock<SyntheticShelfBlock> SYNTHETIC_SHELF = BLOCKS
+            .register(SHELF_ID, SyntheticShelfBlock::new);
+
+    /** Fluid/waterloggable-style representative (#127). */
+    public static final DeferredBlock<SyntheticBasinBlock> SYNTHETIC_BASIN = BLOCKS
+            .register(BASIN_ID, SyntheticBasinBlock::new);
+
+    /** Connection-style multi-part representative (#127). */
+    public static final DeferredBlock<SyntheticLatticeBlock> SYNTHETIC_LATTICE = BLOCKS
+            .register(LATTICE_ID, SyntheticLatticeBlock::new);
+
+    /** Technical (redstone-style machine) representative (#127). */
+    public static final DeferredBlock<SyntheticRelayBlock> SYNTHETIC_RELAY = BLOCKS
+            .register(RELAY_ID, SyntheticRelayBlock::new);
 
     /** The entity type — valid for the synthetic block only. */
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<SyntheticContainerBlockEntity>> SYNTHETIC_BE_TYPE = BLOCK_ENTITIES
