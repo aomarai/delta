@@ -53,6 +53,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -75,6 +76,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.RailShape;
 import net.minecraft.world.level.block.state.properties.StairsShape;
+import net.minecraft.world.level.storage.LevelData;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
@@ -154,6 +156,13 @@ import org.slf4j.Logger;
  * clipboard: a default-denied seed copies (copy mutates no world) but
  * its paste is refused {@code E_UNSUPPORTED_BLOCK} with message+hint,
  * the destination untouched.
+ *
+ * <p>The #145 protection legs (§19.8) run last: the built-in spawn adapter
+ * enabled at runtime and the respawn data relocated so a radius-16 square
+ * covers box C — a non-bypass player's fill is refused {@code E_PROTECTED}
+ * with message+hint and leaves box C untouched, the regions-bypass node
+ * carries the same fill through to gold, and every mutated setting is
+ * restored the moment both dispatches are in.
  *
  * <p>The fabricated player is offline-safe by construction: the 4-argument
  * {@code ServerPlayer} ctor initialises the game-mode field, and
@@ -332,6 +341,17 @@ public final class EndToEndHarness {
     private static final int TOOL_SPAN = 7;
     private static final int TOOL_CHUNK_X = TOOL_A_MIN.getX() >> 4;
     private static final int TOOL_CHUNK_Z = TOOL_A_MIN.getZ() >> 4;
+    /** #145 protection-leg box C: 8×8×8, chunk column (17, 16) — the spawn-square
+     * deny target (refused, stays fresh) and the regions-bypass fill target. */
+    private static final BlockPos TOOL_C_MIN = new BlockPos(272, -59, 256);
+    private static final int TOOL_CHUNK2_X = TOOL_C_MIN.getX() >> 4;
+    private static final int TOOL_CHUNK2_Z = TOOL_C_MIN.getZ() >> 4;
+    /** The respawn position the protection leg relocates to: the radius-16
+     * square around it (x 244..276) covers boxes A and C. */
+    private static final BlockPos PROTECTION_RESPAWN = new BlockPos(260, -59, 260);
+    /** The radius the leg sets explicitly — deterministic across runs and
+     * CI runners (never reads the server.properties default). */
+    private static final int PROTECTION_RADIUS = 16;
     /** The runtime cap the bypass leg lowers {@code max_selection_blocks}
      * to: box B (512 cells) overflows it, so only the bypass node passes. */
     private static final int BYPASS_TEST_CAP = 100;
@@ -353,7 +373,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 28;
+    private static final int HALT_PHASE = 29;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -442,6 +462,16 @@ public final class EndToEndHarness {
             "edit fill 264 -59 256 271 -52 263 minecraft:gold_block";
 
     /**
+     * #145 protection commands (§19.8): the deny and bypass fills both
+     * target box C — the deny is refused before it can write (box C stays
+     * fresh), the regions-bypass player fills it gold.
+     */
+    private static final String PROTECTION_DENY_COMMAND =
+            "edit fill 272 -59 256 279 -52 263 minecraft:gold_block";
+    private static final String PROTECTION_BYPASS_COMMAND =
+            "edit fill 272 -59 256 279 -52 263 minecraft:gold_block";
+
+    /**
      * Per-block MODE overrides for the smart legs (#126): the id-form
      * override grammar proven end-to-end; the global mode stays raw.
      */
@@ -474,6 +504,12 @@ public final class EndToEndHarness {
     private static final UUID TOOL_BYPASS_UUID =
             UUID.nameUUIDFromBytes("delta-e2e-tool-bypass".getBytes(StandardCharsets.UTF_8));
 
+    /** Stable offline identities for the #145 protection-leg players. */
+    private static final UUID PROTECTION_DENY_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-protection-deny".getBytes(StandardCharsets.UTF_8));
+    private static final UUID PROTECTION_BYPASS_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-protection-bypass".getBytes(StandardCharsets.UTF_8));
+
     /** Expected notification keys (§22.7): keys, never translated text. */
     private static final String ACCEPTED_KEY = "delta.command.fill.accepted";
     private static final String COMPLETED_KEY = "delta.command.fill.completed";
@@ -505,6 +541,10 @@ public final class EndToEndHarness {
     private static final String TOO_LARGE_KEY = "delta.op_rejected.e_too_large";
     private static final String TOO_LARGE_HINT_KEY = "delta.op_hint.e_too_large";
 
+    /** Region-protection keys (#145, §22.6 E_PROTECTED, §22.7). */
+    private static final String PROTECTED_KEY = "delta.op_rejected.e_protected";
+    private static final String PROTECTED_HINT_KEY = "delta.op_hint.e_protected";
+
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
      * Permission.Atom} is a record — structural equals, so the atoms
@@ -528,6 +568,8 @@ public final class EndToEndHarness {
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.paste"));
     private static final Permission EDITOR_BYPASS_LIMITS_ATOM = Permission.Atom.create(
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.bypass.limits"));
+    private static final Permission EDITOR_BYPASS_REGIONS_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.bypass.regions"));
 
     /**
      * The base §19.4 nodes (#62): use, survival, history.undo — the set
@@ -578,11 +620,25 @@ public final class EndToEndHarness {
         }
     };
 
+    /**
+     * #145 protection leg: base nodes + tool.fill + the regions-bypass
+     * node. No op level (the fabricated player is level 0), so the only
+     * route past the spawn square is the node grant itself.
+     */
+    private static final PermissionSet PROTECTION_BYPASS_PERMISSIONS = new PermissionSet() {
+        @Override
+        public boolean hasPermission(Permission permission) {
+            return BASE_NODE_PERMISSIONS.hasPermission(permission)
+                    || permission.equals(EDITOR_TOOL_FILL_ATOM)
+                    || permission.equals(EDITOR_BYPASS_REGIONS_ATOM);
+        }
+    };
+
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–27 await drain + verify + next
-     * dispatch, 28 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–28 await drain + verify + next
+     * dispatch, 29 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -651,6 +707,11 @@ public final class EndToEndHarness {
     private boolean toolCapHint;
     private int bypassFillRc;
     private boolean bypassOk;
+    /** #145 protection-leg proof fields: appended to the OK line. */
+    private boolean spawnDenyUntouched;
+    private boolean spawnDenyMessage;
+    private boolean spawnDenyHint;
+    private boolean spawnBypassOk;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -693,6 +754,11 @@ public final class EndToEndHarness {
     private final Map<BlockPos, CompoundTag> beSnapshots = new LinkedHashMap<>();
     /** Pre-dispatch state of box A, keyed by position (#144 denial leg). */
     private final Map<BlockPos, BlockState> toolDenySnapshot = new HashMap<>();
+    /** Pre-dispatch state of box C, keyed by position (#145 deny leg). */
+    private final Map<BlockPos, BlockState> protectionDenySnapshot = new HashMap<>();
+    /** Pre-leg respawn data + spawn radius, restored when the leg ends (#145). */
+    private LevelData.RespawnData protectionOldRespawn;
+    private int protectionOldRadius;
     /** First failure detail; the halt phase logs the FAIL line. */
     private String failure;
     private boolean ok = true;
@@ -872,7 +938,7 @@ public final class EndToEndHarness {
             case 25 -> {
                 if (!drained("blueprint paste job")) return;
                 verifyBlueprintLeg();
-                // #144: the tool-gate leg runs last — its denial is
+                // #144: the tool-gate leg starts here — its denial is
                 // synchronous (a refused fill submits no job), its grant
                 // fill is what phase 26 drains.
                 phase = ok && startToolLeg() ? 26 : HALT_PHASE;
@@ -883,7 +949,14 @@ public final class EndToEndHarness {
             }
             case 27 -> {
                 if (!drained("bypass fill job")) return;
-                verifyBypassLeg();
+                // #145: the protection leg starts here — its deny is
+                // synchronous (a refused fill submits no job), its
+                // regions-bypass fill is what phase 28 drains.
+                phase = verifyBypassLeg() && startProtectionLeg() ? 28 : HALT_PHASE;
+            }
+            case 28 -> {
+                if (!drained("protection bypass fill job")) return;
+                verifyProtectionLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -900,7 +973,8 @@ public final class EndToEndHarness {
                      + "clipboard={} cut={} orient={} synth={} policy={} "
                      + "upload={} uploadPaste={} uploadHostile={} "
                      + "blueprint={} blueprintBe={} "
-                     + "toolDeny={},{} toolGrant={} capControl={},{} bypass={}",
+                     + "toolDeny={},{} toolGrant={} capControl={},{} bypass={} "
+                     + "spawnDeny={},{} spawnBypass={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -929,7 +1003,10 @@ public final class EndToEndHarness {
                             toolGrantOk ? "granted" : "missing",
                             toolCapMessage ? "capped" : "missing",
                             toolCapHint ? "hint" : "missing",
-                            bypassOk ? "bypassed" : "missing");
+                            bypassOk ? "bypassed" : "missing",
+                            spawnDenyMessage ? "message" : "missing",
+                            spawnDenyHint ? "hint" : "missing",
+                            spawnBypassOk ? "bypassed" : "missing");
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -2560,7 +2637,7 @@ public final class EndToEndHarness {
      * limits-bypass node carried the over-cap selection through
      * admission (#144, §19.4), past the cap that refused the control.
      */
-    private void verifyBypassLeg() {
+    private boolean verifyBypassLeg() {
         int mismatches = 0;
         for (int x = 0; x <= TOOL_SPAN; x++) {
             for (int y = 0; y <= TOOL_SPAN; y++) {
@@ -2574,6 +2651,139 @@ public final class EndToEndHarness {
         bypassOk = mismatches == 0;
         if (!bypassOk) {
             fail("bypass leg: box B mismatches=" + mismatches);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 27 tail: the #145 protection leg (§19.8). Enable the built-in
+     * spawn adapter at runtime ({@code ConfigValue.set} + cache drop — the
+     * same seam as #144's cap leg), relocate the respawn data so the
+     * radius-16 square covers box C, and set the radius explicitly
+     * (deterministic across runners — never reads the server.properties
+     * default). The deny dispatch is synchronous — a refused fill submits
+     * no job — so its rc, keys and untouched box are verified here; the
+     * regions-bypass player's fill then dispatches, and phase 28 drains
+     * its job. Everything is restored the moment both dispatches are in,
+     * so the protected window never outlives the leg.
+     */
+    private boolean startProtectionLeg() {
+        if (!(server instanceof DedicatedServer dedicated)) {
+            fail("protection leg: the server is not dedicated (spawn protection is "
+                    + "dedicated-only)");
+            return false;
+        }
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(TOOL_CHUNK2_X, TOOL_CHUNK2_Z), 0);
+        level.getChunk(TOOL_CHUNK2_X, TOOL_CHUNK2_Z);
+        for (int x = 0; x <= TOOL_SPAN; x++) {
+            for (int y = 0; y <= TOOL_SPAN; y++) {
+                for (int z = 0; z <= TOOL_SPAN; z++) {
+                    BlockPos pos = TOOL_C_MIN.offset(x, y, z);
+                    protectionDenySnapshot.put(pos, level.getBlockState(pos));
+                }
+            }
+        }
+        ServerPlayer protectionDenyPlayer;
+        ServerPlayer protectionBypassPlayer;
+        try {
+            protectionDenyPlayer = new NodePlayer(server, level, PROTECTION_DENY_UUID,
+                    "DeltaE2EProtectionDeny");
+            protectionBypassPlayer = new NodePlayer(server, level, PROTECTION_BYPASS_UUID,
+                    "DeltaE2EProtectionBypass", PROTECTION_BYPASS_PERMISSIONS);
+        } catch (RuntimeException e) {
+            fail("protection leg player fabrication: " + e);
+            return false;
+        }
+        // Fresh capture source per dispatch: the deny classification must
+        // not see the earlier legs' keys (the sweep-harness lesson).
+        CapturingSource protectionDenySource = new CapturingSource(server, level,
+                protectionDenyPlayer, "DeltaE2EProtectionDeny");
+        CapturingSource protectionBypassSource = new CapturingSource(server, level,
+                protectionBypassPlayer, "DeltaE2EProtectionBypass");
+        boolean originalSpawnEnabled = DeltaConfig.PROTECTION_SPAWN_ENABLED.get();
+        protectionOldRespawn = level.getRespawnData();
+        protectionOldRadius = dedicated.spawnProtectionRadius();
+        DeltaConfig.PROTECTION_SPAWN_ENABLED.set(true);
+        DeltaConfig.PROTECTION_SPAWN_ENABLED.clearCache();
+        dedicated.setSpawnProtectionRadius(PROTECTION_RADIUS);
+        level.setRespawnData(LevelData.RespawnData.of(
+                level.dimension(), PROTECTION_RESPAWN, 0f, 0f));
+        try {
+            try {
+                int denyRc;
+                try {
+                    denyRc = server.getCommands().getDispatcher()
+                            .execute(PROTECTION_DENY_COMMAND, protectionDenySource);
+                } catch (CommandSyntaxException e) {
+                    fail("spawn deny dispatch: " + e);
+                    return false;
+                }
+                int touched = 0;
+                for (Map.Entry<BlockPos, BlockState> entry
+                        : protectionDenySnapshot.entrySet()) {
+                    if (!level.getBlockState(entry.getKey()).equals(entry.getValue())) {
+                        touched++;
+                    }
+                }
+                spawnDenyUntouched = touched == 0;
+                spawnDenyMessage = protectionDenySource.sawKey(PROTECTED_KEY);
+                spawnDenyHint = protectionDenySource.sawKey(PROTECTED_HINT_KEY);
+                if (!(denyRc == 0 && spawnDenyUntouched && spawnDenyMessage
+                        && spawnDenyHint)) {
+                    fail("spawn deny leg: rc=" + denyRc + " touched=" + touched
+                            + " message=" + spawnDenyMessage + " hint=" + spawnDenyHint);
+                    return false;
+                }
+                int bypassRc;
+                try {
+                    bypassRc = server.getCommands().getDispatcher()
+                            .execute(PROTECTION_BYPASS_COMMAND, protectionBypassSource);
+                } catch (CommandSyntaxException e) {
+                    fail("protection bypass dispatch: " + e);
+                    return false;
+                }
+                if (bypassRc != 1) {
+                    fail("protection bypass fill rc=" + bypassRc + " (expected 1)");
+                    return false;
+                }
+            } finally {
+                // Restore everything: the protected window never outlives
+                // the leg (#144 cap-leg discipline).
+                DeltaConfig.PROTECTION_SPAWN_ENABLED.set(originalSpawnEnabled);
+                DeltaConfig.PROTECTION_SPAWN_ENABLED.clearCache();
+                dedicated.setSpawnProtectionRadius(protectionOldRadius);
+                level.setRespawnData(protectionOldRespawn);
+            }
+        } catch (RuntimeException e) {
+            fail("protection leg: " + e);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 28: the regions-bypass fill landed — every box C cell is
+     * gold: the bypass.regions node carried the selection through the
+     * spawn-protected region (#145, §19.8/§19.4). The deny leg already
+     * proved the square refuses a non-bypass player with E_PROTECTED and
+     * leaves box C untouched.
+     */
+    private void verifyProtectionLeg() {
+        int mismatches = 0;
+        for (int x = 0; x <= TOOL_SPAN; x++) {
+            for (int y = 0; y <= TOOL_SPAN; y++) {
+                for (int z = 0; z <= TOOL_SPAN; z++) {
+                    if (!level.getBlockState(TOOL_C_MIN.offset(x, y, z)).is(Blocks.GOLD_BLOCK)) {
+                        mismatches++;
+                    }
+                }
+            }
+        }
+        spawnBypassOk = mismatches == 0;
+        if (!spawnBypassOk) {
+            fail("protection bypass leg: box C mismatches=" + mismatches);
         }
     }
 

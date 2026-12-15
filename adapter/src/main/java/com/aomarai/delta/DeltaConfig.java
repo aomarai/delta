@@ -256,6 +256,20 @@ public final class DeltaConfig {
     public static final ModConfigSpec.IntValue ADMIN_LEVEL;
 
     /**
+     * Whether the built-in spawn-protection adapter is enabled (#145,
+     * §19.8 :1572-1573: vanilla spawn protection is "honored through the
+     * region permission check unless the player holds
+     * editor.bypass.regions"). Default false: until an admin enables it,
+     * region admission keeps its ALLOW_ALL semantics (#145 scope — no
+     * silent behavior change). The radius follows the server's own
+     * spawn-protection setting (L86 origin:
+     * {@code DedicatedServer.spawnProtectionRadius()}, mirroring the
+     * {@code spawn-protection} server property). Read at use time (#47
+     * pattern).
+     */
+    public static final ModConfigSpec.BooleanValue PROTECTION_SPAWN_ENABLED;
+
+    /**
      * Config-level entry validation (§26.1: config is validated on load) —
      * non-blank strings; entry grammar is parsed by core's BlockPolicy,
      * whose malformed entries the engine warns-and-skips per op.
@@ -392,6 +406,18 @@ public final class DeltaConfig {
                         + "history of others) — §19.4 node-table default Admins. §19.4 extension: not in "
                         + "§26.1's list (PR decision note). Default: 4 (OWNERS).")
                 .defineInRange("admin_level", 4, 0, 4);
+        builder.pop();
+        // Protection adapters (§19.8, #145): enablement is read at use
+        // time — the composed provider consults the gate per request
+        // (#47 pattern). Default off: behavior is identical to the
+        // pre-#145 ALLOW_ALL default until an admin enables it.
+        builder.push("protection");
+        PROTECTION_SPAWN_ENABLED = builder
+                .comment("Enable the built-in spawn-protection adapter (§19.8: vanilla spawn "
+                        + "protection is honored through the region permission check unless the "
+                        + "player holds delta:editor.bypass.regions). The radius follows the "
+                        + "server's spawn-protection setting. Off = nothing protected (default).")
+                .define("spawn_enabled", false);
         builder.pop();
         SPEC = builder.build();
     }
