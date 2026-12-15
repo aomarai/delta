@@ -109,13 +109,31 @@ public final class BlockStateResolver {
     /**
      * Resolves a whole descriptor table (patch index order preserved).
      *
-     * <p>Unknown names are collected across the entire table first and
-     * reject once with the complete missing-mods list (§33.4
-     * :4929-4930) — the player learns every missing mod at once. Strict
-     * order: malformed names first (per-entry, E_MALFORMED), then the
-     * missing-blocks sweep (E_MISSING_BLOCKS), then per-entry resolution.
+     * <p>Strict order: malformed names first (per-entry, E_MALFORMED), then
+     * the missing-blocks sweep ({@link #checkBlocksPresent}, E_MISSING_BLOCKS),
+     * then per-entry resolution.
      */
     public static BlockState[] resolveAll(BlockDescriptor[] table) {
+        checkBlocksPresent(table);
+        BlockState[] states = new BlockState[table.length];
+        for (int i = 0; i < table.length; i++) {
+            states[i] = resolve(table[i]);
+        }
+        return states;
+    }
+
+    /**
+     * Missing-mods sweep only (#136, §20.6 step 4): validates every name's
+     * syntax and rejects unknown blocks once with the complete list (§33.4
+     * :4929-4930) — the actor learns every missing mod at once. Used where
+     * resolution is not wanted (clipboard uploads validate descriptors
+     * without a registry round-trip per entry).
+     *
+     * @throws DeltaException {@link ErrorCode#E_MALFORMED} on invalid name
+     *         syntax; {@link ErrorCode#E_MISSING_BLOCKS} for any name the
+     *         block registry does not contain
+     */
+    public static void checkBlocksPresent(BlockDescriptor[] table) {
         TreeSet<String> unknown = new TreeSet<>();
         for (int i = 0; i < table.length; i++) {
             String name = table[i].name();
@@ -131,11 +149,6 @@ public final class BlockStateResolver {
         if (!unknown.isEmpty()) {
             throw new DeltaException(ErrorCode.E_MISSING_BLOCKS, missingModsMessage(unknown));
         }
-        BlockState[] states = new BlockState[table.length];
-        for (int i = 0; i < table.length; i++) {
-            states[i] = resolve(table[i]);
-        }
-        return states;
     }
 
     /**

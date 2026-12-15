@@ -6,18 +6,30 @@ import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.SyntheticContainerBlockEntity;
 import com.aomarai.delta.SyntheticContextBlock;
 import com.aomarai.delta.SyntheticRegistry;
+import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
+import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.core.Selection;
+import com.aomarai.delta.network.C2SClipboardBegin;
+import com.aomarai.delta.network.C2SClipboardChunk;
+import com.aomarai.delta.network.C2SClipboardEnd;
 import com.aomarai.delta.network.C2SOpRequest;
+import com.aomarai.delta.network.ClipboardUploadStatus;
 import com.aomarai.delta.network.DeltaProtocol;
+import com.aomarai.delta.network.S2CClipboardStatus;
 import com.aomarai.delta.network.S2COpCompleted;
+import com.aomarai.delta.server.ClipboardArtifact;
+import com.aomarai.delta.server.ClipboardTransfers;
 import com.aomarai.delta.server.OpJob;
 import com.aomarai.delta.server.OpPipeline;
 import com.aomarai.delta.server.OpScheduler;
 import com.aomarai.delta.server.PolicySubject;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import io.netty.buffer.Unpooled;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -29,11 +41,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.zip.CRC32;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -275,6 +291,16 @@ public final class EndToEndHarness {
     private static final BlockPos POLICY_ORIGIN = new BlockPos(174, -59, 174);
     /** Policy paste destination: air, refused before any world write. */
     private static final BlockPos POLICY_DEST = new BlockPos(176, -59, 176);
+    /** Upload artifact box (#136): synthetic 2×2×2 dirt — no other leg touches it. */
+    private static final BlockPos UPLOAD_ORIGIN = new BlockPos(200, -59, 200);
+    /** Upload paste-back destination: a fresh column, ticketed by the leg. */
+    private static final BlockPos UPLOAD_DEST = new BlockPos(208, -59, 208);
+    private static final int UPLOAD_DEST_CHUNK_X = UPLOAD_DEST.getX() >> 4;
+    private static final int UPLOAD_DEST_CHUNK_Z = UPLOAD_DEST.getZ() >> 4;
+    /** Wire chunk size for the upload leg: small and multi-chunk, far under the config cap. */
+    private static final int UPLOAD_CHUNK_BYTES = 64;
+    /** Transfer ids of the upload leg — disjoint from every other harness id space. */
+    private static final long UPLOAD_TID = 900_001L;
     /** Chunk columns of the clipboard leg area (preloaded by phase 16). */
     private static final int CLIP_CHUNK_X = CLIP_MIN.getX() >> 4;
     private static final int CLIP_CHUNK_Z = CLIP_MIN.getZ() >> 4;
@@ -293,7 +319,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 22;
+    private static final int HALT_PHASE = 24;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -353,6 +379,8 @@ public final class EndToEndHarness {
     private static final String PASTE_D_ROTATED = "edit paste rotate 1";
     private static final String COPY_E_COMMAND = "edit copy 174 -59 174 174 -59 174";
     private static final String PASTE_E_COMMAND = "edit paste 176 -59 176";
+    /** The upload paste-back (#136): the uploaded artifact at a fresh destination. */
+    private static final String UPLOAD_PASTE_COMMAND = "edit paste 208 -59 208";
 
     /**
      * Per-block MODE overrides for the smart legs (#126): the id-form
@@ -484,6 +512,9 @@ public final class EndToEndHarness {
     private boolean orientMatch;
     private boolean synthWarn;
     private boolean policyClipboardRejected;
+    private boolean uploadStored;
+    private boolean uploadPasteOk;
+    private int uploadHostile;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -680,6 +711,11 @@ public final class EndToEndHarness {
             case 21 -> {
                 if (!drained("synthetic paste job")) return;
                 verifySyntheticAndPolicyLegs();
+                phase = verifyUploadLeg() ? 22 : HALT_PHASE;
+            }
+            case 22 -> {
+                if (!drained("upload paste-back job")) return;
+                verifyUploadPasteBack();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -693,7 +729,8 @@ public final class EndToEndHarness {
                                     + "chestNbt={} beRoundTrip={} conflict={},{} empty={} consumed=true "
                      + "undoKeys=starting,accepted,completed "
                      + "park={},{} parkGold={} policyDenied={},{} "
-                     + "clipboard={} cut={} orient={} synth={} policy={}",
+                     + "clipboard={} cut={} orient={} synth={} policy={} "
+                     + "upload={} uploadPaste={} uploadHostile={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -710,7 +747,10 @@ public final class EndToEndHarness {
                             cutOk ? "ok" : "missing",
                             orientMatch ? "match" : "mismatch",
                             synthWarn ? "warn" : "missing",
-                            policyClipboardRejected ? "rejected" : "missing");
+                            policyClipboardRejected ? "rejected" : "missing",
+                            uploadStored ? "stored" : "missing",
+                            uploadPasteOk ? "ok" : "missing",
+                            uploadHostile);
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -1830,6 +1870,298 @@ public final class EndToEndHarness {
                     + " message=" + message + " hint=" + hint + " untouched="
                     + untouched);
         }
+    }
+
+    /**
+     * Phase 21 tail: the upload leg (#136, §20.6) — the REAL protocol over
+     * the production instance: a synthetic internal artifact is encoded,
+     * split into wire chunks, and every payload round-trips through its
+     * codec before {@link ClipboardTransfers} consumes it (wire safety,
+     * state machine and production store wiring in one pass; real config
+     * values apply). The happy path stores under the console actor — the
+     * same actor {@code clipSource} dispatches as (§19.5) — then eight
+     * bounded hostile legs prove the typed rejections: slot contention
+     * (E_BUSY), sequence skip (E_MALFORMED), chunk checksum (E_MALFORMED),
+     * missing mods through the REAL registry sweep (E_MISSING_BLOCKS),
+     * declared oversize (E_TOO_LARGE), unknown format tag (E_MALFORMED),
+     * data version (E_VERSION) and truncated stream (E_MALFORMED). A final
+     * begin proves every hostile transfer freed its slot and re-stores the
+     * artifact, then the paste-back dispatches. The idle timeout stays in
+     * the unit tests (fake clock) — no live 60 s wait here.
+     */
+    private boolean verifyUploadLeg() {
+        // Ticket + force-load the destination column first (the phase-21
+        // pattern: spawned columns drop without tickets; the paste job
+        // writes there and the verify leg reads back).
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(UPLOAD_DEST_CHUNK_X, UPLOAD_DEST_CHUNK_Z), 0);
+        level.getChunk(UPLOAD_DEST_CHUNK_X, UPLOAD_DEST_CHUNK_Z);
+
+        String actor = "console";
+        byte[] envelope = uploadEnvelope();
+        long envelopeCrc = crc32Of(envelope);
+        List<S2CClipboardStatus> replies = new ArrayList<>();
+        Consumer<S2CClipboardStatus> reply = replies::add;
+
+        // --- happy path: begin, chunks, end (§20.6 steps 1-4) ---
+        driveBegin(actor, reply, UPLOAD_TID, envelope.length,
+                ClipboardArtifact.FORMAT_INTERNAL, envelopeCrc);
+        if (replies.isEmpty() || replies.get(0).status() != ClipboardUploadStatus.ACCEPTED
+                || replies.get(0).errorCode() != null) {
+            fail("upload begin: " + replies);
+            return false;
+        }
+        driveChunks(actor, reply, UPLOAD_TID, envelope);
+        driveEnd(actor, reply, UPLOAD_TID);
+        S2CClipboardStatus stored = replies.get(replies.size() - 1);
+        boolean happy = stored.status() == ClipboardUploadStatus.ACCEPTED
+                && stored.errorCode() == null
+                && stored.receivedBytes() == envelope.length
+                && stored.costBlocks() == 8;
+        for (S2CClipboardStatus status : replies) {
+            happy &= status.status() != ClipboardUploadStatus.REJECTED;
+        }
+        if (!happy) {
+            fail("upload happy path: " + replies);
+            return false;
+        }
+        uploadStored = true;
+
+        // --- hostile legs: every typed rejection, one bounded pass each ---
+        List<S2CClipboardStatus> hostileReplies = new ArrayList<>();
+        Consumer<S2CClipboardStatus> hostileReply = hostileReplies::add;
+        // H1: slot contention — a second concurrent begin is E_BUSY; the
+        // first aborts on a sequence skip and frees its slot. The skip
+        // payload is synthetic: the envelope is tiny, so seq 5 cannot be
+        // a slice of it — the manager rejects on the sequence alone.
+        byte[] skipPayload = {1, 2, 3, 4};
+        driveBegin(actor, hostileReply, UPLOAD_TID + 1, envelope.length,
+                ClipboardArtifact.FORMAT_INTERNAL, envelopeCrc);
+        driveBegin(actor, hostileReply, UPLOAD_TID + 2, envelope.length,
+                ClipboardArtifact.FORMAT_INTERNAL, envelopeCrc);
+        driveChunkWithChecksum(actor, hostileReply, UPLOAD_TID + 1, 5, skipPayload, 0);
+        // H2: sequence skip mid-stream.
+        driveBegin(actor, hostileReply, UPLOAD_TID + 3, envelope.length,
+                ClipboardArtifact.FORMAT_INTERNAL, envelopeCrc);
+        driveChunkWithChecksum(actor, hostileReply, UPLOAD_TID + 3, 0, skipPayload, 0);
+        driveChunkWithChecksum(actor, hostileReply, UPLOAD_TID + 3, 2, skipPayload, 0);
+        // H3: per-chunk checksum corruption.
+        driveBegin(actor, hostileReply, UPLOAD_TID + 4, envelope.length,
+                ClipboardArtifact.FORMAT_INTERNAL, envelopeCrc);
+        byte[] first = Arrays.copyOfRange(envelope, 0,
+                Math.min(UPLOAD_CHUNK_BYTES, envelope.length));
+        byte[] corrupt = first.clone();
+        corrupt[0] ^= 0x7F;
+        driveChunkWithChecksum(actor, hostileReply, UPLOAD_TID + 4, 0, corrupt,
+                (int) crc32Of(first));
+        // H4: missing mods through the REAL registry sweep.
+        byte[] missing = missingModsEnvelope();
+        driveBegin(actor, hostileReply, UPLOAD_TID + 5, missing.length,
+                ClipboardArtifact.FORMAT_INTERNAL, crc32Of(missing));
+        driveChunks(actor, hostileReply, UPLOAD_TID + 5, missing);
+        driveEnd(actor, hostileReply, UPLOAD_TID + 5);
+        // H5: declared oversize (the cap check precedes any allocation).
+        driveBegin(actor, hostileReply, UPLOAD_TID + 6,
+                DeltaConfig.UPLOAD_ARTIFACT_BYTES.get() + 1L,
+                ClipboardArtifact.FORMAT_INTERNAL, 0L);
+        // H6: unknown format tag.
+        driveBegin(actor, hostileReply, UPLOAD_TID + 7, envelope.length, 99, envelopeCrc);
+        // H7: data version above the store's (the upgrade path is #137).
+        byte[] future = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 2,
+                UPLOAD_ORIGIN.getX(), UPLOAD_ORIGIN.getY(), UPLOAD_ORIGIN.getZ(),
+                level.dimension().identifier().toString(), uploadPatch());
+        driveBegin(actor, hostileReply, UPLOAD_TID + 8, future.length,
+                ClipboardArtifact.FORMAT_INTERNAL, crc32Of(future));
+        driveChunks(actor, hostileReply, UPLOAD_TID + 8, future);
+        driveEnd(actor, hostileReply, UPLOAD_TID + 8);
+        // H8: truncated stream — end sees a partial artifact.
+        driveBegin(actor, hostileReply, UPLOAD_TID + 9, envelope.length,
+                ClipboardArtifact.FORMAT_INTERNAL, envelopeCrc);
+        int chunks = (envelope.length + UPLOAD_CHUNK_BYTES - 1) / UPLOAD_CHUNK_BYTES;
+        for (int i = 0; i < chunks / 2; i++) {
+            driveChunk(actor, hostileReply, UPLOAD_TID + 9, i, envelope);
+        }
+        driveEnd(actor, hostileReply, UPLOAD_TID + 9);
+
+        Map<Long, ErrorCode> hostile = new HashMap<>();
+        for (S2CClipboardStatus status : hostileReplies) {
+            if (status.status() == ClipboardUploadStatus.REJECTED) {
+                hostile.put(status.transferId(), status.errorCode());
+            }
+        }
+        Map<Long, ErrorCode> expected = new LinkedHashMap<>();
+        expected.put(UPLOAD_TID + 1, ErrorCode.E_MALFORMED);       // sequence skip abort
+        expected.put(UPLOAD_TID + 2, ErrorCode.E_BUSY);            // slot contention
+        expected.put(UPLOAD_TID + 3, ErrorCode.E_MALFORMED);       // sequence skip
+        expected.put(UPLOAD_TID + 4, ErrorCode.E_MALFORMED);       // chunk checksum
+        expected.put(UPLOAD_TID + 5, ErrorCode.E_MISSING_BLOCKS);  // registry sweep
+        expected.put(UPLOAD_TID + 6, ErrorCode.E_TOO_LARGE);       // declared oversize
+        expected.put(UPLOAD_TID + 7, ErrorCode.E_MALFORMED);       // unknown tag
+        expected.put(UPLOAD_TID + 8, ErrorCode.E_VERSION);         // data version gate
+        expected.put(UPLOAD_TID + 9, ErrorCode.E_MALFORMED);       // truncated stream
+        if (!hostile.equals(expected)) {
+            fail("upload hostile legs: " + hostile + " (expected " + expected + ")");
+            return false;
+        }
+        uploadHostile = hostile.size();
+
+        // --- slot-free proof + re-store, then the paste-back dispatch ---
+        // Every hostile leg freed its transfer, so the default single slot
+        // is free again: this begin only succeeds if nothing leaked.
+        List<S2CClipboardStatus> proofReplies = new ArrayList<>();
+        driveBegin(actor, proofReplies::add, UPLOAD_TID + 10, envelope.length,
+                ClipboardArtifact.FORMAT_INTERNAL, envelopeCrc);
+        driveChunks(actor, proofReplies::add, UPLOAD_TID + 10, envelope);
+        driveEnd(actor, proofReplies::add, UPLOAD_TID + 10);
+        S2CClipboardStatus reStored = proofReplies.get(proofReplies.size() - 1);
+        if (reStored.status() != ClipboardUploadStatus.ACCEPTED
+                || reStored.errorCode() != null) {
+            fail("upload slot-free proof: " + proofReplies);
+            return false;
+        }
+        try {
+            int rc = server.getCommands().getDispatcher()
+                    .execute(UPLOAD_PASTE_COMMAND, clipSource);
+            if (rc != 1) {
+                fail("upload paste-back dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("upload paste-back dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 22: the uploaded clipboard pasted back — the 2×2×2 dirt box
+     * landed at the destination through the real command path, proving the
+     * upload stored a pasteable §20.7 clipboard end to end.
+     */
+    private void verifyUploadPasteBack() {
+        int dirt = 0;
+        for (int dx = 0; dx < 2; dx++) {
+            for (int dy = 0; dy < 2; dy++) {
+                for (int dz = 0; dz < 2; dz++) {
+                    if (level.getBlockState(UPLOAD_DEST.offset(dx, dy, dz)).is(Blocks.DIRT)) {
+                        dirt++;
+                    }
+                }
+            }
+        }
+        uploadPasteOk = dirt == 8;
+        if (!uploadPasteOk) {
+            fail("upload paste-back: dirt=" + dirt + " (expected 8)");
+        }
+    }
+
+    /**
+     * The synthetic internal artifact (§20.3 patch in a §20.7 envelope):
+     * a 2×2×2 dirt box at the upload origin, everything else KEEP. The
+     * data version is 1 — {@code ClipboardStore.DATA_VERSION} is
+     * package-private and #137 owns the upgrade path.
+     */
+    private byte[] uploadEnvelope() {
+        return ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 1,
+                UPLOAD_ORIGIN.getX(), UPLOAD_ORIGIN.getY(), UPLOAD_ORIGIN.getZ(),
+                level.dimension().identifier().toString(), uploadPatch());
+    }
+
+    /** The hostile missing-mods artifact: a real block id from a fake namespace. */
+    private byte[] missingModsEnvelope() {
+        int[] refs = new int[SectionDelta.SECTION_VOLUME];
+        Arrays.fill(refs, -1);
+        refs[0] = 0;
+        Patch patch = Patch.of(new BlockDescriptor[] {BlockDescriptor.of("nosuchmod:foo")},
+                List.of(SectionDelta.fromDescriptorRefs(12, -4, 12, refs)));
+        return ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 1,
+                UPLOAD_ORIGIN.getX(), UPLOAD_ORIGIN.getY(), UPLOAD_ORIGIN.getZ(),
+                level.dimension().identifier().toString(), patch);
+    }
+
+    /** The upload patch: 2×2×2 dirt, section-local layout (§21.1) like the capture. */
+    private Patch uploadPatch() {
+        int sx = UPLOAD_ORIGIN.getX() >> 4;
+        int sy = UPLOAD_ORIGIN.getY() >> 4;
+        int sz = UPLOAD_ORIGIN.getZ() >> 4;
+        int[] refs = new int[SectionDelta.SECTION_VOLUME];
+        Arrays.fill(refs, -1);
+        for (int dx = 0; dx < 2; dx++) {
+            for (int dy = 0; dy < 2; dy++) {
+                for (int dz = 0; dz < 2; dz++) {
+                    int lx = UPLOAD_ORIGIN.getX() - (sx << 4) + dx;
+                    int ly = UPLOAD_ORIGIN.getY() - (sy << 4) + dy;
+                    int lz = UPLOAD_ORIGIN.getZ() - (sz << 4) + dz;
+                    refs[(ly << 8) | (lz << 4) | lx] = 0;
+                }
+            }
+        }
+        return Patch.of(new BlockDescriptor[] {BlockDescriptor.of("minecraft:dirt")},
+                List.of(SectionDelta.fromDescriptorRefs(sx, sy, sz, refs)));
+    }
+
+    /** Encode → decode through the real wire codec: the leg never fakes a payload. */
+    private static <T> T wireRoundTrip(StreamCodec<FriendlyByteBuf, T> codec, T payload) {
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        codec.encode(buf, payload);
+        return codec.decode(buf);
+    }
+
+    private void driveBegin(String actor, Consumer<S2CClipboardStatus> reply, long tid,
+            long declared, int formatTag, long checksum) {
+        C2SClipboardBegin payload = new C2SClipboardBegin(
+                DeltaProtocol.PROTOCOL_VERSION, tid, declared, formatTag, checksum);
+        C2SClipboardBegin decoded = wireRoundTrip(C2SClipboardBegin.CODEC, payload);
+        if (!decoded.equals(payload)) {
+            fail("upload begin wire round-trip drifted: " + decoded);
+        }
+        ClipboardTransfers.INSTANCE.begin(actor, reply, decoded.transferId(),
+                decoded.declaredBytes(), decoded.formatTag(), decoded.artifactChecksum());
+    }
+
+    private void driveChunks(String actor, Consumer<S2CClipboardStatus> reply, long tid,
+            byte[] envelope) {
+        int chunks = (envelope.length + UPLOAD_CHUNK_BYTES - 1) / UPLOAD_CHUNK_BYTES;
+        for (int i = 0; i < chunks; i++) {
+            driveChunk(actor, reply, tid, i, envelope);
+        }
+    }
+
+    /** Streams chunk {@code seq} of the envelope with its true CRC-32. */
+    private void driveChunk(String actor, Consumer<S2CClipboardStatus> reply, long tid,
+            int seq, byte[] envelope) {
+        int offset = seq * UPLOAD_CHUNK_BYTES;
+        byte[] data = Arrays.copyOfRange(envelope, offset,
+                Math.min(offset + UPLOAD_CHUNK_BYTES, envelope.length));
+        driveChunkWithChecksum(actor, reply, tid, seq, data, (int) crc32Of(data));
+    }
+
+    /** Streams one chunk with an explicit checksum — the corruption leg's seam. */
+    private void driveChunkWithChecksum(String actor, Consumer<S2CClipboardStatus> reply,
+            long tid, int seq, byte[] data, int checksum) {
+        C2SClipboardChunk payload = new C2SClipboardChunk(
+                DeltaProtocol.PROTOCOL_VERSION, tid, seq, checksum, data);
+        C2SClipboardChunk decoded = wireRoundTrip(C2SClipboardChunk.CODEC, payload);
+        if (decoded.sequenceNumber() != seq || !Arrays.equals(decoded.data(), data)) {
+            fail("upload chunk wire round-trip drifted at seq " + seq);
+        }
+        ClipboardTransfers.INSTANCE.chunk(actor, reply, decoded.transferId(),
+                decoded.sequenceNumber(), decoded.checksum(), decoded.data());
+    }
+
+    private void driveEnd(String actor, Consumer<S2CClipboardStatus> reply, long tid) {
+        C2SClipboardEnd payload = new C2SClipboardEnd(DeltaProtocol.PROTOCOL_VERSION, tid);
+        C2SClipboardEnd decoded = wireRoundTrip(C2SClipboardEnd.CODEC, payload);
+        if (!decoded.equals(payload)) {
+            fail("upload end wire round-trip drifted");
+        }
+        ClipboardTransfers.INSTANCE.end(actor, reply, decoded.transferId());
+    }
+
+    private static long crc32Of(byte[] data) {
+        CRC32 crc = new CRC32();
+        crc.update(data);
+        return crc.getValue();
     }
 
     /** The waterlogged variant of a waterloggable state (fixture fluid). */

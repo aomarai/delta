@@ -1,11 +1,11 @@
 # Delta wire protocol schema snapshot. Generated from DeltaPayloads.PAYLOADS;
 # regenerate with './gradlew :network:test -Ddelta.schema.update=true'.
-protocolVersion: 3
+protocolVersion: 4
 caps:
   maxC2sBytes: 8192
   maxS2cBytes: 1048576
 rejectReasons: VERSION_MISMATCH, NOT_PERMITTED, SERVER_DISABLED, RATE_LIMITED, MALFORMED
-errorCodes: E_NOT_PERMITTED, E_TOO_LARGE, E_MALFORMED, E_VERSION, E_QUOTA, E_BUSY, E_UNLOADED, E_PROTECTED, E_OUT_OF_WORLD, E_MISSING_BLOCKS, E_UNSUPPORTED_BLOCK, E_CONFLICT, E_INTERNAL
+errorCodes: E_NOT_PERMITTED, E_TOO_LARGE, E_MALFORMED, E_VERSION, E_QUOTA, E_BUSY, E_UNLOADED, E_PROTECTED, E_OUT_OF_WORLD, E_MISSING_BLOCKS, E_UNSUPPORTED_BLOCK, E_CONFLICT, E_INTERNAL, E_TIMEOUT
 payloads:
   - channel: delta:c2s_hello
     direction: TO_SERVER
@@ -56,3 +56,33 @@ payloads:
     field: long blocksChanged
     field: long elapsedMillis
     field: java.lang.String patchHash
+  - channel: delta:c2s_clipboard_begin
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SClipboardBegin
+    field: int protocolVersion
+    field: long transferId
+    field: long declaredBytes
+    field: int formatTag
+    field: long artifactChecksum
+  - channel: delta:c2s_clipboard_chunk
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SClipboardChunk
+    field: int protocolVersion
+    field: long transferId
+    field: int sequenceNumber
+    field: int checksum
+    field: byte[] data
+  - channel: delta:c2s_clipboard_end
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SClipboardEnd
+    field: int protocolVersion
+    field: long transferId
+  - channel: delta:s2c_clipboard_status
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CClipboardStatus
+    field: int protocolVersion
+    field: long transferId
+    field: com.aomarai.delta.network.ClipboardUploadStatus status
+    field: long receivedBytes
+    field: long costBlocks
+    field: com.aomarai.delta.core.ErrorCode errorCode

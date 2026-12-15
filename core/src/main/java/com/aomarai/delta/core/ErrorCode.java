@@ -66,5 +66,12 @@ public enum ErrorCode {
      * Unexpected failure (§22.6): gives a job id to report; full context is
      * in the server log.
      */
-    E_INTERNAL
+    E_INTERNAL,
+
+    /**
+     * Upload transfer deadline elapsed (§20.6 step 5 — #136): the client
+     * stopped streaming within the idle window and the server freed the
+     * upload buffer. Appended at the end per the wire-ordinal rule above.
+     */
+    E_TIMEOUT
 }

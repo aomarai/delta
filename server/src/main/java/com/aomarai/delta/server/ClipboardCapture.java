@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
-import java.util.TreeSet;
 import net.minecraft.core.BlockPos.MutableBlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -145,23 +144,17 @@ final class ClipboardCapture {
                 sections.add(SectionDelta.fromDescriptorRefs((int) sx, (int) sy, (int) sz, refs));
             }
         });
-        // §20.7 referenced mods: distinct non-minecraft namespaces, sorted.
-        // The namespace set is what the #136 missing-mod check and the #137
-        // save format need; versions ride with persistence.
-        TreeSet<String> namespaces = new TreeSet<>();
-        for (BlockDescriptor desc : descriptors) {
-            String name = desc.name();
-            int colon = name.indexOf(':');
-            if (colon > 0 && !"minecraft".equals(name.substring(0, colon))) {
-                namespaces.add(name.substring(0, colon));
-            }
-        }
+        // §20.7 referenced mods + origin: the derivation is shared with the
+        // #136 upload path (ClipboardArtifact.referencedModsOf — kept there
+        // because this class holds an eagerly-initialized MC constant).
+        BlockDescriptor[] descriptorTable = descriptors.toArray(new BlockDescriptor[0]);
         // Origin = the selection's minimum corner (§20.7 "origin"). The int
         // cast is bounded by the §20.1 coordinate-space invariant, same as
         // every section coordinate above.
         return new Capture(
-                Patch.of(descriptors.toArray(new BlockDescriptor[0]), sections),
+                Patch.of(descriptorTable, sections),
                 (int) selection.minX(), (int) selection.minY(), (int) selection.minZ(),
-                List.copyOf(namespaces), cellCount[0]);
+                ClipboardArtifact.referencedModsOf(descriptorTable), cellCount[0]);
     }
+
 }
