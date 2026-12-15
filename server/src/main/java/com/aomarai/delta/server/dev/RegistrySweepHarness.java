@@ -240,6 +240,14 @@ public final class RegistrySweepHarness {
     }
 
     private void tick() {
+        // Keep the sweep's chunk column present. §8.3's conflict check
+        // refuses unloaded sections (correct production policy — an apply
+        // job force-loads, but a quota backoff or a tick stall can idle
+        // past the unload grace, and the next undo would then be refused
+        // E_CONFLICT against an unloaded column). A real client holds
+        // tickets around itself; the sweep re-touches the column every
+        // tick instead — cheap when present, a synchronous load when not.
+        level.getChunk(CHUNK_X, CHUNK_Z);
         switch (step) {
             case PRELOAD -> step = preload() ? Step.PACE : Step.HALT;
             case CLEAR_A -> {
@@ -258,8 +266,16 @@ public final class RegistrySweepHarness {
                 // Still in flight: stay put (serialized one-job cadence).
             }
             case VERIFY_A -> step = verifyFillA() ? Step.UNDO_A : Step.HALT;
-            case UNDO_A -> step = next(dispatchUndo(blockSourceA, "undo A #" + blockIndex),
-                    Step.DRAIN_A2, Step.UNDO_A);
+            case UNDO_A -> {
+                // A fresh source per attempt: the accumulating `sent` list
+                // would otherwise let attempt #1's quota key misclassify a
+                // later attempt's rejection (the run that caught this
+                // retried an E_CONFLICT as quota until the counter ran out).
+                blockSourceA = new CapturingSource(server, level, ownerPlayer,
+                        "DeltaSweepUA" + blockIndex);
+                step = next(dispatchUndo(blockSourceA, "undo A #" + blockIndex),
+                        Step.DRAIN_A2, Step.UNDO_A);
+            }
             case DRAIN_A2 -> {
                 if (drained("undo job A #" + blockIndex)) {
                     step = Step.VERIFY_A2;
@@ -292,8 +308,12 @@ public final class RegistrySweepHarness {
                 }
             }
             case VERIFY_B -> step = verifyFillB() ? Step.UNDO_B : Step.HALT;
-            case UNDO_B -> step = next(dispatchUndo(blockSourceB, "undo B #" + blockIndex),
-                    Step.DRAIN_B2, Step.UNDO_B);
+            case UNDO_B -> {
+                blockSourceB = new CapturingSource(server, level, ownerPlayer,
+                        "DeltaSweepUB" + blockIndex);
+                step = next(dispatchUndo(blockSourceB, "undo B #" + blockIndex),
+                        Step.DRAIN_B2, Step.UNDO_B);
+            }
             case DRAIN_B2 -> {
                 if (drained("undo job B #" + blockIndex)) {
                     step = Step.VERIFY_B2;
@@ -798,6 +818,8 @@ public final class RegistrySweepHarness {
                 .append(", \"failed\": ").append(failed)
                 .append(", \"uncaught\": ").append(uncaught)
                 .append(", \"classified\": ").append(classified).append("},\n");
+        // :5263-5264: the report feeds the documented compatibility list.
+        json.append("  \"compatibilityList\": \"docs/compatibility.md\",\n");
         json.append("  \"deferred\": {\n");
         json.append("    \"checks1-3\": \"index/icons/property-editor — UI2-gated (§33.15)\",\n");
         json.append("    \"iconFallbacks\": \"n/a — the icon pipeline does not exist yet (UI2)\",\n");
