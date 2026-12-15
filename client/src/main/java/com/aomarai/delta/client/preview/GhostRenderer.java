@@ -17,7 +17,10 @@ import org.joml.Matrix4f;
  * one transient {@link ByteBufferBuilder} per draw (auto-growing), an
  * immediate {@link MultiBufferSource}, and 4 vertices per quad with the
  * packed ARGB tint (§5.4 keeps the ghost simple: single color tint plus
- * alpha). No custom {@code RenderType}, no manual GL state, no GPU
+ * alpha). Pattern mode (§26.2 {@code preview.pattern_mode}; AGENTS L192
+ * CVD accessibility, #117 item 3) swaps in per-vertex checkerboard tones
+ * from {@link SectionMesh#vertexColors()} — the draw path itself does
+ * not change. No custom {@code RenderType}, no manual GL state, no GPU
  * buffer plumbing — {@code WorldBorderRenderer}'s per-section GPU
  * buffers are the documented later optimization when profiling (§26.4,
  * #110) shows the immediate path is the frame-time bottleneck.</p>
@@ -56,9 +59,21 @@ public final class GhostRenderer {
             for (SectionMesh mesh : meshes) {
                 float[] vertices = mesh.vertices();
                 int argb = mesh.colorArgb();
-                for (int v = 0; v + 2 < vertices.length; v += 3) {
-                    consumer.addVertex(modelView, vertices[v], vertices[v + 1], vertices[v + 2]);
-                    consumer.setColor(argb);
+                int[] colors = mesh.vertexColors();
+                if (colors == null) {
+                    for (int v = 0; v + 2 < vertices.length; v += 3) {
+                        consumer.addVertex(modelView, vertices[v], vertices[v + 1], vertices[v + 2]);
+                        consumer.setColor(argb);
+                    }
+                } else {
+                    // Pattern mode: one branch outside the loop, per-vertex
+                    // tones from the worker's deterministic expansion
+                    // (AGENTS L74: no allocation on the draw path).
+                    int vi = 0;
+                    for (int v = 0; v + 2 < vertices.length; v += 3, vi++) {
+                        consumer.addVertex(modelView, vertices[v], vertices[v + 1], vertices[v + 2]);
+                        consumer.setColor(colors[vi]);
+                    }
                 }
             }
             bufferSource.endBatch();

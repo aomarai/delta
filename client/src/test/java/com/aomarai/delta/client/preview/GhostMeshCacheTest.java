@@ -17,7 +17,7 @@ class GhostMeshCacheTest {
     /** Mesh at section sx with the given quad count (12 floats per quad). */
     private static SectionMesh mesh(int sx, int quads) {
         return new SectionMesh(sx, 0, 0, DegradationLevel.FULL,
-                new float[quads * 12], 0xFFFFFFFF, quads, 0L);
+                new float[quads * 12], 0xFFFFFFFF, null, quads, 0L);
     }
 
     private static List<Integer> sectionIds(GhostMeshCache cache) {

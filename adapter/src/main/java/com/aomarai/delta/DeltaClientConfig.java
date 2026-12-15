@@ -54,11 +54,23 @@ public final class DeltaClientConfig {
      * Ghost tint as ARGB (§26.2 {@code preview.tint}; §5.4 v1 single
      * color tint plus alpha). Default 0x6638B6FF — the outline hue at
      * ~40% alpha, distinguishable from the outline by alpha. Read at use
-     * (AGENTS L86); an alternative-palette / pattern-mode (non-color) cue
-     * for color-vision deficiency (AGENTS L192) is tracked as a #106
-     * review follow-up.
+     * (AGENTS L86). This configurable ARGB is the alternative-palette half
+     * of the AGENTS L192 accessibility rule; the patterned (non-color)
+     * half is {@link #PATTERN_MODE} (#117 item 3, #142).
      */
     public static final ModConfigSpec.IntValue GHOST_TINT;
+
+    /**
+     * Ghost cue mode (§26.2 {@code preview.pattern_mode}; AGENTS L192
+     * accessibility, #117 item 3, #142): 0 = color — the single {@link
+     * #GHOST_TINT} tint, the §5.4 v1 rendering and the default (the
+     * nightly preview baselines stay byte-identical); 1 = pattern
+     * (non-color): every ghost face draws as a 0.5-block checkerboard of
+     * two luminance tones of the tint, so the ghost stays distinguishable
+     * from the outline under color-vision deficiency. Read at use (AGENTS
+     * L86); pattern cells count toward {@link #MAX_VERTICES}.
+     */
+    public static final ModConfigSpec.IntValue PATTERN_MODE;
 
     /** The spec {@link DeltaMod} registers; produces {@code delta-client.toml}. */
     public static final ModConfigSpec SPEC;
@@ -81,6 +93,9 @@ public final class DeltaClientConfig {
         GHOST_TINT = builder
                 .comment("Ghost tint ARGB (§26.2 preview.tint); default 0x6638B6FF — outline hue at ~40% alpha.")
                 .defineInRange("tint", 0x6638B6FF, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        PATTERN_MODE = builder
+                .comment("Ghost cue mode (§26.2 preview.pattern_mode, AGENTS L192): 0=color tint, 1=non-color checkerboard pattern.")
+                .defineInRange("pattern_mode", 0, 0, 1);
         builder.pop();
         SPEC = builder.build();
     }

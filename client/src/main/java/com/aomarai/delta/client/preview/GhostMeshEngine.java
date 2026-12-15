@@ -34,6 +34,14 @@ import org.slf4j.Logger;
  * past the vertex cap — exactly what the degrade decision needs — so a
  * huge patch degrades instead of exhausting the heap first (§5.4).</p>
  *
+ * <p>Pattern mode (§26.2 {@code preview.pattern_mode}; AGENTS L192
+ * CVD accessibility — #117 item 3): when on, the source quads expand
+ * into the world-locked 0.5-block checkerboard ({@link PatternTint})
+ * — a non-color cue derived from the configured tint. Cells are the
+ * quads for cap accounting; an over-room expansion truncates at the
+ * limit, which is the degrade signal, and the truncated attempt is
+ * never published.</p>
+ *
  * <p>Coalescing: at most one job in flight and at most one runnable
  * queued — a newer {@link #submit} supersedes the pending one, and the
  * worker loop always picks up the newest current job when it finishes
@@ -114,7 +122,7 @@ public final class GhostMeshEngine {
 
     /** Immutable handoff unit — only records cross the thread boundary. */
     private record Job(long generation, List<GhostFace> faces,
-            PreviewBudget budget, int colorArgb) {
+            PreviewBudget budget, int colorArgb, int patternMode) {
     }
 
     /** One build attempt's outcome, before budget enforcement. */
@@ -129,10 +137,24 @@ public final class GhostMeshEngine {
      * Client thread: hand an immutable face snapshot for meshing. Never
      * blocks; supersedes any pending job (coalescing). Returns the job
      * generation — the render thread tags polled batches against it.
+     * Convenience overload: pattern mode OFF — the §26.2 default color
+     * rendering.
      */
     public long submit(List<GhostFace> faces, PreviewBudget budget, int colorArgb) {
+        return submit(faces, budget, colorArgb, 0);
+    }
+
+    /**
+     * Same handoff with the §26.2 {@code preview.pattern_mode} cue: 0 =
+     * color (single tint — the §5.4 v1 rendering), 1 = pattern (the
+     * non-color checkerboard of two luminance tones of the tint; AGENTS
+     * L192, #117 item 3). The overlay reads the config at use; pattern
+     * cells count toward the same vertex budget.
+     */
+    public long submit(List<GhostFace> faces, PreviewBudget budget, int colorArgb,
+            int patternMode) {
         Job job = new Job(generations.incrementAndGet(), List.copyOf(faces),
-                budget, colorArgb);
+                budget, colorArgb, patternMode);
         synchronized (lifecycleLock) {
             current = job;
             // Coalescing: at most ONE runnable ever queued — whoever flips
@@ -259,7 +281,8 @@ public final class GhostMeshEngine {
         if (job.faces().isEmpty() || level == DegradationLevel.OUTLINE) {
             return new BuildResult(level, List.of(), 0, 0, 0, 0);
         }
-        BuildResult attempt = attemptBuild(job.faces(), level, job.colorArgb(), job.budget());
+        BuildResult attempt = attemptBuild(job.faces(), level, job.colorArgb(),
+                job.patternMode(), job.budget());
         if (overBudget(attempt, job.budget())) {
             DegradationLevel degraded = level.degrade();
             logger.warn(
@@ -271,7 +294,8 @@ public final class GhostMeshEngine {
                 return new BuildResult(degraded, List.of(), attempt.quads(),
                         attempt.vertices(), attempt.buildNanos(), 0);
             }
-            attempt = attemptBuild(job.faces(), degraded, job.colorArgb(), job.budget());
+            attempt = attemptBuild(job.faces(), degraded, job.colorArgb(),
+                    job.patternMode(), job.budget());
             if (overBudget(attempt, job.budget())) {
                 logger.warn(
                         "Delta preview mesh fell back to outline: id={} "
@@ -310,7 +334,7 @@ public final class GhostMeshEngine {
      * the input face list the diff already materialized.
      */
     private BuildResult attemptBuild(List<GhostFace> faces, DegradationLevel level,
-            int colorArgb, PreviewBudget budget) {
+            int colorArgb, int patternMode, PreviewBudget budget) {
         long startNanos = nanoClock.getAsLong();
         // Arithmetic shift is floorDiv — negative coordinates map to the
         // same sections the reader/walk use (PreviewWorldReader convention).
@@ -329,26 +353,53 @@ public final class GhostMeshEngine {
         // signal to degrade, not a license to materialize everything.
         long fullQuadLimit = budget.maxVertices() / 4L + 1;
         long builtQuads = 0;
+        boolean pattern = patternMode != 0;
         for (Map.Entry<SectionKey, List<GhostFace>> entry : bySection.entrySet()) {
             SectionKey key = entry.getKey();
             List<GhostFace> sectionFaces = entry.getValue();
             long sectionStart = nanoClock.getAsLong();
-            List<GhostQuad> sectionQuads;
-            if (level == DegradationLevel.FULL) {
-                // One unit quad per visible face (§5.2 Level 1).
-                int room = (int) Math.min(sectionFaces.size(), fullQuadLimit - builtQuads);
-                sectionQuads = room > 0 ? unitQuads(sectionFaces, room) : List.of();
-                builtQuads += sectionQuads.size();
+            float[] vertices;
+            int[] vertexColors;
+            int meshQuads;
+            if (!pattern) {
+                List<GhostQuad> sectionQuads;
+                if (level == DegradationLevel.FULL) {
+                    // One unit quad per visible face (§5.2 Level 1).
+                    int room = (int) Math.min(sectionFaces.size(),
+                            fullQuadLimit - builtQuads);
+                    sectionQuads = room > 0 ? unitQuads(sectionFaces, room) : List.of();
+                    builtQuads += sectionQuads.size();
+                } else {
+                    // SIMPLIFIED: greedy-merged quads (§5.2 Level 2).
+                    sectionQuads = GreedyMerge.merge(sectionFaces);
+                }
+                vertices = expand(sectionQuads);
+                vertexColors = null;
+                meshQuads = sectionQuads.size();
             } else {
-                // SIMPLIFIED: greedy-merged quads (§5.2 Level 2).
-                sectionQuads = GreedyMerge.merge(sectionFaces);
+                // Pattern mode (§26.2 preview.pattern_mode; AGENTS L192):
+                // the same source quads expanded into the world-locked
+                // 0.5-block checkerboard (PatternTint). Cells ARE the
+                // quads for cap accounting; the expansion truncates at the
+                // remaining room, so an over-room attempt lands exactly at
+                // the limit — the degrade signal (the truncated attempt is
+                // never published; only the rebuild is).
+                List<GhostQuad> sectionQuads = level == DegradationLevel.FULL
+                        ? unitQuads(sectionFaces, sectionFaces.size())
+                        : GreedyMerge.merge(sectionFaces);
+                long room = Math.max(0L, fullQuadLimit - builtQuads);
+                PatternTint.Expansion expansion =
+                        PatternTint.expand(sectionQuads, colorArgb, room);
+                vertices = expansion.vertices();
+                vertexColors = expansion.colors();
+                meshQuads = expansion.cells();
+                builtQuads += expansion.cells();
             }
-            float[] vertices = expand(sectionQuads);
             long sectionNanos = nanoClock.getAsLong() - sectionStart;
             SectionMesh mesh = new SectionMesh(key.sx(), key.sy(), key.sz(),
-                    level, vertices, colorArgb, sectionQuads.size(), sectionNanos);
+                    level, vertices, colorArgb, vertexColors, meshQuads, sectionNanos);
             meshes.add(mesh);
-            quads += sectionQuads.size();
+            quads += meshQuads;
             meshBytes += mesh.approxBytes();
         }
         long totalNanos = nanoClock.getAsLong() - startNanos;
