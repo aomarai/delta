@@ -1,6 +1,6 @@
 # Delta wire protocol schema snapshot. Generated from DeltaPayloads.PAYLOADS;
 # regenerate with './gradlew :network:test -Ddelta.schema.update=true'.
-protocolVersion: 4
+protocolVersion: 5
 caps:
   maxC2sBytes: 8192
   maxS2cBytes: 1048576
@@ -17,6 +17,21 @@ payloads:
     field: int protocolVersion
     field: boolean accepted
     field: java.util.Optional<com.aomarai.delta.network.RejectReason> rejectReason
+  - channel: delta:s2c_permission_summary
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CPermissionSummary
+    field: int protocolVersion
+    field: int permissionLevelId
+    field: boolean canUse
+    field: boolean canMutate
+    field: boolean canFill
+    field: boolean canReplace
+    field: boolean canCopy
+    field: boolean canCut
+    field: boolean canPaste
+    field: boolean canUndo
+    field: boolean canBypassLimits
+    field: boolean canBypassRegions
   - channel: delta:c2s_op_request
     direction: TO_SERVER
     class: com.aomarai.delta.network.C2SOpRequest

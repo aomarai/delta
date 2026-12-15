@@ -151,7 +151,8 @@ class TickMetricsTest {
         // would pass with constant-zero accessors. `states` is never
         // read (the job is never advanced): null keeps vanilla classes
         // out of the unit-test JVM.
-        OpJob job = new OpJob(null, 1L, payload -> { }, null, Patch.empty(), null, 0L, null);
+        OpJob job = new OpJob(null, 1L, payload -> { }, null, Patch.empty(), null, 0L, null,
+                null);
         OpScheduler.submit(job);
         try {
             assertEquals(1, TickMetrics.INSTANCE.queueDepth());

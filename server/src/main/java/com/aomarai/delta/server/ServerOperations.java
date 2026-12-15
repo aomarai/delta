@@ -17,5 +17,20 @@ public final class ServerOperations {
         FillOperation.register(REGISTRY);
     }
 
+    /**
+     * The editor tool key (§19.5 command table; §19.4 {@code
+     * editor.tool.<key>} nodes) an operation type id exercises, or null
+     * when the op is not tool-gated (#144). The ONE mapping both channels
+     * resolve tool facts through; unknown ids never reach a gate —
+     * admission refuses them as malformed first (§22.6 check order).
+     * Future ops add one line here (#150: replace).
+     */
+    public static String toolKeyOf(int typeId) {
+        if (typeId == FillOperation.TYPE_ID) {
+            return EditorNodes.TOOL_FILL;
+        }
+        return null;
+    }
+
     private ServerOperations() {}
 }

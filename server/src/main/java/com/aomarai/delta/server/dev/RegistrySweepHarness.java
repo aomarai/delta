@@ -130,20 +130,39 @@ public final class RegistrySweepHarness {
     private static final long QUOTA_BACKOFF_NANOS = 500_000_000L;
     private static final int QUOTA_MAX_RETRIES = 20;
 
-    /** The §19.4 editor nodes the fabricated owner holds (#62, same atoms as E2E). */
+    /**
+     * The §19.4 editor nodes the fabricated owner holds (#62, #144 — same
+     * atoms as E2E): the base nodes plus the full tool family, so the
+     * sweep's fills pass the per-tool gate.
+     */
     private static final Permission EDITOR_USE_ATOM = Permission.Atom.create(
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.use"));
     private static final Permission EDITOR_SURVIVAL_ATOM = Permission.Atom.create(
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.survival"));
     private static final Permission EDITOR_HISTORY_UNDO_ATOM = Permission.Atom.create(
             Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.history.undo"));
+    private static final Permission EDITOR_TOOL_FILL_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.fill"));
+    private static final Permission EDITOR_TOOL_REPLACE_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.replace"));
+    private static final Permission EDITOR_TOOL_COPY_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.copy"));
+    private static final Permission EDITOR_TOOL_CUT_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.cut"));
+    private static final Permission EDITOR_TOOL_PASTE_ATOM = Permission.Atom.create(
+            Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.tool.paste"));
 
     private static final PermissionSet NODE_PERMISSIONS = new PermissionSet() {
         @Override
         public boolean hasPermission(Permission permission) {
             return permission.equals(EDITOR_USE_ATOM)
                     || permission.equals(EDITOR_SURVIVAL_ATOM)
-                    || permission.equals(EDITOR_HISTORY_UNDO_ATOM);
+                    || permission.equals(EDITOR_HISTORY_UNDO_ATOM)
+                    || permission.equals(EDITOR_TOOL_FILL_ATOM)
+                    || permission.equals(EDITOR_TOOL_REPLACE_ATOM)
+                    || permission.equals(EDITOR_TOOL_COPY_ATOM)
+                    || permission.equals(EDITOR_TOOL_CUT_ATOM)
+                    || permission.equals(EDITOR_TOOL_PASTE_ATOM);
         }
     };
 

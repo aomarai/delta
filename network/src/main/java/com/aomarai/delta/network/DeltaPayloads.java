@@ -44,6 +44,8 @@ public final class DeltaPayloads {
                     C2SHello.class),
             new PayloadSpec<>(S2CHelloReply.TYPE, S2CHelloReply.CODEC, PayloadDirection.TO_CLIENT,
                     S2CHelloReply.class),
+            new PayloadSpec<>(S2CPermissionSummary.TYPE, S2CPermissionSummary.CODEC,
+                    PayloadDirection.TO_CLIENT, S2CPermissionSummary.class),
             new PayloadSpec<>(C2SOpRequest.TYPE, C2SOpRequest.CODEC, PayloadDirection.TO_SERVER,
                     C2SOpRequest.class),
             new PayloadSpec<>(S2COpAccepted.TYPE, S2COpAccepted.CODEC, PayloadDirection.TO_CLIENT,

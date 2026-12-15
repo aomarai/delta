@@ -8,6 +8,7 @@ import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.server.OpAdmission.Input;
 import com.aomarai.delta.server.OpAdmission.Limits;
+import com.aomarai.delta.server.OpAdmission.PermissionSettings;
 import com.aomarai.delta.server.OpAdmission.PlayerFacts;
 import com.aomarai.delta.server.OpAdmission.Rejection;
 import com.aomarai.delta.server.OpAdmission.WorldFacts;
@@ -15,11 +16,8 @@ import java.util.Optional;
 import java.util.function.Consumer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.LevelBasedPermissionSet;
-import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.GameType;
@@ -68,7 +66,12 @@ public final class OpRequestHandler {
             return;
         }
 
-        PlayerFacts playerFacts = playerFacts(player);
+        PermissionSettings policy = permissionsFromConfig();
+        // §19.5 per-tool gate key (§19.4 editor.tool.<key> nodes): the op
+        // type maps to its tool here so ONE fact pass carries the grant
+        // this request actually exercises.
+        String toolKey = ServerOperations.toolKeyOf(payload.operationTypeId());
+        PlayerFacts playerFacts = playerFacts(player, toolKey);
         WorldFacts worldFacts = worldFacts(player.level(), payload.selection(), player);
         Integer registeredSchemaVersion =
                 ServerOperations.REGISTRY.schemaVersionOf(payload.operationTypeId());
@@ -79,6 +82,7 @@ public final class OpRequestHandler {
                 player.getUUID(), System.nanoTime());
         int inFlightJobs = JobTracker.INSTANCE.inFlight(player.getUUID());
         int activeJobs = OpScheduler.activeCount();
+        Limits limits = limitsFromConfig();
 
         Input input = new Input(
                 payload.malformed(),
@@ -93,7 +97,8 @@ public final class OpRequestHandler {
                 rateLimited,
                 playerFacts,
                 worldFacts,
-                limitsFromConfig());
+                limits,
+                policy);
         Optional<Rejection> rejection = OpAdmission.decide(input);
         if (rejection.isPresent()) {
             reject(player, context, payload, input, rejection.get());
@@ -109,7 +114,12 @@ public final class OpRequestHandler {
         // only valid during this handler call and must never be captured
         // across the job's lifetime.
         OpAudit.accepted("", player.getUUID().toString(), player.getName().getString(),
-                payload.requestId(), payload);
+                payload.requestId(), payload,
+                // §25.3 "Flags: Bypass used": which bypasses this request
+                // exercised — granted AND the condition that check would
+                // have refused was true.
+                OpAudit.bypassUsed(playerFacts, policy, payload.selection(), worldFacts,
+                        limits));
         OpPipeline.execute(player.level(), payload, deferredReply(player), player.getUUID(),
                 PolicySubject.ofPlayer(player),
                 // Plan-time warnings (#126, §22.7): key-only chat over the
@@ -148,32 +158,48 @@ public final class OpRequestHandler {
                 DeltaConfig.MAX_ACTIVE_JOBS.getAsInt());
     }
 
+    /**
+     * Builds the §19.4 permission settings from server config at request
+     * time (#144, §26.1 + the admin-level extension): the same use-time
+     * pattern as {@link #limitsFromConfig} — file edits change enforcement
+     * on the next request without a restart (#47).
+     */
+    static PermissionSettings permissionsFromConfig() {
+        return new PermissionSettings(
+                DeltaConfig.OPERATOR_LEVEL.getAsInt(),
+                DeltaConfig.REQUIRE_CREATIVE.get(),
+                DeltaConfig.ADMIN_LEVEL.getAsInt());
+    }
+
     // --- fact gathering (the only MC-facing part of the pipeline) ---
 
-    static PlayerFacts playerFacts(ServerPlayer player) {
+    /**
+     * The §19.4 fact gathering SHARED BY BOTH CHANNELS (#144): the network
+     * handler and every command gate resolve through this one helper, so
+     * atoms and the level convention can never drift between channels.
+     * Node flags are the RAW explicit grants ({@link EditorNodes} atoms);
+     * the §19.4 resolution (node, then operator/admin-level default, then
+     * deny) happens in the pure {@link OpAdmission} gates.
+     *
+     * <p>{@code toolKey} is the editor tool key (§19.5) the request
+     * exercises — null when it is not tool-gated (status, undo), in which
+     * case {@code hasEditorToolNode} is false. Gamemode matrix (§19.4):
+     * only creative passes the creative gate; survival, adventure and
+     * spectator are survival-equivalent (the node, or
+     * {@code require_creative=false}).
+     */
+    static PlayerFacts playerFacts(ServerPlayer player, String toolKey) {
         PermissionSet permissions = player.permissions();
-        // Level id 0 is the everyone-level (PermissionLevel.ALL) and the
-        // fallback for permission sets that expose no level (modded unions
-        // until the M8 permission-mod integration, §19.4): such players are
-        // governed by the operator-level default and the editor nodes.
-        int permissionLevelId = permissions instanceof LevelBasedPermissionSet levelSet
-                ? levelSet.level().id()
-                : 0;
-        boolean hasEditorUseNode = permissions.hasPermission(
-                Permission.Atom.create(
-                        Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.use")));
-        boolean hasEditorSurvivalNode = permissions.hasPermission(
-                Permission.Atom.create(
-                        Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.survival")));
-        boolean hasEditorHistoryUndoNode = permissions.hasPermission(
-                Permission.Atom.create(
-                        Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.history.undo")));
-        boolean creative = player.gameMode() == GameType.CREATIVE;
-        // Bypass flags stay false until the claim/permission system lands
-        // (M8, §19.4); admission already consumes them, and the paths are
-        // unit-tested in OpAdmissionTest.
-        return new PlayerFacts(permissionLevelId, hasEditorUseNode, hasEditorSurvivalNode,
-                hasEditorHistoryUndoNode, creative, false, false);
+        return new PlayerFacts(
+                EditorNodes.levelOf(permissions),
+                EditorNodes.has(permissions, EditorNodes.USE),
+                EditorNodes.has(permissions, EditorNodes.SURVIVAL),
+                EditorNodes.has(permissions, EditorNodes.HISTORY_UNDO),
+                EditorNodes.has(permissions, EditorNodes.HISTORY_OTHERS),
+                toolKey != null && EditorNodes.has(permissions, EditorNodes.toolAtom(toolKey)),
+                EditorNodes.has(permissions, EditorNodes.BYPASS_LIMITS),
+                EditorNodes.has(permissions, EditorNodes.BYPASS_REGIONS),
+                player.gameMode() == GameType.CREATIVE);
     }
 
     /**

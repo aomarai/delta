@@ -16,19 +16,31 @@ import org.junit.jupiter.api.Test;
  * the accept path: one test per typed code, the check-order guarantees
  * (malformed before everything, permissions before resource caps, the
  * global cap before the per-player one), the exclusive max-build-height
- * boundary, and the bypass hooks.
+ * boundary, and the §19.4 permission resolution (#144): the per-tool
+ * gates, the config-driven operator/admin levels, the creative matrix
+ * and the bypass hooks.
  *
  * <p>Volume cap: core caps constructible selections at 2^28 ≈ 268M blocks
  * (#47 — a generous guard, not a practical limit), so admission's default
  * cap is defense in depth against future uncapped shapes — and the seam
  * #47's config drives (DeltaConfig, §26.1 {@code limits.max_selection_blocks}). The
  * reachable "too large" path is tested with a lowered {@link OpAdmission.Limits}.
+ *
+ * <p>Policy: every decision runs against {@link #DEFAULT_POLICY} — the
+ * §26.1 defaults (operator level 1 = Moderate, require-creative true) plus
+ * the §19.4 admin-level extension (4 = OWNERS). The config-driven tests
+ * raise or relax those values and pin that the GATES, not the facts,
+ * carry the difference.
  */
 class OpAdmissionTest {
 
     private static final int PROTOCOL = DeltaProtocol.PROTOCOL_VERSION;
 
-    /** 16 × 189 × 16 = 48,384 blocks, inside overworld bounds. */
+    /** §26.1 defaults + the §19.4 admin-level extension (#144). */
+    private static final OpAdmission.PermissionSettings DEFAULT_POLICY =
+            new OpAdmission.PermissionSettings(1, true, 4);
+
+    /** 16 × 128 × 16 = 32,768 blocks, inside overworld bounds. */
     private static final Selection SMALL = Selection.box(0, -64, 0, 15, 63, 15);
 
     private static OpAdmission.Input input(boolean malformed, int protocolVersion,
@@ -39,16 +51,28 @@ class OpAdmissionTest {
         // server-wide count use inputWithActiveJobs below.
         return new OpAdmission.Input(malformed, protocolVersion, typeId, schemaVersion,
                 registeredSchemaVersion, selection, parameterBytes, inFlightJobs, 0,
-                rateLimited, player, world, OpAdmission.Limits.defaults());
+                rateLimited, player, world, OpAdmission.Limits.defaults(), DEFAULT_POLICY);
+    }
+
+    /**
+     * The small in-world input shape under a CUSTOM policy — the §26.1
+     * config-matrix tests (#144): only the gate under test can reject.
+     */
+    private static OpAdmission.Input inputUnderPolicy(OpAdmission.PermissionSettings policy,
+            OpAdmission.PlayerFacts player) {
+        return new OpAdmission.Input(false, PROTOCOL, FillOperation.TYPE_ID,
+                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, 0,
+                false, player, overworld(), OpAdmission.Limits.defaults(), policy);
     }
 
     private static OpAdmission.Input inputWithLimits(OpAdmission.Limits limits,
-            Selection selection, boolean bypassLimits) {
+            Selection selection, boolean bypassLimitsNode) {
         return new OpAdmission.Input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, selection,
                 0, 0, 0, false,
-                new OpAdmission.PlayerFacts(1, false, false, false, true, bypassLimits, false),
-                overworld(), limits);
+                new OpAdmission.PlayerFacts(1, false, false, false, false, false,
+                        bypassLimitsNode, false, true),
+                overworld(), limits, DEFAULT_POLICY);
     }
 
     /**
@@ -60,23 +84,37 @@ class OpAdmissionTest {
             OpAdmission.Limits limits) {
         return new OpAdmission.Input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0,
-                activeJobs, false, operatorCreative(), overworld(), limits);
+                activeJobs, false, operatorCreative(), overworld(), limits, DEFAULT_POLICY);
     }
 
     private static OpAdmission.PlayerFacts operatorCreative() {
-        return new OpAdmission.PlayerFacts(1, false, false, false, true, false, false);
+        return new OpAdmission.PlayerFacts(1, false, false, false, false, false, false,
+                false, true);
     }
 
     private static OpAdmission.PlayerFacts operatorSurvival(boolean survivalNode) {
-        return new OpAdmission.PlayerFacts(1, false, survivalNode, false, false, false, false);
+        return new OpAdmission.PlayerFacts(1, false, survivalNode, false, false, false, false,
+                false, false);
     }
 
     private static OpAdmission.PlayerFacts nonOpCreative(boolean useNode) {
-        return new OpAdmission.PlayerFacts(0, useNode, false, false, true, false, false);
+        return new OpAdmission.PlayerFacts(0, useNode, false, false, false, false, false,
+                false, true);
+    }
+
+    /**
+     * The explicit-grant mutation holder (#144): level 0 with the base
+     * {@code editor.use} node AND a tool node — the pair hasMutation
+     * requires below the operator level.
+     */
+    private static OpAdmission.PlayerFacts nodeHolderCreative() {
+        return new OpAdmission.PlayerFacts(0, true, false, false, false, true, false, false,
+                true);
     }
 
     private static OpAdmission.PlayerFacts nonOpSurvival() {
-        return new OpAdmission.PlayerFacts(0, false, false, false, false, false, false);
+        return new OpAdmission.PlayerFacts(0, false, false, false, false, false, false,
+                false, false);
     }
 
     private static OpAdmission.WorldFacts overworld() {
@@ -190,7 +228,8 @@ class OpAdmissionTest {
                         OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER,
                         OpAdmission.MAX_ACTIVE_JOBS),
                         SMALL, true));
-        assertTrue(rejection.isEmpty(), "bypassLimits must skip the volume cap (M8 hook)");
+        assertTrue(rejection.isEmpty(),
+                "the bypass.limits node must skip the volume cap (§19.4, #144)");
     }
 
     @Test
@@ -242,12 +281,15 @@ class OpAdmissionTest {
         OpAdmission.Rejection r = rejection.orElseThrow();
         assertEquals(ErrorCode.E_PROTECTED, r.code());
 
+        // #144: the hook resolves like every grant — the explicit node
+        // here; the admin-level route is pinned by bypassResolvesVia… below.
         OpAdmission.PlayerFacts claimHolder =
-                new OpAdmission.PlayerFacts(1, false, false, false, true, false, true);
+                new OpAdmission.PlayerFacts(1, false, false, false, false, false, false,
+                        true, true);
         assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
                 claimHolder, protectedWorld)).isEmpty(),
-                "bypassRegions must skip the protection check (M8 hook)");
+                "the bypass.regions node must skip the protection check (§19.4, #144)");
     }
 
     @Test
@@ -263,14 +305,16 @@ class OpAdmissionTest {
     @Test
     void operatorLevelOneIsPermitted() {
         // §26.1 permissions.operator_level = Moderate: level 1 and above
-        // pass the operator gate without a node.
+        // pass the operator gate without a node — including the per-tool
+        // gate (#144: the level default resolves every tool).
         assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
                 operatorCreative(), overworld())).isEmpty());
         // Level 2 (GAMEMASTERS) passes the operator gate too; creative so
         // this isolates the gate from the survival one (tested below).
         OpAdmission.PlayerFacts moderator =
-                new OpAdmission.PlayerFacts(2, false, false, false, true, false, false);
+                new OpAdmission.PlayerFacts(2, false, false, false, false, false, false,
+                        false, true);
         assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
                 FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
                 moderator, overworld())).isEmpty());
@@ -278,13 +322,120 @@ class OpAdmissionTest {
 
     @Test
     void nonOpNeedsEditorUseNode() {
-        assertTrue(OpAdmission.decide(input(false, PROTOCOL, FillOperation.TYPE_ID,
-                FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION, SMALL, 0, 0, false,
-                nonOpCreative(true), overworld())).isEmpty(),
+        // §19.4: the use node grants the BASE permission — queries
+        // (status, cancel) pass on it alone.
+        assertTrue(OpAdmission.hasEditorUse(nonOpCreative(true), DEFAULT_POLICY),
                 "delta:editor.use node grants the base permission");
+        assertFalse(OpAdmission.hasEditorUse(nonOpSurvival(), DEFAULT_POLICY),
+                "a plain player fails the base gate");
+        // #144: mutations now ALSO need the per-tool gate — the use node
+        // alone no longer carries a fill.
         assertEquals(ErrorCode.E_NOT_PERMITTED, OpAdmission.decide(input(false, PROTOCOL,
                 FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, FillOperation.SCHEMA_VERSION,
-                SMALL, 0, 0, false, nonOpCreative(false), overworld())).orElseThrow().code());
+                SMALL, 0, 0, false, nonOpCreative(true), overworld())).orElseThrow().code());
+    }
+
+    @Test
+    void toolNodeGrantsMutationToNonOperator() {
+        // #144 §19.4/§19.5: use + tool node at level 0 passes the
+        // mutation gate — the explicit-grant route to a mutation.
+        assertTrue(OpAdmission.decide(inputUnderPolicy(DEFAULT_POLICY, nodeHolderCreative()))
+                .isEmpty(), "use + tool node at level 0 must pass");
+    }
+
+    @Test
+    void toolNodeWithoutUseNodeFailsMutation() {
+        // The other half of the pair: hasMutation requires BOTH the base
+        // permission and the tool gate — a tool node alone denies.
+        OpAdmission.PlayerFacts toolOnly = new OpAdmission.PlayerFacts(0, false, false, false,
+                false, true, false, false, true);
+        assertEquals(ErrorCode.E_NOT_PERMITTED,
+                OpAdmission.decide(inputUnderPolicy(DEFAULT_POLICY, toolOnly)).orElseThrow()
+                        .code());
+    }
+
+    @Test
+    void toolGrantedIsPureNodeOrOperatorLevel() {
+        // §19.4 resolution order, pure: explicit node OR operator level.
+        assertTrue(OpAdmission.toolGranted(true, 0, DEFAULT_POLICY), "node passes at level 0");
+        assertTrue(OpAdmission.toolGranted(false, 1, DEFAULT_POLICY), "operator level passes");
+        assertFalse(OpAdmission.toolGranted(false, 0, DEFAULT_POLICY),
+                "neither node nor level fails");
+        // The configured operator level drives the gate, not a constant:
+        // raised to 2, level 1 fails without a node.
+        OpAdmission.PermissionSettings raised = new OpAdmission.PermissionSettings(2, true, 4);
+        assertFalse(OpAdmission.toolGranted(false, 1, raised),
+                "level 1 fails when operator_level is configured to 2");
+        assertFalse(OpAdmission.hasEditorUse(operatorCreative(), raised),
+                "the same policy raises the base gate");
+        assertTrue(OpAdmission.toolGranted(true, 1, raised),
+                "the node route is unaffected by the level config");
+    }
+
+    @Test
+    void requireCreativeFalseLiftsTheCreativeGate() {
+        // §26.1 permissions.require_creative = false: the creative gate
+        // stops binding — survival players pass without the node.
+        OpAdmission.PermissionSettings open = new OpAdmission.PermissionSettings(1, false, 4);
+        assertTrue(OpAdmission.decide(inputUnderPolicy(open, operatorSurvival(false))).isEmpty(),
+                "an operator in survival passes when require_creative is false");
+        // The gate lifts the CREATIVE half only — the base permission and
+        // the tool gate still bind a plain player.
+        assertEquals(ErrorCode.E_NOT_PERMITTED,
+                OpAdmission.decide(inputUnderPolicy(open, nonOpSurvival())).orElseThrow().code(),
+                "require_creative false does not grant the base permission");
+        // Survival-equivalent modes (#144 gamemode matrix): a level-0
+        // player with the nodes passes on the node route alone.
+        OpAdmission.PlayerFacts nodeSurvival = new OpAdmission.PlayerFacts(0, true, false,
+                false, false, true, false, false, false);
+        assertTrue(OpAdmission.decide(inputUnderPolicy(open, nodeSurvival)).isEmpty(),
+                "node holder in survival passes when require_creative is false");
+    }
+
+    @Test
+    void bypassResolvesViaNodeOrAdminLevel() {
+        // #144: the bypass hooks resolve like every grant — explicit node
+        // OR an admin level at/above the configured admin_level (§19.4
+        // node table: Admins default).
+        OpAdmission.Limits tiny = new OpAdmission.Limits(1_000L,
+                OpAdmission.MAX_PARAMETER_BYTES, OpAdmission.MAX_JOBS_PER_PLAYER,
+                OpAdmission.MAX_ACTIVE_JOBS);
+        // SMALL is 32,768 cells — far over the 1,000 cap.
+        // Level 0 + the node passes.
+        OpAdmission.PlayerFacts nodeBypass = new OpAdmission.PlayerFacts(0, true, false, false,
+                false, true, true, false, true);
+        assertTrue(OpAdmission.decide(new OpAdmission.Input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillOperation.SCHEMA_VERSION, SMALL, 0, 0, 0, false, nodeBypass, overworld(),
+                tiny, DEFAULT_POLICY)).isEmpty(),
+                "the bypass node at level 0 skips the volume cap");
+        // Admin level passes without any node.
+        OpAdmission.PlayerFacts admin = new OpAdmission.PlayerFacts(4, false, false, false,
+                false, false, false, false, true);
+        assertTrue(OpAdmission.decide(new OpAdmission.Input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillOperation.SCHEMA_VERSION, SMALL, 0, 0, 0, false, admin, overworld(),
+                tiny, DEFAULT_POLICY)).isEmpty(),
+                "the admin level skips the volume cap without a node");
+        // Operator level BELOW admin_level, no node: the cap binds.
+        OpAdmission.PlayerFacts operatorNoNode = new OpAdmission.PlayerFacts(1, false, false,
+                false, false, false, false, false, true);
+        assertEquals(ErrorCode.E_TOO_LARGE, OpAdmission.decide(new OpAdmission.Input(false,
+                PROTOCOL, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillOperation.SCHEMA_VERSION, SMALL, 0, 0, 0, false, operatorNoNode,
+                overworld(), tiny, DEFAULT_POLICY)).orElseThrow().code(),
+                "operator level below admin_level does not bypass");
+        // The configured admin level drives the gate: lowered to 2, the
+        // level-2 actor bypasses without a node.
+        OpAdmission.PermissionSettings loweredAdmin =
+                new OpAdmission.PermissionSettings(1, true, 2);
+        OpAdmission.PlayerFacts level2 = new OpAdmission.PlayerFacts(2, false, false, false,
+                false, false, false, false, true);
+        assertTrue(OpAdmission.decide(new OpAdmission.Input(false, PROTOCOL,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillOperation.SCHEMA_VERSION, SMALL, 0, 0, 0, false, level2, overworld(),
+                tiny, loweredAdmin)).isEmpty(),
+                "level 2 bypasses when admin_level is configured to 2");
     }
 
     @Test
@@ -293,14 +444,40 @@ class OpAdmissionTest {
         // or a vanilla operator level, WITHOUT the creative gate
         // (§19.4 explicit grant, §19.5 trusted-operator default).
         assertTrue(OpAdmission.hasHistoryUndo(
-                new OpAdmission.PlayerFacts(0, false, false, true, false, false, false)),
+                new OpAdmission.PlayerFacts(0, false, false, true, false, false, false,
+                        false, false), DEFAULT_POLICY),
                 "node holder at level 0 must pass");
         assertTrue(OpAdmission.hasHistoryUndo(
-                new OpAdmission.PlayerFacts(1, false, false, false, false, false, false)),
+                new OpAdmission.PlayerFacts(1, false, false, false, false, false, false,
+                        false, false), DEFAULT_POLICY),
                 "level-1 operator without the node must pass");
         assertFalse(OpAdmission.hasHistoryUndo(
-                new OpAdmission.PlayerFacts(0, false, false, false, true, false, false)),
+                new OpAdmission.PlayerFacts(0, false, false, false, false, false, false,
+                        false, true), DEFAULT_POLICY),
                 "level 0 without the node fails even in creative");
+    }
+
+    @Test
+    void historyOthersResolvesViaNodeOrAdminLevel() {
+        // #144 lands the resolution the M8-C admin tooling (#146)
+        // consumes: the explicit node OR an admin level (§19.4).
+        OpAdmission.PlayerFacts nodeHolder = new OpAdmission.PlayerFacts(0, true, false, false,
+                true, false, false, false, true);
+        assertTrue(OpAdmission.hasHistoryOthers(nodeHolder, DEFAULT_POLICY),
+                "the history.others node at level 0 passes");
+        OpAdmission.PlayerFacts admin = new OpAdmission.PlayerFacts(4, false, false, false,
+                false, false, false, false, true);
+        assertTrue(OpAdmission.hasHistoryOthers(admin, DEFAULT_POLICY),
+                "the admin level passes without the node");
+        assertFalse(OpAdmission.hasHistoryOthers(operatorCreative(), DEFAULT_POLICY),
+                "operator level below admin_level fails");
+        // The configured admin level drives the gate.
+        OpAdmission.PermissionSettings loweredAdmin =
+                new OpAdmission.PermissionSettings(1, true, 2);
+        assertTrue(OpAdmission.hasHistoryOthers(
+                new OpAdmission.PlayerFacts(2, false, false, false, false, false, false,
+                        false, true), loweredAdmin),
+                "level 2 passes when admin_level is configured to 2");
     }
 
     @Test
@@ -377,7 +554,7 @@ class OpAdmissionTest {
                 FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
                 FillOperation.SCHEMA_VERSION, SMALL, 0, 0,
                 OpAdmission.MAX_ACTIVE_JOBS, false, nonOpSurvival(), overworld(),
-                OpAdmission.Limits.defaults());
+                OpAdmission.Limits.defaults(), DEFAULT_POLICY);
         assertEquals(ErrorCode.E_NOT_PERMITTED,
                 OpAdmission.decide(nonOpAtCap).orElseThrow().code());
         // An operator at the global cap who is also rate-limited reports
@@ -386,7 +563,7 @@ class OpAdmissionTest {
                 FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
                 FillOperation.SCHEMA_VERSION, SMALL, 0, 0,
                 OpAdmission.MAX_ACTIVE_JOBS, true, operatorCreative(), overworld(),
-                OpAdmission.Limits.defaults());
+                OpAdmission.Limits.defaults(), DEFAULT_POLICY);
         assertEquals(ErrorCode.E_BUSY,
                 OpAdmission.decide(opAtCapRateLimited).orElseThrow().code());
     }
@@ -419,34 +596,35 @@ class OpAdmissionTest {
     @Test
     void hasEditorUseGatesQueriesWithoutTheCreativeGate() {
         // §19.5: /edit status and /edit cancel require editor.use only —
-        // the creative gate (REQUIRE_CREATIVE) applies to mutations, not
-        // queries.
-        assertTrue(OpAdmission.hasEditorUse(operatorCreative()),
+        // the creative gate applies to mutations, not queries.
+        assertTrue(OpAdmission.hasEditorUse(operatorCreative(), DEFAULT_POLICY),
                 "operator level passes the base gate");
-        assertTrue(OpAdmission.hasEditorUse(nonOpCreative(true)),
+        assertTrue(OpAdmission.hasEditorUse(nonOpCreative(true), DEFAULT_POLICY),
                 "the editor.use node passes the base gate");
-        assertFalse(OpAdmission.hasEditorUse(nonOpSurvival()),
+        assertFalse(OpAdmission.hasEditorUse(nonOpSurvival(), DEFAULT_POLICY),
                 "a plain player fails the base gate");
-        assertTrue(OpAdmission.hasEditorUse(operatorSurvival(false)),
+        assertTrue(OpAdmission.hasEditorUse(operatorSurvival(false), DEFAULT_POLICY),
                 "an operator in survival passes — no creative gate on queries");
     }
 
     @Test
     void hasMutationGatesExactlyLikeDecide() {
-        // #135: command-side cut/paste gate through the same editor.use +
-        // creative pair decide() applies — one truth, no drift between
-        // the command channel and the network channel (§19.4, §26.1).
-        assertTrue(OpAdmission.hasMutation(operatorCreative()),
-                "operator creative passes");
-        assertTrue(OpAdmission.hasMutation(nonOpCreative(true)),
-                "the editor.use node with creative passes");
-        assertFalse(OpAdmission.hasMutation(nonOpCreative(false)),
+        // #135/#144: command-side cut/paste and network fills gate through
+        // the same use + tool + creative triple decide() applies — one
+        // truth, no drift between the channels (§19.4, §26.1).
+        assertTrue(OpAdmission.hasMutation(operatorCreative(), DEFAULT_POLICY),
+                "operator creative passes — the level resolves every tool");
+        assertTrue(OpAdmission.hasMutation(nodeHolderCreative(), DEFAULT_POLICY),
+                "the use node WITH a tool node passes");
+        assertFalse(OpAdmission.hasMutation(nonOpCreative(true), DEFAULT_POLICY),
+                "creative with the use node but no tool node fails (#144)");
+        assertFalse(OpAdmission.hasMutation(nonOpCreative(false), DEFAULT_POLICY),
                 "creative without the base permission fails");
-        assertFalse(OpAdmission.hasMutation(nonOpSurvival()),
+        assertFalse(OpAdmission.hasMutation(nonOpSurvival(), DEFAULT_POLICY),
                 "a plain player fails");
-        assertFalse(OpAdmission.hasMutation(operatorSurvival(false)),
+        assertFalse(OpAdmission.hasMutation(operatorSurvival(false), DEFAULT_POLICY),
                 "an operator in survival without the node fails the creative gate");
-        assertTrue(OpAdmission.hasMutation(operatorSurvival(true)),
+        assertTrue(OpAdmission.hasMutation(operatorSurvival(true), DEFAULT_POLICY),
                 "the survival node passes the creative gate");
     }
 }

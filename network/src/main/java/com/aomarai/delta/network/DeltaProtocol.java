@@ -14,8 +14,15 @@ public final class DeltaProtocol {
      * Current wire protocol version. Bump whenever the schema changes:
      * every message carries it, and the schema snapshot test fails if a
      * schema changes without a version bump (AGENTS.md).
+     *
+     * <p>v5 (#144, §19.3/§19.4): the additive {@code s2c_permission_summary}
+     * payload — the permission summary the accepted handshake carries and
+     * every permission change re-sends. Additive only: no existing payload
+     * changed shape, and client and server ship in lockstep in one jar
+     * (§6.1 CL discipline — an older client is refused at the handshake,
+     * never mismatched mid-session).
      */
-    public static final int PROTOCOL_VERSION = 4;
+    public static final int PROTOCOL_VERSION = 5;
 
     /** String form of {@link #PROTOCOL_VERSION} for registrar metadata. */
     public static final String PROTOCOL_VERSION_STRING = Integer.toString(PROTOCOL_VERSION);

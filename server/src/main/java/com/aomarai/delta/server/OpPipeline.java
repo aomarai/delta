@@ -127,7 +127,10 @@ public final class OpPipeline {
             reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     plan.estimatedBlocks()));
             submitUnderSlot(() -> new OpJob(level, requestId, reply, owner,
-                    plan.patch(), plan.states(), plan.estimatedBlocks(), plan.modes()), owner);
+                    plan.patch(), plan.states(), plan.estimatedBlocks(), plan.modes(),
+                    // §19.4 tool gate key (#144): the job carries the tool
+                    // its permission re-validation resolves against.
+                    ServerOperations.toolKeyOf(request.operationTypeId())), owner);
         } catch (DeltaException e) {
             // §25.3 audit line: actor, request id, typed code, and the
             // denied block(s) + rule that fired (carried in the message).
@@ -199,6 +202,9 @@ public final class OpPipeline {
      * forwardBlobs} carries the clipboard's captured block-entity data
      * (#137, §4.5) — written back at each position after its state write,
      * or null when the paste has none (a cut removal, a plain fill).
+     * {@code toolKey} is the editor tool key (§19.5) the paste exercises
+     * — "paste" or "cut" (#144) — so permission re-validation resolves
+     * the job's tool gate against the player's current facts.
      *
      * <p>Returns whether the job was submitted: a typed rejection here
      * (denied descriptors, a state the registry can no longer name after
@@ -206,7 +212,8 @@ public final class OpPipeline {
      */
     public static boolean executePaste(Level level, Patch patch, List<OpWarning> extraWarnings,
             Consumer<CustomPacketPayload> reply, UUID owner, long requestId,
-            PolicySubject subject, WarningSink warnings, Map<BlockPos, CompoundTag> forwardBlobs) {
+            PolicySubject subject, WarningSink warnings, Map<BlockPos, CompoundTag> forwardBlobs,
+            String toolKey) {
         try {
             Plan plan = validate(patch, subject);
             List<OpWarning> all = new ArrayList<>(extraWarnings);
@@ -219,7 +226,7 @@ public final class OpPipeline {
                     plan.estimatedBlocks()));
             submitUnderSlot(() -> new OpJob(level, requestId, reply, owner,
                     plan.patch(), plan.states(), plan.estimatedBlocks(), plan.modes(),
-                    forwardBlobs), owner);
+                    forwardBlobs, toolKey), owner);
             return true;
         } catch (DeltaException e) {
             // §25.3 audit line: actor, request id, typed code, and the
