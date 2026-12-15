@@ -138,6 +138,27 @@ public final class ClipboardUploadHandler {
         return canImport(permissionLevelId, hasImportNode);
     }
 
+    /**
+     * The export decision, pure for testing (§21.9): the editor clipboard
+     * export node OR operator level ≥ the default operator level — the
+     * §19.5 permissions table (:1494 "Save clipboard to server or client
+     * file — Operators"). Used by {@code /edit save} (#137).
+     */
+    static boolean canExport(int permissionLevelId, boolean hasExportNode) {
+        return hasExportNode || permissionLevelId >= OpAdmission.DEFAULT_OPERATOR_LEVEL;
+    }
+
+    static boolean canExport(ServerPlayer player) {
+        PermissionSet permissions = player.permissions();
+        int permissionLevelId = permissions instanceof LevelBasedPermissionSet levelSet
+                ? levelSet.level().id()
+                : 0;
+        boolean hasExportNode = permissions.hasPermission(
+                Permission.Atom.create(
+                        Identifier.fromNamespaceAndPath(DeltaMod.MODID, "editor.clipboard.export")));
+        return canExport(permissionLevelId, hasExportNode);
+    }
+
     /** The audit actor id (§25.3): a player uuid string, matching {@link ClipboardStore}. */
     private static String actorId(ServerPlayer player) {
         return player.getUUID().toString();

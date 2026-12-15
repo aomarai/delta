@@ -9,7 +9,11 @@ import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.SectionDelta;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -18,8 +22,9 @@ import org.junit.jupiter.api.Test;
  * the exact cell positions every primitive produces (integer-exact, no
  * rounding), the rotate-then-mirror composition order, cut's single-
  * descriptor removal ({@code replaceWith}) and the world-check scan
- * ({@code Bounds}). Pure over core types — no Minecraft, deterministic
- * (§21.9).
+ * ({@code Bounds}). Pure over core types; the #137 blob section adds MC
+ * VALUE types only (BlockPos, CompoundTag) — still no game bootstrap,
+ * deterministic (§21.9).
  *
  * <p>Fixture: one section at (0, −4, 0) — world base (0, −64, 0) — with
  * three cells: A stone at relative (0,0,0), B dirt at relative (2,0,1),
@@ -196,5 +201,75 @@ class ClipboardTransformsTest {
     @Test
     void scanEmptyPatchIsEmpty() {
         assertTrue(ClipboardTransforms.scan(Patch.empty()).isEmpty());
+    }
+
+    // --- #137: block-entity blob transforms (§4.5 paste composition) ---
+
+    /** The fixture patch's three cells as blobs: same positions, empty payloads. */
+    private static Map<BlockPos, CompoundTag> fixtureBlobs() {
+        Map<BlockPos, CompoundTag> blobs = new HashMap<>();
+        blobs.put(new BlockPos(0, -64, 0), new CompoundTag());
+        blobs.put(new BlockPos(2, -64, 1), new CompoundTag());
+        blobs.put(new BlockPos(1, -63, 0), new CompoundTag());
+        return Map.copyOf(blobs);
+    }
+
+    /** Sorted world positions of a blob map — the "x,y,z" form of positions(). */
+    private static List<String> blobPositions(Map<BlockPos, CompoundTag> blobs) {
+        List<String> out = new ArrayList<>();
+        for (BlockPos pos : blobs.keySet()) {
+            out.add(pos.getX() + "," + pos.getY() + "," + pos.getZ());
+        }
+        out.sort(String::compareTo);
+        return out;
+    }
+
+    /** One paste configuration: destination, quarter-turns and mirror axis. */
+    private record BlobConfig(int destX, int destY, int destZ, boolean hasDestination,
+            int quarterTurns, Patch.MirrorAxis mirrorAxis) {}
+
+    @Test
+    void blockEntitiesIdentityReturnsTheRawMap() {
+        Map<BlockPos, CompoundTag> blobs = fixtureBlobs();
+        assertSame(blobs, ClipboardTransforms.applyBlockEntities(blobs, ORIGIN_X, ORIGIN_Y,
+                ORIGIN_Z, 0, 0, 0, false, 0, null));
+    }
+
+    @Test
+    void blockEntitiesEmptyMapReturnsTheRawMap() {
+        Map<BlockPos, CompoundTag> empty = Map.of();
+        assertSame(empty, ClipboardTransforms.applyBlockEntities(empty, ORIGIN_X, ORIGIN_Y,
+                ORIGIN_Z, 100, 64, 100, true, 1, Patch.MirrorAxis.Z));
+    }
+
+    @Test
+    void blockEntitiesMatchThePatchTransformCellForCell() {
+        // The SAME fixture cells under the SAME compositions: every blob
+        // position must equal the transformed patch's cell positions —
+        // the blob math is the patch math, not a second implementation.
+        Map<BlockPos, CompoundTag> blobs = fixtureBlobs();
+        Patch patch = fixture();
+        List<BlobConfig> configs = List.of(
+                new BlobConfig(0, 0, 0, false, 0, null),
+                new BlobConfig(100, 64, 100, true, 0, null),
+                new BlobConfig(0, 0, 0, false, 1, null),
+                new BlobConfig(0, 0, 0, false, 2, null),
+                new BlobConfig(0, 0, 0, false, 3, null),
+                new BlobConfig(0, 0, 0, false, 0, Patch.MirrorAxis.X),
+                new BlobConfig(0, 0, 0, false, 0, Patch.MirrorAxis.Y),
+                new BlobConfig(0, 0, 0, false, 0, Patch.MirrorAxis.Z),
+                new BlobConfig(0, 0, 0, false, 1, Patch.MirrorAxis.X),
+                new BlobConfig(100, 64, 100, true, 1, Patch.MirrorAxis.Y));
+        for (BlobConfig config : configs) {
+            List<String> expected = positions(ClipboardTransforms.apply(patch,
+                    ORIGIN_X, ORIGIN_Y, ORIGIN_Z, config.destX(), config.destY(),
+                    config.destZ(), config.hasDestination(), config.quarterTurns(),
+                    config.mirrorAxis()));
+            List<String> actual = blobPositions(ClipboardTransforms.applyBlockEntities(blobs,
+                    ORIGIN_X, ORIGIN_Y, ORIGIN_Z, config.destX(), config.destY(),
+                    config.destZ(), config.hasDestination(), config.quarterTurns(),
+                    config.mirrorAxis()));
+            assertEquals(expected, actual, "config " + config);
+        }
     }
 }

@@ -111,6 +111,11 @@ public final class OpJob {
     // derived from the undo capture — null for a forward job (which
     // captures instead of restoring).
     private final Map<BlockPos, CompoundTag> restoreBlobs;
+    // Paste blob write-back (#137, §4.5): the clipboard's captured
+    // block-entity snapshots by position, written back after each state
+    // write — null when the paste carries no blobs (cut removals, plain
+    // fills, undo).
+    private final Map<BlockPos, CompoundTag> forwardBlobs;
     // The captured inverse an undo job restores (#61) — null for a
     // forward job. On failure the consumed history entry is re-recorded
     // best-effort ({@link #reRecordUndoIfFailed}, #61 review).
@@ -148,7 +153,20 @@ public final class OpJob {
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal, PlacementMode[] modes) {
         this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null,
-                null, modes);
+                null, modes, null);
+    }
+
+    /**
+     * Forward job carrying the clipboard's block-entity blobs (#137, §4.5):
+     * each written position's captured entity data goes back after the
+     * state write. {@code forwardBlobs} may be null or empty (a paste
+     * without contents).
+     */
+    OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
+            Patch patch, BlockState[] states, long blocksTotal, PlacementMode[] modes,
+            Map<BlockPos, CompoundTag> forwardBlobs) {
+        this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null,
+                null, modes, forwardBlobs);
     }
 
     /**
@@ -168,12 +186,13 @@ public final class OpJob {
         // Undo never uses a placement mode (#126, §8.1): an inverse
         // restores the captured states exactly — raw by construction.
         return new OpJob(level, requestId, reply, owner, capture.inverse(), states, blocksTotal,
-                false, capture, dimension, null);
+                false, capture, dimension, null, null);
     }
 
     private OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal, boolean captureEnabled,
-            InverseCapture undoCapture, String undoDimension, PlacementMode[] modes) {
+            InverseCapture undoCapture, String undoDimension, PlacementMode[] modes,
+            Map<BlockPos, CompoundTag> forwardBlobs) {
         this.level = level;
         this.requestId = requestId;
         this.reply = reply;
@@ -187,6 +206,7 @@ public final class OpJob {
         this.capture = captureEnabled ? new InverseAccumulator(patch) : null;
         this.descriptorCache = captureEnabled ? new HashMap<>() : null;
         this.restoreBlobs = undoCapture == null ? null : undoCapture.blockEntities();
+        this.forwardBlobs = forwardBlobs;
         this.undoCapture = undoCapture;
         this.undoDimension = undoDimension;
         // #126 placement modes (§33.8): null = undo (always raw). The
@@ -519,6 +539,18 @@ public final class OpJob {
                             requestId, pos);
                 }
             }
+            if (forwardBlobs != null) {
+                // Paste (#137, §4.5 ordering): the clipboard blob goes back
+                // AFTER the state write — the setBlock path removed any
+                // existing entity. Same lenient failure stance as undo
+                // (§33.11: unresolvable type logs, the state write stands).
+                // Positions skipped by the no-op check above keep their
+                // contents — the same cheap-fingerprint limit as undo, CL-2.
+                if (!restoreBlob(level, pos, write, forwardBlobs.get(pos))) {
+                    DeltaMod.LOGGER.error("Delta paste blob restore failed: requestId={} pos={}",
+                            requestId, pos);
+                }
+            }
             if (capture != null) {
                 // Commit AFTER the write succeeded: a failed setBlock must
                 // not poison the partial inverse.
@@ -568,7 +600,7 @@ public final class OpJob {
             level.setBlockEntity(be);
             return true;
         } catch (RuntimeException e) {
-            DeltaMod.LOGGER.warn("Delta undo blob restore: entity type unresolvable at {}",
+            DeltaMod.LOGGER.warn("Delta blob restore: entity type unresolvable at {}",
                     pos, e);
             return false;
         }

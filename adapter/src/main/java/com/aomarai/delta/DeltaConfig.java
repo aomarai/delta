@@ -137,6 +137,27 @@ public final class DeltaConfig {
     public static final ModConfigSpec.IntValue UPLOAD_IDLE_TIMEOUT_MS;
 
     /**
+     * Block-entity count cap per schematic upload or saved blueprint
+     * (#137). Default 4096, bounded 1..65536: §20.7 :1787-1790 bounds
+     * "entity counts and string lengths" for hostile input — the v2
+     * trailer's entry count is bounds-checked before allocation, and the
+     * same caps guard uploads, saved blueprints and adapter imports
+     * (:1789-1790: "limits on decompressed size … palette size, nesting
+     * depth, entity counts and string lengths").
+     */
+    public static final ModConfigSpec.IntValue SCHEMATIC_MAX_BLOCK_ENTITIES;
+
+    /**
+     * Total block-entity blob bytes per schematic upload or saved
+     * blueprint (#137). Default 1 MiB, bounded 4 KiB..64 MiB: §20.7
+     * :1787-1790 — blob bytes are counted per entry and in total while
+     * decoding. A captured {@code saveWithFullMetadata} blob typically
+     * runs hundreds of bytes (§4.5 contents), so 1 MiB covers thousands
+     * of entities with room to spare.
+     */
+    public static final ModConfigSpec.IntValue SCHEMATIC_MAX_BLOB_BYTES;
+
+    /**
      * Scheduler per-tick edit budget in milliseconds (§26.1
      * {@code scheduler.base_budget_ms}, #68). Default 10, bounded 1..25:
      * §21.10 puts the adaptive clamp at "about 1 ms / about half a tick"
@@ -270,6 +291,14 @@ public final class DeltaConfig {
         UPLOAD_IDLE_TIMEOUT_MS = builder
                 .comment("Upload idle timeout in milliseconds; applies to every step (§20.6 step 5, #136).")
                 .defineInRange("upload_idle_timeout_ms", 60000, 1000, 3600000);
+        // Schematic hostile limits (§20.7 :1787-1790, #137): shared by the
+        // upload transfer, saved blueprints and the schematic adapters.
+        SCHEMATIC_MAX_BLOCK_ENTITIES = builder
+                .comment("Block-entity count cap per schematic upload or saved blueprint (§20.7 hostile limits, #137).")
+                .defineInRange("schematic_max_block_entities", 4096, 1, 65536);
+        SCHEMATIC_MAX_BLOB_BYTES = builder
+                .comment("Total block-entity blob bytes per schematic upload or saved blueprint (§20.7 hostile limits, #137).")
+                .defineInRange("schematic_max_blob_bytes", 1024 * 1024, 4096, 64 * 1024 * 1024);
         builder.pop();
         builder.push("scheduler");
         BASE_BUDGET_MS = builder

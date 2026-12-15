@@ -10,6 +10,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.zip.GZIPInputStream;
@@ -30,7 +31,19 @@ import java.util.zip.GZIPOutputStream;
  * [int originX] [int originY] [int originZ]
  * [int dimensionLen] [dimensionLen bytes UTF-8]
  * [int compressedLen] [compressedLen bytes gzip of Patch.serialize()]
+ * --- dataVersion >= 2 (#137) ---
+ * [int beCount]
+ *   beCount × [int x] [int y] [int z] [int nbtLen] [nbtLen bytes NBT]
+ * [int versionCount]
+ *   versionCount × [int len] [len bytes UTF-8]
  * </pre>
+ *
+ * <p>The v2 trailer carries the §20.7 block-entity blobs (origin-relative
+ * coordinates, NBT bytes as written by {@code saveWithFullMetadata} —
+ * materialization is a server-side concern, so this class stays MC-free)
+ * and the referenced-mod versions parallel to {@link
+ * #referencedModsOf}. A v1 envelope (dataVersion 1) decodes with empty
+ * trailer lists — the documented upgrade path.
  *
  * <p>Decoding is hostile-input-hardened (§20.7 :1787-1790): the decompressor
  * byte-counts against the caller's cap and aborts with typed
@@ -64,7 +77,18 @@ public final class ClipboardArtifact {
     /** Dimension strings are informational metadata; 256 bytes bounds the field. */
     static final int MAX_DIMENSION_BYTES = 256;
 
-    /** A decoded envelope: the §20.3 patch plus its §20.7 metadata. */
+    /**
+     * One block-entity blob with its ORIGIN-RELATIVE coordinates and its
+     * raw NBT bytes (v2 trailer, #137). {@code nbt} is bounded by the
+     * caller's blob cap at decode; parsing it is the materializer's job
+     * (§20.7 hostile limits).
+     */
+    public record BlockEntityEntry(int x, int y, int z, byte[] nbt) {}
+
+    /**
+     * A decoded envelope: the §20.3 patch plus its §20.7 metadata. The
+     * trailer lists are empty for a v1 envelope (the upgrade path).
+     */
     public record Decoded(
             int formatTag,
             int dataVersion,
@@ -72,7 +96,9 @@ public final class ClipboardArtifact {
             int originY,
             int originZ,
             String dimension,
-            Patch patch) {}
+            Patch patch,
+            List<BlockEntityEntry> blockEntities,
+            List<String> referencedModVersions) {}
 
     /** True when {@code formatTag} names a format this build implements. */
     public static boolean isKnownFormat(int formatTag) {
@@ -103,15 +129,30 @@ public final class ClipboardArtifact {
     private ClipboardArtifact() {}
 
     /**
+     * v1-compatible encode: no block entities, no mod versions (the trailer
+     * is written only for {@code dataVersion >= 2}).
+     */
+    public static byte[] encode(int formatTag, int dataVersion, int originX, int originY,
+            int originZ, String dimension, Patch patch) {
+        return encode(formatTag, dataVersion, originX, originY, originZ, dimension, patch,
+                List.of(), List.of());
+    }
+
+    /**
      * Encodes an artifact envelope. The gzip stream writes to memory, so the
      * only failure mode is an {@link IOException} from the underlying
      * byte-array stream — reported as typed {@link ErrorCode#E_INTERNAL}
      * (§22.6), never as a raw crash.
      *
+     * @param blockEntities the v2 trailer's blob entries (origin-relative
+     *     coordinates); ignored for {@code dataVersion < 2}
+     * @param referencedModVersions the §20.7 mod-version list parallel to
+     *     {@link #referencedModsOf}; ignored for {@code dataVersion < 2}
      * @throws DeltaException E_INTERNAL if the in-memory gzip stream fails
      */
     public static byte[] encode(int formatTag, int dataVersion, int originX, int originY,
-            int originZ, String dimension, Patch patch) {
+            int originZ, String dimension, Patch patch, List<BlockEntityEntry> blockEntities,
+            List<String> referencedModVersions) {
         byte[] dimensionBytes = dimension.getBytes(StandardCharsets.UTF_8);
         byte[] patchBytes = patch.serialize();
         try {
@@ -132,11 +173,44 @@ public final class ClipboardArtifact {
             byte[] gz = compressed.toByteArray();
             data.writeInt(gz.length);
             data.write(gz);
+            if (dataVersion >= 2) {
+                data.writeInt(blockEntities.size());
+                for (BlockEntityEntry entry : blockEntities) {
+                    data.writeInt(entry.x());
+                    data.writeInt(entry.y());
+                    data.writeInt(entry.z());
+                    data.writeInt(entry.nbt().length);
+                    data.write(entry.nbt());
+                }
+                data.writeInt(referencedModVersions.size());
+                for (String version : referencedModVersions) {
+                    byte[] versionBytes = version.getBytes(StandardCharsets.UTF_8);
+                    data.writeInt(versionBytes.length);
+                    data.write(versionBytes);
+                }
+            }
             data.flush();
             return out.toByteArray();
         } catch (IOException e) {
             throw new DeltaException(ErrorCode.E_INTERNAL, "artifact encode failed: " + e);
         }
+    }
+
+    /** Default blob cap (1 MiB) for cap-free callers; production reads config. */
+    static final int DEFAULT_MAX_BLOB_BYTES = 1024 * 1024;
+
+    /** Default entry cap (4096) for cap-free callers; production reads config. */
+    static final int DEFAULT_MAX_BLOCK_ENTITIES = 4096;
+
+    /** §20.7 mod-version list bound — distinct namespaces are far fewer. */
+    static final int MAX_VERSIONS = 4096;
+
+    /**
+     * Decodes an artifact envelope with the default hostile caps.
+     */
+    public static Decoded decode(byte[] envelope, long maxDecompressedBytes) {
+        return decode(envelope, maxDecompressedBytes, DEFAULT_MAX_BLOCK_ENTITIES,
+                DEFAULT_MAX_BLOB_BYTES);
     }
 
     /**
@@ -146,12 +220,18 @@ public final class ClipboardArtifact {
      *        the bound for every field)
      * @param maxDecompressedBytes the §20.7 compression-bomb cap; the
      *        decompressor aborts over it BEFORE allocating more
+     * @param maxBlockEntities the v2 trailer's entry-count cap (§20.7
+     *        entity-count limit, :1787-1790)
+     * @param maxBlobBytes the v2 trailer's TOTAL blob-byte cap (per-entry
+     *        lengths are bounded by the same value)
      * @throws DeltaException E_MALFORMED on bad magic, truncation, an
      *         out-of-range length, a corrupt gzip stream or an unknown
-     *         format tag; E_TOO_LARGE on a decompression bomb; whatever
-     *         typed error {@link Patch#parse} reports for the body
+     *         format tag; E_TOO_LARGE on a decompression bomb or a v2
+     *         trailer over its caps; whatever typed error {@link
+     *         Patch#parse} reports for the body
      */
-    public static Decoded decode(byte[] envelope, long maxDecompressedBytes) {
+    public static Decoded decode(byte[] envelope, long maxDecompressedBytes,
+            int maxBlockEntities, long maxBlobBytes) {
         try {
             DataInputStream data = new DataInputStream(new ByteArrayInputStream(envelope));
             if (data.readInt() != MAGIC) {
@@ -181,8 +261,66 @@ public final class ClipboardArtifact {
             byte[] compressed = new byte[compressedLen];
             data.readFully(compressed);
             byte[] patchBytes = inflateBounded(compressed, maxDecompressedBytes);
+            Patch patch = Patch.parse(patchBytes);
+            String dimension = new String(dimensionBytes, StandardCharsets.UTF_8);
+            if (dataVersion < 2) {
+                // v1 upgrade path (#137): no trailer — empty lists.
+                return new Decoded(formatTag, dataVersion, originX, originY, originZ,
+                        dimension, patch, List.of(), List.of());
+            }
+            int beCount = data.readInt();
+            if (beCount < 0 || beCount > maxBlockEntities) {
+                throw new DeltaException(ErrorCode.E_TOO_LARGE,
+                        "artifact block-entity count " + beCount + " over cap " + maxBlockEntities);
+            }
+            List<BlockEntityEntry> entries = new ArrayList<>(beCount);
+            long totalBlobBytes = 0L;
+            for (int i = 0; i < beCount; i++) {
+                int x = data.readInt();
+                int y = data.readInt();
+                int z = data.readInt();
+                int nbtLen = data.readInt();
+                if (nbtLen < 0 || nbtLen > maxBlobBytes) {
+                    throw new DeltaException(ErrorCode.E_TOO_LARGE,
+                            "artifact block-entity blob length " + nbtLen + " over cap "
+                                    + maxBlobBytes);
+                }
+                totalBlobBytes += nbtLen;
+                if (totalBlobBytes > maxBlobBytes) {
+                    throw new DeltaException(ErrorCode.E_TOO_LARGE,
+                            "artifact block-entity total exceeds cap " + maxBlobBytes);
+                }
+                if (nbtLen > data.available()) {
+                    throw new DeltaException(ErrorCode.E_MALFORMED,
+                            "artifact block-entity blob truncated at entry " + i);
+                }
+                byte[] nbt = new byte[nbtLen];
+                data.readFully(nbt);
+                entries.add(new BlockEntityEntry(x, y, z, nbt));
+            }
+            int versionCount = data.readInt();
+            if (versionCount < 0 || versionCount > MAX_VERSIONS) {
+                throw new DeltaException(ErrorCode.E_TOO_LARGE,
+                        "artifact mod-version count " + versionCount + " over cap "
+                                + MAX_VERSIONS);
+            }
+            List<String> versions = new ArrayList<>(versionCount);
+            for (int i = 0; i < versionCount; i++) {
+                int len = data.readInt();
+                if (len < 0 || len > MAX_DIMENSION_BYTES) {
+                    throw new DeltaException(ErrorCode.E_MALFORMED,
+                            "artifact mod-version length " + len + " out of range");
+                }
+                if (len > data.available()) {
+                    throw new DeltaException(ErrorCode.E_MALFORMED,
+                            "artifact mod-version truncated at entry " + i);
+                }
+                byte[] versionBytes = new byte[len];
+                data.readFully(versionBytes);
+                versions.add(new String(versionBytes, StandardCharsets.UTF_8));
+            }
             return new Decoded(formatTag, dataVersion, originX, originY, originZ,
-                    new String(dimensionBytes, StandardCharsets.UTF_8), Patch.parse(patchBytes));
+                    dimension, patch, List.copyOf(entries), List.copyOf(versions));
         } catch (IOException e) {
             // EOF on a truncated field, a corrupt gzip stream, or anything
             // else the hostile bytes produce: typed rejection (§22.6).

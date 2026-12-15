@@ -2,6 +2,7 @@ package com.aomarai.delta.server;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +13,9 @@ import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.network.ClipboardUploadStatus;
 import com.aomarai.delta.network.S2CClipboardStatus;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -19,6 +23,9 @@ import java.util.Random;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.zip.CRC32;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -37,6 +44,8 @@ class ClipboardTransfersTest {
     private static final int CHUNK_CAP = 64;
     private static final long ARTIFACT_CAP = 64L * 1024;
     private static final long DECOMP_CAP = 1L * 1024 * 1024;
+    private static final long BLOCK_ENTITIES_CAP = 4096L;
+    private static final long BLOB_BYTES_CAP = 1L * 1024 * 1024;
     private static final long INFLIGHT_CAP = 1L * 1024 * 1024;
     private static final long TIMEOUT_MS = 1000L;
     private static final BlockDescriptor DIRT = BlockDescriptor.of("minecraft:dirt");
@@ -64,7 +73,8 @@ class ClipboardTransfersTest {
                 Consumer<BlockDescriptor[]> checker) {
             store = new ClipboardStore(() -> perPlayerCap, () -> globalCap);
             transfers = new ClipboardTransfers(() -> CHUNK_CAP, () -> ARTIFACT_CAP,
-                    () -> DECOMP_CAP, () -> inflightCap, () -> slots, () -> TIMEOUT_MS,
+                    () -> DECOMP_CAP, () -> BLOCK_ENTITIES_CAP, () -> BLOB_BYTES_CAP,
+                    () -> inflightCap, () -> slots, () -> TIMEOUT_MS,
                     clock, store, checker);
         }
 
@@ -527,5 +537,63 @@ class ClipboardTransfersTest {
         assertEquals(repliesBefore, h.replies.size());
         assertEquals(0, h.transfers.activeCount());
         assertEquals(0L, h.transfers.inFlightBytes());
+    }
+
+    // --- #137: the v2 trailer and the v1 upgrade path (§20.7) ---
+
+    /** A valid NBT payload for the v2 trailer entries. */
+    private static byte[] tagBytes() {
+        CompoundTag tag = new CompoundTag();
+        tag.putInt("charge", 7);
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+            NbtIo.write(tag, new DataOutputStream(out));
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    @Test
+    void v2UploadStoresMaterializedBlobsAndVersions() {
+        Harness h = new Harness();
+        Patch patch = randomPatch(1);
+        byte[] envelope = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL,
+                ClipboardStore.DATA_VERSION, 1, 2, 3, "minecraft:overworld", patch,
+                List.of(new ClipboardArtifact.BlockEntityEntry(0, 0, 0, tagBytes())),
+                List.of("9.9.9"));
+        long tid = 20L;
+        begin(h, tid, envelope);
+        streamAll(h, tid, envelope);
+        h.transfers.end(ACTOR, h.reply, tid);
+        S2CClipboardStatus stored = h.replies.get(h.replies.size() - 1);
+        assertEquals(ClipboardUploadStatus.ACCEPTED, stored.status());
+
+        ClipboardStore.Clipboard clip = h.store.get(ACTOR).orElseThrow();
+        assertEquals(ClipboardStore.DATA_VERSION, clip.dataVersion());
+        CompoundTag blob = clip.blockEntities().get(new BlockPos(1, 2, 3));
+        assertNotNull(blob, "origin-relative (0,0,0) materializes at the origin");
+        assertEquals(7, blob.getIntOr("charge", 0));
+        assertEquals(List.of("9.9.9"), clip.referencedModVersions());
+    }
+
+    @Test
+    void v1UploadUpgradesTheRecordInMemory() {
+        Harness h = new Harness();
+        byte[] envelope = ClipboardArtifact.encode(ClipboardArtifact.FORMAT_INTERNAL, 1,
+                1, 2, 3, "minecraft:overworld", randomPatch(1));
+        long tid = 21L;
+        begin(h, tid, envelope);
+        streamAll(h, tid, envelope);
+        h.transfers.end(ACTOR, h.reply, tid);
+        assertEquals(ClipboardUploadStatus.ACCEPTED,
+                h.replies.get(h.replies.size() - 1).status());
+
+        ClipboardStore.Clipboard clip = h.store.get(ACTOR).orElseThrow();
+        assertEquals(ClipboardStore.DATA_VERSION, clip.dataVersion(),
+                "a v1 artifact is accepted and stamped with the store's version");
+        assertTrue(clip.blockEntities().isEmpty(), "v1 carries no blobs (the upgrade path)");
+        assertEquals(List.of("unknown"), clip.referencedModVersions(),
+                "no trailer versions: resolved from the loader — bare JVM degrades");
     }
 }
