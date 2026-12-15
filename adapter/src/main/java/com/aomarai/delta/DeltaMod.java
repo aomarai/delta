@@ -18,8 +18,9 @@ import net.neoforged.neoforge.event.server.ServerStartingEvent;
  * Mod entry (§issue #7). Loads on both client and server; sided-code
  * safety is handled by the separate client class guarded by Dist.CLIENT.
  *
- * <p>M0 skeleton only: registration APIs and config wiring land in later
- * milestones per §12 ordering.</p>
+ * <p>Config wiring lands per §12 ordering. Registry registration arrives
+ * with the milestone that needs it — the gated synthetic dev registry
+ * (#124, §33.15) is the first registrant.</p>
  */
 @Mod(DeltaMod.MODID)
 public class DeltaMod {
@@ -46,6 +47,14 @@ public class DeltaMod {
         modContainer.registerConfig(ModConfig.Type.CLIENT, DeltaClientConfig.SPEC,
                 "delta-client.toml");
         modEventBus.addListener(this::commonSetup);
+
+        // Synthetic dev registry (#124, §33.15): representative modded-style
+        // block entities for the round-trip proof runs. Gated on the dev-run
+        // environment so shipped registries never see test blocks; the
+        // headless E2E run sets DELTA_DEV_E2E=1.
+        if (SyntheticRegistry.enabled()) {
+            SyntheticRegistry.register(modEventBus);
+        }
 
         // Register for server/game events we respond to directly (this class
         // has @SubscribeEvent methods below).

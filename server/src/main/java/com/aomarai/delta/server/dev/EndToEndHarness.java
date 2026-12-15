@@ -1,6 +1,9 @@
 package com.aomarai.delta.server.dev;
 
 import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.SyntheticContainerBlockEntity;
+import com.aomarai.delta.SyntheticRegistry;
+import com.aomarai.delta.server.OpJob;
 import com.aomarai.delta.server.OpScheduler;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -10,11 +13,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
@@ -26,7 +31,9 @@ import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
@@ -161,6 +168,15 @@ public final class EndToEndHarness {
     /** Chest fixture inside the undo box: the BE byte-fidelity proof (§12). */
     private static final BlockPos CHEST_POS = new BlockPos(75, -59, 75);
 
+    /** Sign fixture inside the undo box: text-NBT fidelity (#124, §12 M6). */
+    private static final BlockPos SIGN_POS = new BlockPos(73, -59, 73);
+
+    /** Synthetic-entity fixture inside the undo box: custom-data fidelity (#124). */
+    private static final BlockPos SYNTH_POS = new BlockPos(77, -59, 77);
+
+    /** Scratch position for the §33.11 probes — outside every proof box. */
+    private static final BlockPos PROBE_POS = new BlockPos(70, -59, 70);
+
     /** Position diverged for the §8.3 E_CONFLICT leg, inside the undo box. */
     private static final BlockPos DIVERGE_POS = new BlockPos(75, -55, 75);
 
@@ -264,6 +280,11 @@ public final class EndToEndHarness {
     private int bleed;
     private int undoBleed;
     private boolean chestNbtMatch;
+    /** All representative entities round-tripped byte-for-byte (#124). */
+    private boolean beRoundTripMatch;
+    private int beRoundsMatched;
+    private int beRoundsTotal;
+    private BlockPos firstBeMismatch;
     private boolean accepted;
     private boolean completed;
     private boolean refused;
@@ -291,9 +312,15 @@ public final class EndToEndHarness {
     private ServerPlayer undoPlayer;
     /** Pre-dispatch world state of the refused leg's box, keyed by position. */
     private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
-    /** Pre-fill world state of the undo box (chest included), keyed by position. */
+    /** Pre-fill world state of the undo box (fixtures included), keyed by position. */
     private final Map<BlockPos, BlockState> undoSnapshot = new HashMap<>();
-    private CompoundTag chestSnapshot;
+    /**
+     * Pre-fill full-metadata NBT of every representative block entity in
+     * the undo box (#124, §12 M6): chest items, sign text and the
+     * synthetic custom-data payload. All three must survive the fill →
+     * undo cycle byte-for-byte (§33.11).
+     */
+    private final Map<BlockPos, CompoundTag> beSnapshots = new LinkedHashMap<>();
     /** First failure detail; the halt phase logs the FAIL line. */
     private String failure;
     private boolean ok = true;
@@ -339,6 +366,7 @@ public final class EndToEndHarness {
                 verifyUndoRestore("retry");
                 verifyRetryKeys();
                 emptyProbe();
+                unresolvableProbe();
                 // #69 park-leg precondition: the column must be COLD at
                 // dispatch — beyond the natural load distance and never
                 // preloaded — so only the ticket path can make it FULL.
@@ -374,12 +402,13 @@ public final class EndToEndHarness {
                     LOGGER.info("E2E OK opBlocks={} mismatches=0 refusedUntouched=true bleed=0 "
                                     + "opFillRc={} nonOpFillRc={} notifications=accepted,completed "
                                     + "refusal=message,hint undoFillRc={} undoRcs={},{},{},{} "
-                                    + "chestNbt={} conflict={},{} empty={} consumed=true "
+                                    + "chestNbt={} beRoundTrip={} conflict={},{} empty={} consumed=true "
                                     + "undoKeys=starting,accepted,completed "
                                     + "park={},{} parkGold={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
+                            beRoundTripMatch ? "match" : "mismatch",
                             conflictMessage ? "message" : "missing",
                             conflictHint ? "hint" : "missing",
                             emptyKey ? "key" : "missing",
@@ -390,12 +419,14 @@ public final class EndToEndHarness {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
                                     + "undoFirstMismatch={} undoBleed={} chestNbtMatch={} "
+                                    + "beRounds={}/{} firstBeMismatch={} "
                                     + "opFillRc={} nonOpFillRc={} undoFillRc={} "
                                     + "undoRcs={},{},{},{} accepted={} completed={} refused={} "
                                     + "hinted={}",
                             failure, EXPECTED_OP_BLOCKS, opMismatches, opFirstMismatch,
                             refusedApplied, bleed, undoMismatches, undoFirstMismatch, undoBleed,
-                            chestNbtMatch, opFillRc, nonOpFillRc, undoFillRc, bareUndoRc,
+                            chestNbtMatch, beRoundsMatched, beRoundsTotal, firstBeMismatch,
+                            opFillRc, nonOpFillRc, undoFillRc, bareUndoRc,
                             conflictUndoRc, retryUndoRc, emptyUndoRc, accepted, completed,
                             refused, hinted);
                 }
@@ -452,11 +483,14 @@ public final class EndToEndHarness {
                 }
             }
         }
-        // Undo fixture: a chest with items inside the undo box, snapshotted
-        // (state + full-metadata NBT) before the player fill overwrites the
-        // box. The inverse capture at apply time (#59) records the chest's
-        // NBT as a blob; the restore must return it serialized
-        // byte-for-byte (§12).
+        // Undo fixtures: the representative block-entity set (#124, §12
+        // M6) inside the undo box, snapshotted (state + full-metadata
+        // NBT) before the player fill overwrites the box. The inverse
+        // capture at apply time (#59) records each entity's NBT as a
+        // blob; every restore must return it serialized byte-for-byte
+        // (§33.11). The set covers the three fidelity shapes that
+        // matter: vanilla container items, vanilla text and arbitrary
+        // modded payload data.
         level.setBlock(CHEST_POS, Blocks.CHEST.defaultBlockState(), 0);
         if (!(level.getBlockEntity(CHEST_POS) instanceof ChestBlockEntity chest)) {
             fail("chest fixture did not materialise at " + CHEST_POS);
@@ -464,7 +498,45 @@ public final class EndToEndHarness {
         }
         chest.setItem(4, new ItemStack(Items.DIAMOND, 5));
         chest.setItem(13, new ItemStack(Items.GOLD_INGOT, 17));
-        chestSnapshot = chest.saveWithFullMetadata(level.registryAccess());
+        beSnapshots.put(CHEST_POS, chest.saveWithFullMetadata(level.registryAccess()));
+        level.setBlock(SIGN_POS, Blocks.OAK_SIGN.defaultBlockState(), 0);
+        if (!(level.getBlockEntity(SIGN_POS) instanceof SignBlockEntity sign)) {
+            fail("sign fixture did not materialise at " + SIGN_POS);
+            return false;
+        }
+        sign.setText(sign.getFrontText().setMessage(0, Component.literal("delta-e2e-sign")),
+                false);
+        sign.setChanged();
+        beSnapshots.put(SIGN_POS, sign.saveWithFullMetadata(level.registryAccess()));
+        BlockState syntheticState = SyntheticRegistry.SYNTHETIC_CONTAINER.get()
+                .defaultBlockState();
+        level.setBlock(SYNTH_POS, syntheticState, 0);
+        if (!(level.getBlockEntity(SYNTH_POS) instanceof SyntheticContainerBlockEntity synth)) {
+            fail("synthetic entity fixture did not materialise at " + SYNTH_POS);
+            return false;
+        }
+        synth.setCharge(42);
+        synth.setLabel("delta-e2e-payload");
+        beSnapshots.put(SYNTH_POS, synth.saveWithFullMetadata(level.registryAccess()));
+        // §33.11 default-data-on-place probe (#124): placement goes through
+        // the same flags-0 setBlock primitive the apply path uses, so a
+        // placed synthetic entity must materialise with its default
+        // payload — proof that fill-placed entities start at defaults.
+        // The scratch position sits outside every proof box; the probe
+        // restores it afterwards.
+        BlockState probeOriginal = level.getBlockState(PROBE_POS);
+        level.setBlock(PROBE_POS, syntheticState, 0);
+        if (!(level.getBlockEntity(PROBE_POS) instanceof SyntheticContainerBlockEntity probe)) {
+            fail("synthetic entity did not materialise on placement (§33.11)");
+            return false;
+        }
+        if (probe.getCharge() != SyntheticContainerBlockEntity.DEFAULT_CHARGE
+                || !probe.getLabel().equals(SyntheticContainerBlockEntity.DEFAULT_LABEL)) {
+            fail("synthetic entity default data mismatch: charge=" + probe.getCharge()
+                    + " label=" + probe.getLabel());
+            return false;
+        }
+        level.setBlock(PROBE_POS, probeOriginal, 0);
         for (int x = UNDO_MIN_X; x <= UNDO_MAX_X; x++) {
             for (int y = UNDO_MIN_Y; y <= UNDO_MAX_Y; y++) {
                 for (int z = UNDO_MIN_Z; z <= UNDO_MAX_Z; z++) {
@@ -571,9 +643,9 @@ public final class EndToEndHarness {
 
     /**
      * Verifies an undo round trip restored the box exactly: every position
-     * reads its pre-fill state (the chest position included — its state AND
-     * its NBT, serialized byte-for-byte), and the collar is still clean.
-     * {@code stage} names the leg in the failure detail.
+     * reads its pre-fill state, every representative entity (#124) reads
+     * back its full-metadata NBT byte-for-byte, and the collar is still
+     * clean. {@code stage} names the leg in the failure detail.
      */
     private boolean verifyUndoRestore(String stage) {
         undoMismatches = 0;
@@ -588,21 +660,39 @@ public final class EndToEndHarness {
         }
         undoBleed = collarGold(UNDO_MIN_X, UNDO_MIN_Y, UNDO_MIN_Z, UNDO_MAX_X, UNDO_MAX_Y,
                 UNDO_MAX_Z);
-        if (level.getBlockEntity(CHEST_POS) instanceof ChestBlockEntity chest) {
-            try {
-                chestNbtMatch = Arrays.equals(nbtBytes(chestSnapshot),
-                        nbtBytes(chest.saveWithFullMetadata(level.registryAccess())));
-            } catch (IOException e) {
-                fail("chest NBT serialization (" + stage + "): " + e);
-                return false;
+        // Representative-entity round trip (#124, §33.11): every fixture
+        // entity's full-metadata NBT must come back byte-for-byte.
+        beRoundsMatched = 0;
+        beRoundsTotal = beSnapshots.size();
+        firstBeMismatch = null;
+        chestNbtMatch = false;
+        for (Map.Entry<BlockPos, CompoundTag> entry : beSnapshots.entrySet()) {
+            BlockPos bePos = entry.getKey();
+            boolean match = false;
+            if (level.getBlockEntity(bePos) instanceof BlockEntity be) {
+                try {
+                    match = Arrays.equals(nbtBytes(entry.getValue()),
+                            nbtBytes(be.saveWithFullMetadata(level.registryAccess())));
+                } catch (IOException e) {
+                    fail("entity NBT serialization (" + stage + ") at " + bePos + ": " + e);
+                    return false;
+                }
             }
-        } else {
-            chestNbtMatch = false;
+            if (match) {
+                beRoundsMatched++;
+            } else if (firstBeMismatch == null) {
+                firstBeMismatch = bePos;
+            }
+            if (bePos.equals(CHEST_POS)) {
+                chestNbtMatch = match;
+            }
         }
-        if (!(undoMismatches == 0 && undoBleed == 0 && chestNbtMatch)) {
+        beRoundTripMatch = beRoundsTotal > 0 && beRoundsMatched == beRoundsTotal;
+        if (!(undoMismatches == 0 && undoBleed == 0 && beRoundTripMatch)) {
             fail("undo restore (" + stage + "): mismatches=" + undoMismatches + " first="
                     + undoFirstMismatch + " undoBleed=" + undoBleed + " chestNbtMatch="
-                    + chestNbtMatch);
+                    + chestNbtMatch + " beRounds=" + beRoundsMatched + "/" + beRoundsTotal
+                    + " firstBeMismatch=" + firstBeMismatch);
             return false;
         }
         return true;
@@ -736,6 +826,35 @@ public final class EndToEndHarness {
             return false;
         }
         return true;
+    }
+
+    /**
+     * §33.11 unresolvable-type probe (#124): a blob whose entity type
+     * cannot be resolved in the live registry — the mod-removed-between-
+     * capture-and-restore scenario — must not crash the restore path.
+     * The position keeps the restored block state, no entity appears,
+     * and {@link OpJob#restoreBlob} reports the failure through its
+     * false return. The scratch position is restored afterwards; the
+     * probe touches nothing any leg verifies.
+     */
+    private void unresolvableProbe() {
+        BlockState original = level.getBlockState(PROBE_POS);
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        level.setBlock(PROBE_POS, stone, 0);
+        try {
+            CompoundTag badBlob = new CompoundTag();
+            badBlob.putString("id", "delta:definitely_not_a_block_entity");
+            boolean restored = OpJob.restoreBlob(level, PROBE_POS, stone, badBlob);
+            if (restored) {
+                fail("unresolvable probe: blob reported restored");
+            } else if (!level.getBlockState(PROBE_POS).is(Blocks.STONE)) {
+                fail("unresolvable probe: position lost the target state");
+            } else if (level.getBlockEntity(PROBE_POS) != null) {
+                fail("unresolvable probe: unexpected entity at the position");
+            }
+        } finally {
+            level.setBlock(PROBE_POS, original, 0);
+        }
     }
 
     /**
