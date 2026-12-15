@@ -503,8 +503,12 @@ public final class EditCommands {
         // policy rules never bind it (§33.9) while unscoped rules do.
         PolicySubject subject = player != null ? PolicySubject.ofPlayer(player)
                 : PolicySubject.CONSOLE;
+        // Plan-time warnings (#126, §22.7) render through the command's
+        // own source — the same key-only channel as feedback below.
         OpPipeline.execute(source.getLevel(), request, reply,
-                player != null ? player.getUUID() : null, subject);
+                player != null ? player.getUUID() : null, subject,
+                (key, argument) -> source.sendSuccess(
+                        () -> Component.translatable(key, argument), false));
     }
 
     /** The acting player, or null for the console (§19.5). */

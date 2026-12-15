@@ -1,25 +1,39 @@
 package com.aomarai.delta.server.dev;
 
+import com.aomarai.delta.BlockStateResolver;
+import com.aomarai.delta.DeltaConfig;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.SyntheticContainerBlockEntity;
+import com.aomarai.delta.SyntheticContextBlock;
 import com.aomarai.delta.SyntheticRegistry;
+import com.aomarai.delta.core.FillOperation;
+import com.aomarai.delta.core.FillParameters;
+import com.aomarai.delta.core.Selection;
+import com.aomarai.delta.network.C2SOpRequest;
+import com.aomarai.delta.network.DeltaProtocol;
+import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.server.OpJob;
+import com.aomarai.delta.server.OpPipeline;
 import com.aomarai.delta.server.OpScheduler;
+import com.aomarai.delta.server.PolicySubject;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
@@ -30,12 +44,20 @@ import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RailBlock;
+import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.RailShape;
+import net.minecraft.world.level.block.state.properties.StairsShape;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
@@ -93,6 +115,15 @@ import org.slf4j.Logger;
  * so the proof holds under any valid job-capacity configuration (the
  * single-job {@code max_active_jobs=1} case included): each phase waits
  * for the scheduler to drain before dispatching the next job.
+ *
+ * <p>The M6 placement-mode legs (#126, §33.8) run last: smart
+ * materialization per block class (fence/wall waterlogging from fixture
+ * fluid, rail shape from the simulated facing, stairs half from the
+ * clicked-face rule, synthetic north-driven context), the raw control
+ * proving byte-identical patch hashes across a mode flip (§50 op
+ * identity), strict events proving one {@link BlockEvent.NeighborNotifyEvent}
+ * per write, the unsafe classification in both stances (typed rejection
+ * vs raw + visible warning), and the fluid rule in both directions.
  *
  * <p>The fabricated player is offline-safe by construction: the 4-argument
  * {@code ServerPlayer} ctor initialises the game-mode field, and
@@ -177,6 +208,41 @@ public final class EndToEndHarness {
     /** Scratch position for the §33.11 probes — outside every proof box. */
     private static final BlockPos PROBE_POS = new BlockPos(70, -59, 70);
 
+    // ——— #126 placement-mode leg area (§33.8): one-cell fixtures on the
+    // y=-59 layer in chunk column (5, 5), far from every proof box. ———
+
+    /** Smart leg: fence cell — waterlogged fixture proves the hook context. */
+    private static final BlockPos FENCE_POS = new BlockPos(88, -59, 88);
+
+    /** Smart leg: rail cell — shape from the simulated facing (NORTH). */
+    private static final BlockPos RAIL_POS = new BlockPos(89, -59, 88);
+
+    /** Smart leg: stairs cell — stone floor below fixes clickFace=DOWN. */
+    private static final BlockPos STAIRS_POS = new BlockPos(90, -59, 88);
+
+    /** Smart leg: wall cell — waterlogged fixture proves the hook context. */
+    private static final BlockPos WALL_POS = new BlockPos(91, -59, 88);
+
+    /** Smart leg: two-cell synthetic box along z — north-driven context. */
+    private static final BlockPos SYNTH_A_POS = new BlockPos(92, -59, 88);
+    private static final BlockPos SYNTH_B_POS = new BlockPos(92, -59, 89);
+
+    /** SYNTH_A's north neighbor: cleared to AIR (the active=false leg). */
+    private static final BlockPos SYNTH_A_NORTH = new BlockPos(92, -59, 87);
+
+    /** Strict-events leg: single gold cell — one write, one event. */
+    private static final BlockPos STRICT_POS = new BlockPos(94, -59, 94);
+
+    /** Unsafe leg: single synthetic cell — block stance, then raw+warning. */
+    private static final BlockPos UNSAFE_POS = new BlockPos(93, -59, 94);
+
+    /** Fluid leg: single water cell — denial, then allow. */
+    private static final BlockPos FLUID_POS = new BlockPos(95, -59, 94);
+
+    /** Chunk column of the mode area (preloaded by the mode-leg start). */
+    private static final int MODE_CHUNK_X = FENCE_POS.getX() >> 4;
+    private static final int MODE_CHUNK_Z = FENCE_POS.getZ() >> 4;
+
     /** Position diverged for the §8.3 E_CONFLICT leg, inside the undo box. */
     private static final BlockPos DIVERGE_POS = new BlockPos(75, -55, 75);
 
@@ -189,7 +255,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 7;
+    private static final int HALT_PHASE = 17;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -212,6 +278,44 @@ public final class EndToEndHarness {
     private static final String POLICY_DENY_COMMAND =
             "edit fill 70 -59 70 70 -59 70 minecraft:command_block";
 
+    /**
+     * Placement-mode legs (#126, §33.8): one-cell command-path fills per
+     * block class. The fence leg additionally runs through the pipeline
+     * DIRECTLY (payload capture) for the patch-hash identity proof: a mode
+     * flip changes no op hash (§50 op identity).
+     */
+    private static final String SMART_FENCE_COMMAND =
+            "edit fill 88 -59 88 88 -59 88 minecraft:oak_fence";
+    private static final String SMART_RAIL_COMMAND =
+            "edit fill 89 -59 88 89 -59 88 minecraft:rail";
+    private static final String SMART_STAIRS_COMMAND =
+            "edit fill 90 -59 88 90 -59 88 minecraft:oak_stairs";
+    private static final String SMART_WALL_COMMAND =
+            "edit fill 91 -59 88 91 -59 88 minecraft:cobblestone_wall";
+    private static final String SMART_SYNTH_COMMAND =
+            "edit fill 92 -59 88 92 -59 89 delta:synthetic_context";
+    private static final String STRICT_COMMAND =
+            "edit fill 94 -59 94 94 -59 94 minecraft:gold_block";
+    private static final String UNSAFE_COMMAND =
+            "edit fill 93 -59 94 93 -59 94 delta:synthetic_context";
+    private static final String FLUID_COMMAND =
+            "edit fill 95 -59 94 95 -59 94 minecraft:water";
+
+    /**
+     * Per-block MODE overrides for the smart legs (#126): the id-form
+     * override grammar proven end-to-end; the global mode stays raw.
+     */
+    private static final List<String> SMART_MODE_OVERRIDES = List.of(
+            "minecraft:oak_fence=MODE:smart",
+            "minecraft:rail=MODE:smart",
+            "minecraft:oak_stairs=MODE:smart",
+            "minecraft:cobblestone_wall=MODE:smart",
+            "delta:synthetic_context=MODE:smart");
+
+    /** The unsafe classification override for the unsafe leg. */
+    private static final List<String> UNSAFE_OVERRIDES =
+            List.of("delta:synthetic_context=UNSAFE");
+
     /** Stable offline identity for the fabricated non-op player. */
     private static final UUID NON_OP_UUID =
             UUID.nameUUIDFromBytes("delta-e2e-nonop".getBytes(StandardCharsets.UTF_8));
@@ -233,6 +337,8 @@ public final class EndToEndHarness {
     private static final String CONFLICT_HINT_KEY = "delta.op_hint.e_conflict";
     private static final String DENIED_KEY = "delta.op_rejected.e_unsupported_block";
     private static final String DENIED_HINT_KEY = "delta.op_hint.e_unsupported_block";
+    /** The unsafe-raw warning key (#126, §22.7) — single source DeltaMessages. */
+    private static final String UNSAFE_WARNING_KEY = "delta.op_warning.unsafe_blocks";
 
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
@@ -266,8 +372,8 @@ public final class EndToEndHarness {
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–6 await drain + verify + next dispatch,
-     * 7 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–16 await drain + verify + next
+     * dispatch, 17 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -310,6 +416,19 @@ public final class EndToEndHarness {
     private int parkGold;
     private boolean policyDenyMessage;
     private boolean policyDenyHint;
+    /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
+    private int neighborEvents;
+    /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
+    private String smartFenceHash;
+    /** Pre-dispatch state of the fluid cell (restored after the allow leg). */
+    private BlockState fluidBefore;
+    /** Payload replies of the direct pipeline dispatches (#126 hash leg). */
+    private final List<CustomPacketPayload> modeReplies = new ArrayList<>();
+    /** Visible warnings recorded by the direct dispatch sink (#126, §22.7). */
+    private final List<String> modeWarnings = new ArrayList<>();
+    private long nextModeRequestId = 1_000_000L;
+    /** Command source of the current mode leg. */
+    private CapturingSource modeSource;
     private CapturingSource opSource;
     private CapturingSource nonOpSource;
     private CapturingSource undoFillSource;
@@ -340,6 +459,17 @@ public final class EndToEndHarness {
         server = event.getServer();
         level = server.overworld();
         LOGGER.info("E2E harness active; level={}", level);
+    }
+
+    /**
+     * NeighborNotifyEvent counter (#126 strict-events proof): the harness
+     * instance is registered on the game bus (DevHarnesses), so the
+     * strict-events writes arrive here — flags-0 writes (raw, smart, and
+     * every fixture setBlock) never do.
+     */
+    @SubscribeEvent
+    public void onNeighborNotify(BlockEvent.NeighborNotifyEvent event) {
+        neighborEvents++;
     }
 
     @SubscribeEvent
@@ -403,6 +533,63 @@ public final class EndToEndHarness {
                 if (!drained("park fill job")) return;
                 verifyParkLeg();
                 verifyPolicyDenialLeg();
+                // #126: the placement-mode legs run last — the mode chunk
+                // column is requested here; phase 7 gates on it being
+                // FULL, lays the fixtures and dispatches the first leg.
+                phase = modeLegStart() ? 7 : HALT_PHASE;
+            }
+            case 7 -> {
+                // The mode chunk column must be FULL before the fixtures
+                // land: a direct setBlock has no ticket path, unlike the
+                // pipeline's jobs. The spin reuses the shared wait budget.
+                int next = modeLegGate();
+                if (next >= 0) {
+                    phase = next;
+                }
+            }
+            case 8 -> {
+                if (!drained("smart fence job")) return;
+                phase = verifySmartFence() && dispatchSmartLeg(SMART_RAIL_COMMAND, "SmartRail")
+                        ? 9 : HALT_PHASE;
+            }
+            case 9 -> {
+                if (!drained("smart rail job")) return;
+                phase = verifySmartRail()
+                        && dispatchSmartLeg(SMART_STAIRS_COMMAND, "SmartStairs")
+                        ? 10 : HALT_PHASE;
+            }
+            case 10 -> {
+                if (!drained("smart stairs job")) return;
+                phase = verifySmartStairs() && dispatchSmartLeg(SMART_WALL_COMMAND, "SmartWall")
+                        ? 11 : HALT_PHASE;
+            }
+            case 11 -> {
+                if (!drained("smart wall job")) return;
+                phase = verifySmartWall()
+                        && dispatchSmartLeg(SMART_SYNTH_COMMAND, "SmartSynth")
+                        ? 12 : HALT_PHASE;
+            }
+            case 12 -> {
+                if (!drained("smart synthetic job")) return;
+                phase = verifySmartSynth() && startRawControl() ? 13 : HALT_PHASE;
+            }
+            case 13 -> {
+                if (!drained("raw control job")) return;
+                phase = verifyRawControl() && startStrictLeg() ? 14 : HALT_PHASE;
+            }
+            case 14 -> {
+                if (!drained("strict events job")) return;
+                phase = verifyStrictLeg() && unsafeBlockLeg() && unsafeRawLeg()
+                        ? 15 : HALT_PHASE;
+            }
+            case 15 -> {
+                if (!drained("unsafe raw job")) return;
+                phase = verifyUnsafeRawLeg() && fluidDenyLeg() && fluidAllowLeg()
+                        ? 16 : HALT_PHASE;
+            }
+            case 16 -> {
+                if (!drained("fluid allow job")) return;
+                verifyFluidLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -937,6 +1124,374 @@ public final class EndToEndHarness {
             fail("policy denial leg: message=" + message + " hint=" + hint + " untouched="
                     + untouched + " rc=" + rc);
         }
+    }
+
+    /**
+     * #126 mode-leg start (phase 6 tail): request the mode chunk column
+     * (async — the phase-7 gate waits for it to be FULL) and arm the
+     * per-block MODE overrides. Fixtures and the first dispatch run in
+     * phase 7: a direct setBlock has no ticket path, unlike the
+     * pipeline's jobs, so the chunk must be loaded first.
+     */
+    private boolean modeLegStart() {
+        level.getChunk(MODE_CHUNK_X, MODE_CHUNK_Z);
+        DeltaConfig.POLICY_OVERRIDES.set(SMART_MODE_OVERRIDES);
+        return true;
+    }
+
+    /**
+     * Phase 7 spin: the mode chunk must be FULL before the fixtures land.
+     * Returns -1 while waiting, HALT_PHASE on timeout (failure recorded),
+     * or the next phase once the fixtures are laid and the smart fence
+     * leg dispatched. Fixtures make every hook context deterministic
+     * (§33.8): waterlogged states at the fence/wall cells (contained
+     * fluid — the hooks read getFluidState at the position; no free
+     * water means no ticking, no spread, no event contamination), a
+     * stone floor below the stairs cell (clickFace=DOWN → top half), and
+     * the synthetic cell's north neighbor cleared to air (the
+     * active=false leg).
+     */
+    private int modeLegGate() {
+        if (!level.getChunkSource().hasChunk(MODE_CHUNK_X, MODE_CHUNK_Z)) {
+            if (++waitTicks > WAIT_TIMEOUT_TICKS) {
+                fail("mode chunk (" + MODE_CHUNK_X + ", " + MODE_CHUNK_Z
+                        + ") not loaded after " + waitTicks + " ticks");
+                return HALT_PHASE;
+            }
+            return -1;
+        }
+        waitTicks = 0;
+        level.setBlock(FENCE_POS, waterlogged(Blocks.OAK_FENCE.defaultBlockState()), 0);
+        level.setBlock(WALL_POS, waterlogged(Blocks.COBBLESTONE_WALL.defaultBlockState()), 0);
+        level.setBlock(STAIRS_POS.below(), Blocks.STONE.defaultBlockState(), 0);
+        level.setBlock(SYNTH_A_NORTH, Blocks.AIR.defaultBlockState(), 0);
+        // The smart fence leg dispatches DIRECTLY through the pipeline:
+        // the reply consumer captures the S2COpCompleted payload whose
+        // patch hash is the mode-flip identity baseline (§50 op identity).
+        dispatchDirectFill(FENCE_POS, Blocks.OAK_FENCE.defaultBlockState());
+        return 8;
+    }
+
+    /**
+     * Dispatches a one-cell fill DIRECTLY through the pipeline (#126 hash
+     * leg): the reply consumer captures payloads — S2COpCompleted carries
+     * the patch hash (§50 op identity) — and the warning sink records
+     * visible warnings (§22.7). Console shape (AgreementHarness's
+     * pattern): owner null holds no JobTracker slot; unscoped rules bind.
+     */
+    private void dispatchDirectFill(BlockPos pos, BlockState target) {
+        modeReplies.clear();
+        modeWarnings.clear();
+        Selection selection = Selection.box(pos.getX(), pos.getY(), pos.getZ(),
+                pos.getX(), pos.getY(), pos.getZ());
+        byte[] parameters =
+                FillParameters.of(BlockStateResolver.descriptorOf(target)).toBytes();
+        C2SOpRequest request = new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION,
+                nextModeRequestId++, FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                selection, parameters, 0L, 0, selection.volumeUpperBound());
+        OpPipeline.execute(level, request, modeReplies::add, null, PolicySubject.CONSOLE,
+                (key, argument) -> modeWarnings.add(key + ' ' + argument));
+    }
+
+    /** The patch hash of the captured completion payload, or null. */
+    private String completedHash() {
+        for (CustomPacketPayload reply : modeReplies) {
+            if (reply instanceof S2COpCompleted completed) {
+                return completed.patchHash();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Phase 8: the smart fence landed WATERLOGGED — the hook read the
+     * fixture fluid at the position (context materialization, §33.8; the
+     * deviation rule lets the hook's non-default value win) — with no
+     * neighbor events (smart places with flags 0) and no warnings, and
+     * the patch hash is captured for the mode-flip identity proof.
+     */
+    private boolean verifySmartFence() {
+        BlockState fence = level.getBlockState(FENCE_POS);
+        boolean wet = fence.is(Blocks.OAK_FENCE)
+                && fence.getValue(BlockStateProperties.WATERLOGGED);
+        smartFenceHash = completedHash();
+        if (!(wet && neighborEvents == 0 && smartFenceHash != null
+                && modeWarnings.isEmpty())) {
+            fail("smart fence leg: waterlogged=" + wet + " events=" + neighborEvents
+                    + " hash=" + smartFenceHash + " warnings=" + modeWarnings);
+            return false;
+        }
+        return true;
+    }
+
+    /** Dispatches one command-path mode leg (console-shaped source). */
+    private boolean dispatchSmartLeg(String command, String label) {
+        modeSource = new CapturingSource(server, level, null, "DeltaE2E" + label);
+        int rc;
+        try {
+            rc = server.getCommands().getDispatcher().execute(command, modeSource);
+        } catch (CommandSyntaxException e) {
+            fail(label + " dispatch: " + e.getMessage());
+            return false;
+        }
+        if (rc != 1) {
+            fail(label + " dispatch rc=" + rc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 9: the rail hook picked its shape from the simulated facing
+     * (NORTH — SmartPlacer's documented constant): NORTH_SOUTH. The
+     * fixture cell is dry, so waterlogging stays at its default.
+     */
+    private boolean verifySmartRail() {
+        BlockState rail = level.getBlockState(RAIL_POS);
+        boolean ok = rail.is(Blocks.RAIL)
+                && rail.getValue(RailBlock.SHAPE) == RailShape.NORTH_SOUTH;
+        if (!ok || neighborEvents != 0) {
+            fail("smart rail leg: state=" + rail + " events=" + neighborEvents);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 10: the stairs landed half=top (clickFace=DOWN from the
+     * stone floor below), facing at the target's default (SmartPlacer's
+     * facing rule), dry, and straight (the hook's shape read finds no
+     * adjacent stairs).
+     */
+    private boolean verifySmartStairs() {
+        BlockState stairs = level.getBlockState(STAIRS_POS);
+        boolean ok = stairs.is(Blocks.OAK_STAIRS)
+                && stairs.getValue(StairBlock.HALF) == Half.TOP
+                && stairs.getValue(StairBlock.FACING) == Blocks.OAK_STAIRS.defaultBlockState()
+                        .getValue(StairBlock.FACING)
+                && !stairs.getValue(BlockStateProperties.WATERLOGGED)
+                && stairs.getValue(StairBlock.SHAPE) == StairsShape.STRAIGHT;
+        if (!ok || neighborEvents != 0) {
+            fail("smart stairs leg: state=" + stairs + " events=" + neighborEvents);
+            return false;
+        }
+        return true;
+    }
+
+    /** Phase 11: the wall landed WATERLOGGED (same fixture-fluid proof). */
+    private boolean verifySmartWall() {
+        BlockState wall = level.getBlockState(WALL_POS);
+        boolean ok = wall.is(Blocks.COBBLESTONE_WALL)
+                && wall.getValue(BlockStateProperties.WATERLOGGED);
+        if (!ok || neighborEvents != 0) {
+            fail("smart wall leg: state=" + wall + " events=" + neighborEvents);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 12: the synthetic block's placement hook read its context —
+     * cell A's north neighbor is air (active=false, the default) and
+     * cell B's north neighbor is A, already written in the same job
+     * (z-ascending scan order), so B landed active=true: a non-default
+     * value the deviation rule lets the hook win.
+     */
+    private boolean verifySmartSynth() {
+        Block synth = SyntheticRegistry.SYNTHETIC_CONTEXT.get();
+        BlockState a = level.getBlockState(SYNTH_A_POS);
+        BlockState b = level.getBlockState(SYNTH_B_POS);
+        boolean aOff = a.is(synth) && !a.getValue(SyntheticContextBlock.ACTIVE);
+        boolean bOn = b.is(synth) && b.getValue(SyntheticContextBlock.ACTIVE);
+        if (!(aOff && bOn) || neighborEvents != 0) {
+            fail("smart synthetic leg: A=" + a + " B=" + b + " events=" + neighborEvents);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 12 tail: the RAW control — the same fence command and the
+     * same waterlogged fixture, mode raw (overrides cleared): the cell
+     * must land DRY (the hook never ran) and the patch hash must equal
+     * the smart run's (§50 op identity: the mode never enters the patch).
+     */
+    private boolean startRawControl() {
+        level.setBlock(FENCE_POS, waterlogged(Blocks.OAK_FENCE.defaultBlockState()), 0);
+        DeltaConfig.POLICY_OVERRIDES.set(List.of());
+        dispatchDirectFill(FENCE_POS, Blocks.OAK_FENCE.defaultBlockState());
+        return true;
+    }
+
+    private boolean verifyRawControl() {
+        BlockState fence = level.getBlockState(FENCE_POS);
+        boolean dry = fence.is(Blocks.OAK_FENCE)
+                && !fence.getValue(BlockStateProperties.WATERLOGGED);
+        String rawHash = completedHash();
+        boolean hashSame = rawHash != null && rawHash.equals(smartFenceHash);
+        if (!dry || !hashSame || neighborEvents != 0 || !modeWarnings.isEmpty()) {
+            fail("raw control leg: dry=" + dry + " hashSame=" + hashSame
+                    + " smartHash=" + smartFenceHash + " rawHash=" + rawHash
+                    + " events=" + neighborEvents + " warnings=" + modeWarnings);
+            return false;
+        }
+        return true;
+    }
+
+    /** Phase 13 tail: global strict_events mode, counter reset, gold cell. */
+    private boolean startStrictLeg() {
+        DeltaConfig.PLACEMENT_MODE.set("strict_events");
+        neighborEvents = 0;
+        return dispatchSmartLeg(STRICT_COMMAND, "Strict");
+    }
+
+    /**
+     * Phase 14: strict events = raw placement plus Block.UPDATE_NEIGHBORS
+     * (§26.1's apply.strict_events subsumed): the gold landed AND exactly
+     * one NeighborNotifyEvent fired — one write, one notification.
+     */
+    private boolean verifyStrictLeg() {
+        BlockState gold = level.getBlockState(STRICT_POS);
+        boolean landed = gold.is(Blocks.GOLD_BLOCK);
+        DeltaConfig.PLACEMENT_MODE.set("raw");
+        if (!(landed && neighborEvents == 1)) {
+            fail("strict leg: gold=" + landed + " events=" + neighborEvents
+                    + " (expected exactly one — one write)");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 14: the unsafe leg, block stance (§33.8): the UNSAFE override
+     * with the default unsafe_policy=block — the fill rejects at plan
+     * time with the typed E_UNSUPPORTED_BLOCK keys and the cell stays
+     * untouched (synchronous: no job ever runs).
+     */
+    private boolean unsafeBlockLeg() {
+        DeltaConfig.POLICY_OVERRIDES.set(UNSAFE_OVERRIDES);
+        modeSource = new CapturingSource(server, level, null, "DeltaE2EUnsafeBlock");
+        BlockState before = level.getBlockState(UNSAFE_POS);
+        try {
+            server.getCommands().getDispatcher().execute(UNSAFE_COMMAND, modeSource);
+        } catch (CommandSyntaxException e) {
+            fail("unsafe block-leg dispatch: " + e.getMessage());
+            return false;
+        }
+        boolean message = modeSource.sawKey(DENIED_KEY);
+        boolean hint = modeSource.sawKey(DENIED_HINT_KEY);
+        boolean untouched = level.getBlockState(UNSAFE_POS).equals(before);
+        if (!(message && hint && untouched)) {
+            fail("unsafe block stance: message=" + message + " hint=" + hint
+                    + " untouched=" + untouched);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 14 tail: raw stance — unsafe_policy=raw accepts the same
+     * fill; the cell lands the resolved (raw) state and the visible
+     * warning key (§22.7) reaches the source.
+     */
+    private boolean unsafeRawLeg() {
+        DeltaConfig.UNSAFE_POLICY.set("raw");
+        modeSource = new CapturingSource(server, level, null, "DeltaE2EUnsafeRaw");
+        try {
+            int rc = server.getCommands().getDispatcher().execute(UNSAFE_COMMAND, modeSource);
+            if (rc != 1) {
+                fail("unsafe raw-leg dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("unsafe raw-leg dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /** Phase 15: the unsafe-raw leg's world + warning proof. */
+    private boolean verifyUnsafeRawLeg() {
+        BlockState state = level.getBlockState(UNSAFE_POS);
+        BlockState expected =
+                SyntheticRegistry.SYNTHETIC_CONTEXT.get().defaultBlockState();
+        boolean rawState = state.equals(expected);
+        boolean warned = modeSource.sawKey(UNSAFE_WARNING_KEY);
+        boolean keys = modeSource.sawKey(ACCEPTED_KEY) && modeSource.sawKey(COMPLETED_KEY);
+        DeltaConfig.UNSAFE_POLICY.set("block");
+        DeltaConfig.POLICY_OVERRIDES.set(List.of());
+        if (!(rawState && warned && keys)) {
+            fail("unsafe raw stance: rawState=" + rawState + " warned=" + warned
+                    + " keys=" + keys + " state=" + state);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 15 body: the fluid rule (§33.8) — allow_fluids=false (the
+     * default): a water fill rejects at plan time with the typed keys,
+     * the cell untouched. Waterlogged BLOCKS are not fluids: the smart
+     * fence/wall legs above passed the same gate with waterlogged
+     * fixtures in place, which proves the distinction end to end.
+     */
+    private boolean fluidDenyLeg() {
+        modeSource = new CapturingSource(server, level, null, "DeltaE2EFluidDeny");
+        fluidBefore = level.getBlockState(FLUID_POS);
+        try {
+            server.getCommands().getDispatcher().execute(FLUID_COMMAND, modeSource);
+        } catch (CommandSyntaxException e) {
+            fail("fluid deny dispatch: " + e.getMessage());
+            return false;
+        }
+        boolean message = modeSource.sawKey(DENIED_KEY);
+        boolean hint = modeSource.sawKey(DENIED_HINT_KEY);
+        boolean untouched = level.getBlockState(FLUID_POS).equals(fluidBefore);
+        if (!(message && hint && untouched)) {
+            fail("fluid denial: message=" + message + " hint=" + hint
+                    + " untouched=" + untouched);
+            return false;
+        }
+        return true;
+    }
+
+    /** Phase 15 tail: allow_fluids=true — the same fill is accepted. */
+    private boolean fluidAllowLeg() {
+        DeltaConfig.ALLOW_FLUIDS.set(true);
+        modeSource = new CapturingSource(server, level, null, "DeltaE2EFluidAllow");
+        try {
+            int rc = server.getCommands().getDispatcher().execute(FLUID_COMMAND, modeSource);
+            if (rc != 1) {
+                fail("fluid allow dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("fluid allow dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 16: the water landed; restore the cell and every config
+     * value the legs touched (§33.8 defaults back in place).
+     */
+    private void verifyFluidLeg() {
+        BlockState written = level.getBlockState(FLUID_POS);
+        boolean water = written.is(Blocks.WATER);
+        level.setBlock(FLUID_POS, fluidBefore, 0);
+        DeltaConfig.PLACEMENT_MODE.set("raw");
+        DeltaConfig.UNSAFE_POLICY.set("block");
+        DeltaConfig.ALLOW_FLUIDS.set(false);
+        DeltaConfig.POLICY_OVERRIDES.set(List.of());
+        if (!water) {
+            fail("fluid allow leg: state=" + written + " (expected water)");
+        }
+    }
+
+    /** The waterlogged variant of a waterloggable state (fixture fluid). */
+    private static BlockState waterlogged(BlockState state) {
+        return state.setValue(BlockStateProperties.WATERLOGGED, true);
     }
 
     /** Dispatches the bare undo (default-count semantics) from the node player. */

@@ -317,6 +317,55 @@ public final class BlockStateResolver {
     }
 
     /**
+     * Smart-placement merge (#126, §33.8) — the deviation rule: for
+     * every property the descriptor declares, the hook's value wins
+     * when it deviates from the block's default state (the deviation IS
+     * the context effect — waterlogged above water, the half from the
+     * clicked face); otherwise the declared value wins (fidelity: a
+     * fully constrained descriptor — every command-path fill — keeps
+     * its exact states wherever the hook merely returned defaults, and
+     * blocks without a hook override keep exactly what was asked). A
+     * descriptor that declares nothing (bare id) lets the hook decide
+     * everything.
+     *
+     * @param hookResult the state the block's placement hook returned
+     * @param declared   the op's descriptor for the block
+     * @throws DeltaException E_UNSUPPORTED_BLOCK if a declared value is
+     *     not valid for the block — unreachable from the pipeline (the
+     *     table resolved before apply); loud, never silent
+     */
+    public static BlockState applySmart(BlockState hookResult, BlockDescriptor declared) {
+        BlockState result = hookResult;
+        BlockState defaultState = hookResult.getBlock().defaultBlockState();
+        String[] keys = declared.propertyKeys();
+        String[] values = declared.propertyValues();
+        for (int i = 0; i < keys.length; i++) {
+            Property<?> property =
+                    hookResult.getBlock().getStateDefinition().getProperty(keys[i]);
+            if (property == null) {
+                throw new DeltaException(ErrorCode.E_UNSUPPORTED_BLOCK,
+                        "unknown property " + keys[i] + " for block " + declared.name());
+            }
+            if (Objects.equals(hookResult.getValue(property), defaultState.getValue(property))) {
+                // Hook at default for this property: the declared value wins.
+                result = setDeclared(result, property, values[i], declared.name(), keys[i]);
+            }
+            // Otherwise the hook deviated — that deviation is the context
+            // effect (§33.8) and wins over the declared value.
+        }
+        return result;
+    }
+
+    /** Applies one declared value through the typed generic property API. */
+    private static <T extends Comparable<T>> BlockState setDeclared(BlockState state,
+            Property<T> property, String value, String blockName, String key) {
+        return state.setValue(property, property.getValue(value).orElseThrow(() -> new DeltaException(
+                ErrorCode.E_UNSUPPORTED_BLOCK,
+                "invalid value \"" + value + "\" for property " + key
+                        + " of block " + blockName)));
+    }
+
+    /**
      * Exact descriptor of a live block state: the registry key name plus
      * every varying property at its effective value, so resolution is an
      * exact match (no first-candidate ambiguity). Inverse capture (#59)

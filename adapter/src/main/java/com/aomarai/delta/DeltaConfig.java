@@ -106,6 +106,35 @@ public final class DeltaConfig {
     public static final ModConfigSpec.ConfigValue<List<? extends String>> POLICY_OVERRIDES;
 
     /**
+     * Global placement mode (§26.1 {@code blocks.placement_mode}, #126,
+     * §33.8): {@code raw | smart | strict_events}. Per-block overrides
+     * ({@code <selector>=MODE:<name>} entries in {@code policy_overrides})
+     * win over this default. An unknown value warns and falls back to
+     * raw at use time (§26.1 warn-and-clamp). Read at use time (per op,
+     * #47 pattern) — the mode never enters op identity (§50), so flipping
+     * it changes no op hash.
+     */
+    public static final ModConfigSpec.ConfigValue<String> PLACEMENT_MODE;
+
+    /**
+     * Unsafe-block placement policy (§26.1 {@code blocks.unsafe_policy},
+     * #126, §33.8/§9.1): {@code block} (default — typed rejection with
+     * the affected ids listed, §22.6) or {@code raw} (place raw + one
+     * visible warning, §22.7). Unknown values warn and fall back to
+     * block (fail-closed — §33.8 "blocked by default"). Read at use time.
+     */
+    public static final ModConfigSpec.ConfigValue<String> UNSAFE_POLICY;
+
+    /**
+     * Fluid placement rule (§26.1 {@code blocks.allow_fluids}, #126,
+     * §33.8): pure fluid blocks are not offered for placement unless
+     * the server policy allows. Default false. Waterlogged states are
+     * not fluids ({@code getFluidState} empty) — unaffected. Read at
+     * use time.
+     */
+    public static final ModConfigSpec.ConfigValue<Boolean> ALLOW_FLUIDS;
+
+    /**
      * Config-level entry validation (§26.1: config is validated on load) —
      * non-blank strings; entry grammar is parsed by core's BlockPolicy,
      * whose malformed entries the engine warns-and-skips per op.
@@ -172,8 +201,20 @@ public final class DeltaConfig {
                 .defineListAllowEmpty("allow_namespaces", new ArrayList<String>(), POLICY_ENTRY);
         POLICY_OVERRIDES = builder
                 .comment("Classification overrides (§23.2): <selector>=<SAFE|CONDITIONALLY_SAFE|UNSAFE|TECHNICAL>, "
-                        + "optionally @group:-scoped. Classification metadata only — never enforcement.")
+                        + "optionally @group:-scoped. Placement-mode overrides (#126, §33.8): "
+                        + "<selector>=MODE:<raw|smart|strict_events>. Classification metadata only — never enforcement.")
                 .defineListAllowEmpty("policy_overrides", new ArrayList<String>(), POLICY_ENTRY);
+        PLACEMENT_MODE = builder
+                .comment("Global placement mode (§33.8): raw | smart | strict_events. Per-block MODE "
+                        + "overrides in policy_overrides win; unknown values fall back to raw with a warning.")
+                .define("placement_mode", "raw");
+        UNSAFE_POLICY = builder
+                .comment("Unsafe-block policy (§33.8, §9.1): block (default — typed rejection) or "
+                        + "raw (place raw with a visible warning). Unknown values fall back to block.")
+                .define("unsafe_policy", "block");
+        ALLOW_FLUIDS = builder
+                .comment("Allow placing pure fluid blocks (§33.8). Waterlogged blocks are unaffected.")
+                .define("allow_fluids", false);
         builder.pop();
         SPEC = builder.build();
     }

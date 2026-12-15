@@ -19,11 +19,19 @@ import net.neoforged.neoforge.registries.DeferredRegister;
  * runs. {@code DELTA_DEV_E2E=1} (the headless proof run) and
  * {@code DELTA_DEV_SYNTHETIC_REGISTRY=1} (registry-sweep runs, #127) both
  * enable it.</p>
+ *
+ * <p>#126 adds {@link #SYNTHETIC_CONTEXT}: a second synthetic block whose
+ * placement hook reads the world (smart-placement proof on a non-vanilla
+ * block, §33.8). The container block is untouched — #124's legs depend
+ * on it exactly as it is.</p>
  */
 public final class SyntheticRegistry {
 
     /** Registry id shared by the synthetic block and its entity type. */
     public static final String ID = "synthetic_container";
+
+    /** Registry id of the context-sensitive synthetic block (#126). */
+    public static final String CONTEXT_ID = "synthetic_context";
 
     // The Blocks helper wires each Properties with its registry id before
     // construction (the 1.21.11 drop/loot defaults resolve against it) —
@@ -37,6 +45,10 @@ public final class SyntheticRegistry {
     /** The synthetic block; its state materialises the entity on placement. */
     public static final DeferredBlock<SyntheticContainerBlock> SYNTHETIC_CONTAINER = BLOCKS
             .register(ID, SyntheticContainerBlock::new);
+
+    /** The context-sensitive synthetic block (#126, §33.8): hook reads north. */
+    public static final DeferredBlock<SyntheticContextBlock> SYNTHETIC_CONTEXT = BLOCKS
+            .register(CONTEXT_ID, SyntheticContextBlock::new);
 
     /** The entity type — valid for the synthetic block only. */
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<SyntheticContainerBlockEntity>> SYNTHETIC_BE_TYPE = BLOCK_ENTITIES

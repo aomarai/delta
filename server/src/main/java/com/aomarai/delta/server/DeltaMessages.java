@@ -24,6 +24,15 @@ public final class DeltaMessages {
 
     private DeltaMessages() {}
 
+    /**
+     * Visible plan-time warning key (#126, §33.8/§22.7): unsafe blocks
+     * placed raw under {@code blocks.unsafe_policy=raw}. The argument is
+     * a capped id list — data, not player text — so no locale number
+     * formatting is involved. Single source: the pipeline composes the
+     * warning, both channels render through this key.
+     */
+    public static final String UNSAFE_WARNING_KEY = "delta.op_warning.unsafe_blocks";
+
     /** Translation key for a rejection code's player-facing message. */
     public static String messageKey(ErrorCode code) {
         return "delta.op_rejected." + code.name().toLowerCase(Locale.ROOT);

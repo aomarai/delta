@@ -1,21 +1,28 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.BlockStateResolver;
+import com.aomarai.delta.DeltaConfig;
 import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.PlacementMode;
 import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpRejected;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -58,8 +65,27 @@ import net.minecraft.world.level.block.state.BlockState;
  */
 public final class OpPipeline {
 
-    /** Validated plan: patch, resolved states, work estimate. */
-    private record Plan(Patch patch, BlockState[] states, long estimatedBlocks) {}
+    /**
+     * Validated plan: patch, resolved states, work estimate, per-descriptor
+     * placement modes (#126, §33.8 — resolved at plan time, never part of
+     * the patch or the wire), and plan-time visible warnings (§22.7).
+     */
+    private record Plan(Patch patch, BlockState[] states, long estimatedBlocks,
+            PlacementMode[] modes, List<OpWarning> warnings) {}
+
+    /**
+     * One visible plan-time warning (#126, §22.7): a translation key plus
+     * its data argument (an id list — data, not player text; the client
+     * translates with its own locale).
+     */
+    record OpWarning(String messageKey, String argument) {}
+
+    /** Delivers a visible warning to the acting player (§22.7 keys only). */
+    @FunctionalInterface
+    public interface WarningSink {
+
+        void warn(String messageKey, String argument);
+    }
 
     /**
      * Plans an admitted request and, on success, submits a multi-tick job.
@@ -74,13 +100,31 @@ public final class OpPipeline {
      */
     public static void execute(Level level, C2SOpRequest request,
             Consumer<CustomPacketPayload> reply, UUID owner, PolicySubject subject) {
+        execute(level, request, reply, owner, subject, null);
+    }
+
+    /**
+     * {@code warnings} is the caller's visible-warning channel (#126,
+     * §22.7): the command channel renders through its own source, the
+     * network channel through the player connection. Null falls back to
+     * a best-effort player lookup by owner, else the server log — a
+     * plan-time warning is never silently lost.
+     */
+    public static void execute(Level level, C2SOpRequest request,
+            Consumer<CustomPacketPayload> reply, UUID owner, PolicySubject subject,
+            WarningSink warnings) {
         long requestId = request.requestId();
         try {
             Plan plan = plan(request, subject);
+            // Warnings land before acceptance (§22.7): the player sees
+            // what the policy did before being told it was accepted.
+            if (!plan.warnings().isEmpty()) {
+                deliverWarnings(level, owner, plan.warnings(), warnings);
+            }
             reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     plan.estimatedBlocks()));
             submitUnderSlot(() -> new OpJob(level, requestId, reply, owner,
-                    plan.patch(), plan.states(), plan.estimatedBlocks()), owner);
+                    plan.patch(), plan.states(), plan.estimatedBlocks(), plan.modes()), owner);
         } catch (DeltaException e) {
             // §25.3 audit line: actor, request id, typed code, and the
             // denied block(s) + rule that fired (carried in the message).
@@ -159,6 +203,33 @@ public final class OpPipeline {
         }
     }
 
+    /**
+     * Visible warning delivery (#126, §22.7): the caller's sink when
+     * given; else the owner's player when resolvable; else the server
+     * log. Never throws — a warning is feedback, never a failure path.
+     */
+    private static void deliverWarnings(Level level, UUID owner, List<OpWarning> warnings,
+            WarningSink sink) {
+        if (sink != null) {
+            for (OpWarning warning : warnings) {
+                sink.warn(warning.messageKey(), warning.argument());
+            }
+            return;
+        }
+        ServerPlayer player = owner == null || level.getServer() == null
+                ? null
+                : level.getServer().getPlayerList().getPlayer(owner);
+        for (OpWarning warning : warnings) {
+            if (player != null) {
+                player.sendSystemMessage(
+                        Component.translatable(warning.messageKey(), warning.argument()));
+            } else {
+                DeltaMod.LOGGER.warn("Delta op warning: key={} argument={}",
+                        warning.messageKey(), warning.argument());
+            }
+        }
+    }
+
     /** Builds and validates the plan; throws typed {@link DeltaException}s. */
     private static Plan plan(C2SOpRequest request, PolicySubject subject) {
         if (request.flags() != 0) {
@@ -179,8 +250,47 @@ public final class OpPipeline {
         // reject the whole op with the typed code (§22.6), never a
         // partial fill.
         BlockPolicyEngine.checkTable(patch.descriptorTable(), subject);
+        // §33.8 unsafe-placement policy (#126): block (default) or
+        // raw+warning, decided from SERVER config — never from the
+        // client's view (§33.10). The rejection text lists the affected
+        // types (§22.6); the raw stance feeds the visible warning (§22.7).
+        BlockPolicyEngine.UnsafeCheck unsafe = BlockPolicyEngine.checkUnsafe(patch.descriptorTable());
+        if (unsafe.rejectMessage() != null) {
+            throw new DeltaException(ErrorCode.E_UNSUPPORTED_BLOCK, unsafe.rejectMessage());
+        }
         BlockState[] states = BlockStateResolver.resolveAll(patch.descriptorTable());
-        return new Plan(patch, states, estimateBlocks(patch));
+        // §33.8 fluid rule (#126): pure fluid blocks are not offered for
+        // placement unless the server policy allows. The gate is
+        // STATE-level (after resolution): a waterlogged block is not a
+        // fluid — its getFluidState is empty — so smart waterlogging and
+        // this rule never collide.
+        if (!DeltaConfig.ALLOW_FLUIDS.get()) {
+            BlockDescriptor[] table = patch.descriptorTable();
+            List<String> fluids = new ArrayList<>();
+            for (int i = 0; i < states.length; i++) {
+                String name = table[i].name();
+                if (!fluids.contains(name) && !states[i].getFluidState().isEmpty()) {
+                    fluids.add(name);
+                }
+            }
+            if (!fluids.isEmpty()) {
+                throw new DeltaException(ErrorCode.E_UNSUPPORTED_BLOCK,
+                        "policy denied fluid placement for " + fluids.size()
+                                + " block type(s): "
+                                + BlockPolicyEngine.cappedIds(fluids));
+            }
+        }
+        // #126: per-descriptor placement modes (override-first-then-global,
+        // §33.8), resolved at plan time (submit = use time, #47 pattern).
+        // The modes never enter the patch or the wire (§50 op identity):
+        // a mode flip changes no op hash and no golden hash.
+        PlacementMode[] modes = BlockPolicyEngine.modesFor(patch.descriptorTable());
+        List<OpWarning> warnings = new ArrayList<>();
+        if (unsafe.warningArgument() != null) {
+            warnings.add(new OpWarning(DeltaMessages.UNSAFE_WARNING_KEY,
+                    unsafe.warningArgument()));
+        }
+        return new Plan(patch, states, estimateBlocks(patch), modes, warnings);
     }
 
     /** Cells the op will touch: every non-KEEP cell across all sections. */

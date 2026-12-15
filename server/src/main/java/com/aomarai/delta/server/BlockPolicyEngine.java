@@ -7,8 +7,10 @@ import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.BlockPolicy;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
+import com.aomarai.delta.core.PlacementMode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import net.minecraft.core.Holder;
@@ -122,7 +124,7 @@ public final class BlockPolicyEngine {
         if (ruleset.malformed() > 0) {
             DeltaMod.LOGGER.warn("Delta block policy: {} malformed config entries skipped "
                     + "(§26.1 syntax: id, #namespace:tag, namespace:, @group:selector, "
-                    + "selector=CLASS)", ruleset.malformed());
+                    + "selector=CLASS, selector=MODE:raw|smart|strict_events)", ruleset.malformed());
         }
         return ruleset;
     }
@@ -231,19 +233,136 @@ public final class BlockPolicyEngine {
         return BlockPolicy.classify(blockId, ruleset.rules(), registryTags(), group -> false);
     }
 
+    /**
+     * Placement-mode override for one block id (#126, §33.8): the
+     * queryable seam UI2's picker badges will read. Config rules only,
+     * no actor context — same stance as {@link #classify}: scoped mode
+     * rules never bind the general resolution. Empty = no override;
+     * the caller falls back to {@link #globalMode()}.
+     */
+    static Optional<PlacementMode> overrideMode(String blockId) {
+        Ruleset ruleset = rulesFromConfig();
+        return BlockPolicy.resolveMode(blockId, ruleset.rules(), registryTags(), group -> false);
+    }
+
+    /**
+     * Global placement-mode default (§33.8): {@code blocks.placement_mode}
+     * parsed at use time; an unknown value warns and falls back to RAW
+     * (§26.1 warn-and-clamp — never crash a request).
+     */
+    static PlacementMode globalMode() {
+        String configured = DeltaConfig.PLACEMENT_MODE.get();
+        Optional<PlacementMode> parsed = PlacementMode.parse(configured);
+        if (parsed.isEmpty()) {
+            DeltaMod.LOGGER.warn("Delta config: blocks.placement_mode \"{}\" is not a valid "
+                    + "mode (raw|smart|strict_events); falling back to raw (§33.8)", configured);
+        }
+        return parsed.orElse(PlacementMode.RAW);
+    }
+
+    /**
+     * Per-descriptor placement modes for one patch (#126, §33.8): one
+     * ruleset build per plan — never an inner loop (AGENTS L74) — and
+     * per descriptor override-first-then-global. Plan-time work (submit
+     * = use time, #47 pattern): the modes never enter the patch or the
+     * wire (§50 op identity), so flipping a mode changes no op hash.
+     * Undo never consults this (§8.1: inverses restore captured states
+     * exactly — raw by construction).
+     */
+    static PlacementMode[] modesFor(BlockDescriptor[] table) {
+        Ruleset ruleset = rulesFromConfig();
+        PlacementMode global = globalMode();
+        PlacementMode[] modes = new PlacementMode[table.length];
+        for (int i = 0; i < table.length; i++) {
+            modes[i] = BlockPolicy.resolveMode(table[i].name(), ruleset.rules(),
+                    registryTags(), group -> false).orElse(global);
+        }
+        return modes;
+    }
+
+    /**
+     * Unsafe-placement check (#126, §33.8, §9.1): every distinct id in
+     * the table classified against the ruleset; ids resolving
+     * {@link BlockClass#UNSAFE} are policy-controlled. Exactly one
+     * field is set when unsafe ids exist: {@code rejectMessage} (block
+     * stance — typed rejection text, §22.6 lists affected types) or
+     * {@code warningArgument} (raw stance — capped id list for the
+     * visible §22.7 warning). Both null = no unsafe ids.
+     */
+    record UnsafeCheck(String rejectMessage, String warningArgument) {}
+
+    static UnsafeCheck checkUnsafe(BlockDescriptor[] table) {
+        return checkUnsafe(table, rulesFromConfig(), registryTags(), unsafePolicyRejects());
+    }
+
+    /** Test seam: injected ruleset, tag lookup and stance — zero MC statics. */
+    static UnsafeCheck checkUnsafe(BlockDescriptor[] table, Ruleset ruleset,
+            BlockPolicy.TagLookup tags, boolean rejectUnsafe) {
+        List<String> unsafe = new ArrayList<>();
+        for (BlockDescriptor descriptor : table) {
+            String name = descriptor.name();
+            if (!unsafe.contains(name) && BlockPolicy.classify(name, ruleset.rules(),
+                    tags, group -> false) == BlockClass.UNSAFE) {
+                unsafe.add(name);
+            }
+        }
+        if (unsafe.isEmpty()) {
+            return new UnsafeCheck(null, null);
+        }
+        if (rejectUnsafe) {
+            return new UnsafeCheck(describeUnsafe(unsafe), null);
+        }
+        return new UnsafeCheck(null, cappedIds(unsafe));
+    }
+
+    /**
+     * {@code blocks.unsafe_policy} (§33.8): "raw" places unsafe blocks
+     * raw with a visible warning; anything else — including an unknown
+     * value, which warns — rejects (fail-closed: "blocked by default").
+     */
+    private static boolean unsafePolicyRejects() {
+        String policy = DeltaConfig.UNSAFE_POLICY.get().trim().toLowerCase(Locale.ROOT);
+        if (policy.equals("raw")) {
+            return false;
+        }
+        if (!policy.equals("block")) {
+            DeltaMod.LOGGER.warn("Delta config: blocks.unsafe_policy \"{}\" is not block|raw; "
+                    + "falling back to block (fail-closed, §33.8)", policy);
+        }
+        return true;
+    }
+
     private static String describeDenied(List<String> denied) {
         StringBuilder text = new StringBuilder("policy denied ").append(denied.size())
                 .append(" block type(s): ");
-        int listed = Math.min(denied.size(), MAX_LISTED);
+        appendCapped(text, denied);
+        return text.toString();
+    }
+
+    private static String describeUnsafe(List<String> unsafe) {
+        StringBuilder text = new StringBuilder("policy denied unsafe placement for ")
+                .append(unsafe.size()).append(" block type(s): ");
+        appendCapped(text, unsafe);
+        return text.toString();
+    }
+
+    /** The raw-stance warning argument: capped ids, §26.1 bounded text. */
+    static String cappedIds(List<String> ids) {
+        StringBuilder text = new StringBuilder();
+        appendCapped(text, ids);
+        return text.toString();
+    }
+
+    private static void appendCapped(StringBuilder text, List<String> values) {
+        int listed = Math.min(values.size(), MAX_LISTED);
         for (int i = 0; i < listed; i++) {
             if (i > 0) {
                 text.append(", ");
             }
-            text.append(denied.get(i));
+            text.append(values.get(i));
         }
-        if (denied.size() > listed) {
-            text.append(", +").append(denied.size() - listed).append(" more");
+        if (values.size() > listed) {
+            text.append(", +").append(values.size() - listed).append(" more");
         }
-        return text.toString();
     }
 }
