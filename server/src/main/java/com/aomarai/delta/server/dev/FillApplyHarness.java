@@ -10,6 +10,7 @@ import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.server.OpPipeline;
+import com.aomarai.delta.server.PolicySubject;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
@@ -110,7 +111,7 @@ public final class FillApplyHarness {
                 0L, 0, EXPECTED_BLOCKS);
         // owner = null: the harness job holds no JobTracker slot (console-like
         // trusted channel), so it cannot interact with the in-flight cap.
-        OpPipeline.execute(level, request, replies::add, null);
+        OpPipeline.execute(level, request, replies::add, null, PolicySubject.CONSOLE);
         phase = 1;
     }
 

@@ -205,6 +205,12 @@ public final class EndToEndHarness {
     /** The bare undo: default-count semantics through the real command tree. */
     private static final String UNDO_BARE_COMMAND = "edit undo";
     private static final String UNDO_ONE_COMMAND = "edit undo 1";
+    /**
+     * The policy-denial fill (#125): a 1×1×1 box at the probe position
+     * targeting a default-denied technical block (§33.3 seed).
+     */
+    private static final String POLICY_DENY_COMMAND =
+            "edit fill 70 -59 70 70 -59 70 minecraft:command_block";
 
     /** Stable offline identity for the fabricated non-op player. */
     private static final UUID NON_OP_UUID =
@@ -225,6 +231,8 @@ public final class EndToEndHarness {
     private static final String UNDO_EMPTY_KEY = "delta.command.undo.empty";
     private static final String CONFLICT_KEY = "delta.op_rejected.e_conflict";
     private static final String CONFLICT_HINT_KEY = "delta.op_hint.e_conflict";
+    private static final String DENIED_KEY = "delta.op_rejected.e_unsupported_block";
+    private static final String DENIED_HINT_KEY = "delta.op_hint.e_unsupported_block";
 
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
@@ -300,6 +308,8 @@ public final class EndToEndHarness {
     private boolean parkAccepted;
     private boolean parkCompleted;
     private int parkGold;
+    private boolean policyDenyMessage;
+    private boolean policyDenyHint;
     private CapturingSource opSource;
     private CapturingSource nonOpSource;
     private CapturingSource undoFillSource;
@@ -392,6 +402,7 @@ public final class EndToEndHarness {
                 // wait budget is 10 s, above the 5 s park timeout).
                 if (!drained("park fill job")) return;
                 verifyParkLeg();
+                verifyPolicyDenialLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -403,8 +414,8 @@ public final class EndToEndHarness {
                                     + "opFillRc={} nonOpFillRc={} notifications=accepted,completed "
                                     + "refusal=message,hint undoFillRc={} undoRcs={},{},{},{} "
                                     + "chestNbt={} beRoundTrip={} conflict={},{} empty={} consumed=true "
-                                    + "undoKeys=starting,accepted,completed "
-                                    + "park={},{} parkGold={}",
+                     + "undoKeys=starting,accepted,completed "
+                     + "park={},{} parkGold={} policyDenied={},{}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -414,21 +425,23 @@ public final class EndToEndHarness {
                             emptyKey ? "key" : "missing",
                             parkAccepted ? "accepted" : "missing",
                             parkCompleted ? "completed" : "missing",
-                            parkGold);
+                            parkGold,
+                            policyDenyMessage ? "message" : "missing",
+                            policyDenyHint ? "hint" : "missing");
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
                                     + "undoFirstMismatch={} undoBleed={} chestNbtMatch={} "
                                     + "beRounds={}/{} firstBeMismatch={} "
                                     + "opFillRc={} nonOpFillRc={} undoFillRc={} "
-                                    + "undoRcs={},{},{},{} accepted={} completed={} refused={} "
-                                    + "hinted={}",
+                     + "undoRcs={},{},{},{} accepted={} completed={} refused={} "
+                     + "hinted={} policyDenied={}",
                             failure, EXPECTED_OP_BLOCKS, opMismatches, opFirstMismatch,
                             refusedApplied, bleed, undoMismatches, undoFirstMismatch, undoBleed,
                             chestNbtMatch, beRoundsMatched, beRoundsTotal, firstBeMismatch,
                             opFillRc, nonOpFillRc, undoFillRc, bareUndoRc,
                             conflictUndoRc, retryUndoRc, emptyUndoRc, accepted, completed,
-                            refused, hinted);
+                            refused, hinted, policyDenyMessage && policyDenyHint);
                 }
                 Runtime.getRuntime().halt(ok ? 0 : 1);
             }
@@ -892,6 +905,38 @@ public final class EndToEndHarness {
             return false;
         }
         return true;
+    }
+
+    /**
+     * The policy-denial leg (#125, §33.9): a fill targeting a
+     * default-denied technical block (command_block, §33.3 seed) is
+     * rejected at the validation stage — typed E_UNSUPPORTED_BLOCK, the
+     * player-facing message+hint keys (§22.7), and the world untouched.
+     * Dispatched from a console-shaped source: unscoped default denies
+     * bind the trusted operator channel too — enforcement is
+     * server-side on every channel (§33.9). This also proves the §26.1
+     * config defaults reach enforcement end-to-end. The rejection is
+     * synchronous (plan-time), so no drain phase is needed.
+     */
+    private void verifyPolicyDenialLeg() {
+        CapturingSource denySource = new CapturingSource(server, level, null, "DeltaE2EDeny");
+        BlockState before = level.getBlockState(PROBE_POS);
+        int rc;
+        try {
+            rc = server.getCommands().getDispatcher().execute(POLICY_DENY_COMMAND, denySource);
+        } catch (CommandSyntaxException e) {
+            fail("policy denial dispatch: " + e.getMessage());
+            return;
+        }
+        boolean message = denySource.sawKey(DENIED_KEY);
+        boolean hint = denySource.sawKey(DENIED_HINT_KEY);
+        boolean untouched = level.getBlockState(PROBE_POS).equals(before);
+        policyDenyMessage = message;
+        policyDenyHint = hint;
+        if (!(message && hint && untouched)) {
+            fail("policy denial leg: message=" + message + " hint=" + hint + " untouched="
+                    + untouched + " rc=" + rc);
+        }
     }
 
     /** Dispatches the bare undo (default-count semantics) from the node player. */

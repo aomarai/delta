@@ -498,13 +498,13 @@ public final class EditCommands {
             C2SOpRequest request) {
         Consumer<CustomPacketPayload> reply =
                 payload -> feedbackPayload(source, payload, "delta.command.fill.");
-        if (player == null) {
-            // Console: no job slot and no rate token — the trusted operator
-            // channel (§19.5).
-            OpPipeline.execute(source.getLevel(), request, reply, null);
-            return;
-        }
-        OpPipeline.execute(source.getLevel(), request, reply, player.getUUID());
+        // Console: no job slot and no rate token — the trusted operator
+        // channel (§19.5). It holds no permission groups, so scoped
+        // policy rules never bind it (§33.9) while unscoped rules do.
+        PolicySubject subject = player != null ? PolicySubject.ofPlayer(player)
+                : PolicySubject.CONSOLE;
+        OpPipeline.execute(source.getLevel(), request, reply,
+                player != null ? player.getUUID() : null, subject);
     }
 
     /** The acting player, or null for the console (§19.5). */

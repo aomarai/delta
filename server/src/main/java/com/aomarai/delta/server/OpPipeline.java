@@ -68,20 +68,24 @@ public final class OpPipeline {
      * channel must stay valid across ticks (e.g. the player connection;
      * never rely on {@code IPayloadContext::reply} across ticks).
      * {@code owner} is the JobTracker slot owner, or null for console (no
-     * slot). Throws nothing: every failure becomes a typed rejection reply.
+     * slot); {@code subject} is the policy actor (§33.9 scoping, §25.3
+     * audit — never null; console callers pass {@link PolicySubject#CONSOLE}).
+     * Throws nothing: every failure becomes a typed rejection reply.
      */
     public static void execute(Level level, C2SOpRequest request,
-            Consumer<CustomPacketPayload> reply, UUID owner) {
+            Consumer<CustomPacketPayload> reply, UUID owner, PolicySubject subject) {
         long requestId = request.requestId();
         try {
-            Plan plan = plan(request);
+            Plan plan = plan(request, subject);
             reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
                     plan.estimatedBlocks()));
             submitUnderSlot(() -> new OpJob(level, requestId, reply, owner,
                     plan.patch(), plan.states(), plan.estimatedBlocks()), owner);
         } catch (DeltaException e) {
-            DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={}",
-                    requestId, e.code(), e.getMessage());
+            // §25.3 audit line: actor, request id, typed code, and the
+            // denied block(s) + rule that fired (carried in the message).
+            DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={} actor={}",
+                    requestId, e.code(), e.getMessage(), subject.auditLabel());
             reject(reply, requestId, e.code());
         } catch (RuntimeException e) {
             DeltaMod.LOGGER.error("Delta op pipeline failure: requestId={}", requestId, e);
@@ -96,7 +100,10 @@ public final class OpPipeline {
      * validation does not apply (the inverse was produced from real old
      * states at apply time, and its §8.3 conflict pre-check ran before
      * submission), so states resolve here and the job runs through the
-     * same scheduler, budget, reply protocol and slot accounting. The
+     * same scheduler, budget, reply protocol and slot accounting. Block
+     * policy does not gate undo either: §33.9 enforcement covers forward
+     * edits, and re-gating §8.1 inverses would trap past edits under
+     * later policy changes. The
      * capture's block-entity blobs are written back by the job (§8.1;
      * §12 M3 exit), and {@code dimension} is the world the entry was
      * recorded in — a failed job re-records it best-effort (OpJob).
@@ -153,7 +160,7 @@ public final class OpPipeline {
     }
 
     /** Builds and validates the plan; throws typed {@link DeltaException}s. */
-    private static Plan plan(C2SOpRequest request) {
+    private static Plan plan(C2SOpRequest request, PolicySubject subject) {
         if (request.flags() != 0) {
             // M5 implements dry-run/preview/strict (§19.5 flags); uniform
             // rejection in M2 — never half-implement FLAG_DRY_RUN.
@@ -166,6 +173,12 @@ public final class OpPipeline {
         FillOperation operation = new FillOperation(parameters.target(),
                 request.selection(), request.seed());
         Patch patch = operation.toPatch();
+        // §6.4 + §33.10: every referenced block is checked against the
+        // server-side policy BEFORE resolution — the server never trusts
+        // the client's view of what may be placed (§33.9). Denied ids
+        // reject the whole op with the typed code (§22.6), never a
+        // partial fill.
+        BlockPolicyEngine.checkTable(patch.descriptorTable(), subject);
         BlockState[] states = BlockStateResolver.resolveAll(patch.descriptorTable());
         return new Plan(patch, states, estimateBlocks(patch));
     }

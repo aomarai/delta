@@ -109,7 +109,8 @@ public final class OpRequestHandler {
         // across the job's lifetime.
         OpAudit.accepted("", player.getUUID().toString(), player.getName().getString(),
                 payload.requestId(), payload);
-        OpPipeline.execute(player.level(), payload, deferredReply(player), player.getUUID());
+        OpPipeline.execute(player.level(), payload, deferredReply(player), player.getUUID(),
+                PolicySubject.ofPlayer(player));
     }
 
     /**

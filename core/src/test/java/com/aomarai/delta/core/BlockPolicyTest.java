@@ -1,0 +1,174 @@
+package com.aomarai.delta.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Pure block-policy model tests (#125 acceptance): entry grammar,
+ * precedence (id &gt; tag &gt; namespace, fail-closed ties), permission-group
+ * scoping (§33.9), the conservative default deny seeds (§33.3) and the
+ * classification vocabulary (§23.2). The registry-backed wiring is
+ * server-side ({@code BlockPolicyEngine}) and covered there with fakes.
+ */
+class BlockPolicyTest {
+
+    /** Fake tag membership: one known tag, everything else absent. */
+    private static final BlockPolicy.TagLookup TAGS = (tagKey, blockId) ->
+            "delta:tags/forbidden".equals(tagKey) && "delta:cursed_block".equals(blockId);
+
+    private static final java.util.function.Predicate<String> NO_GROUPS = group -> false;
+
+    private static BlockPolicy.Rule rule(String entry, BlockPolicy.Action action) {
+        Optional<BlockPolicy.Rule> parsed = BlockPolicy.parseEnforcementEntry(entry, action);
+        assertTrue(parsed.isPresent(), "entry should parse: " + entry);
+        return parsed.get();
+    }
+
+    @Test
+    void parsesIdTagNamespaceAndScopeForms() {
+        BlockPolicy.Rule id = rule("minecraft:stone", BlockPolicy.Action.DENY);
+        assertInstanceOf(BlockPolicy.IdSelector.class, id.selector());
+        assertEquals(0, id.selector().specificity());
+        assertTrue(id.scopeGroup().isEmpty());
+
+        BlockPolicy.Rule tag = rule("#delta:tags/forbidden", BlockPolicy.Action.DENY);
+        assertInstanceOf(BlockPolicy.TagSelector.class, tag.selector());
+        assertEquals(1, tag.selector().specificity());
+
+        BlockPolicy.Rule ns = rule("delta:", BlockPolicy.Action.DENY);
+        assertInstanceOf(BlockPolicy.NamespaceSelector.class, ns.selector());
+        assertEquals(2, ns.selector().specificity());
+
+        BlockPolicy.Rule scoped = rule("@delta.admin:minecraft:stone", BlockPolicy.Action.ALLOW);
+        assertEquals(Optional.of("delta.admin"), scoped.scopeGroup());
+        assertEquals(BlockPolicy.Action.ALLOW, scoped.action());
+    }
+
+    @Test
+    void malformedEntriesParseEmpty() {
+        assertTrue(BlockPolicy.parseEnforcementEntry("", BlockPolicy.Action.DENY).isEmpty());
+        assertTrue(BlockPolicy.parseEnforcementEntry("bareword", BlockPolicy.Action.DENY).isEmpty());
+        assertTrue(BlockPolicy.parseEnforcementEntry("#tag_without_ns", BlockPolicy.Action.DENY)
+                .isEmpty());
+        // Empty group name / bare "@word": malformed, never a rule.
+        assertTrue(BlockPolicy.parseEnforcementEntry("@:delta:x", BlockPolicy.Action.DENY)
+                .isEmpty());
+        assertTrue(BlockPolicy.parseEnforcementEntry("@delta.admin", BlockPolicy.Action.DENY)
+                .isEmpty());
+    }
+
+    @Test
+    void defaultSeedsDenyCommandStyleAndTechnicalBlocks() {
+        List<BlockPolicy.Rule> rules = BlockPolicy.DEFAULT_DENY_IDS.stream()
+                .map(entry -> rule(entry, BlockPolicy.Action.DENY))
+                .toList();
+        assertFalse(BlockPolicy.decide("minecraft:command_block", rules, TAGS, NO_GROUPS)
+                .allowed());
+        assertFalse(BlockPolicy.decide("minecraft:cave_air", rules, TAGS, NO_GROUPS).allowed());
+        assertTrue(BlockPolicy.decide("minecraft:gold_block", rules, TAGS, NO_GROUPS).allowed());
+        // §33.3 seeds classify technical.
+        assertEquals(BlockClass.TECHNICAL, BlockPolicy.defaultClassify("minecraft:jigsaw"));
+        assertEquals(BlockClass.SAFE, BlockPolicy.defaultClassify("minecraft:stone"));
+    }
+
+    @Test
+    void specificityBeatsActionAndTiesFailClosed() {
+        BlockPolicy.Rule nsDeny = rule("delta:", BlockPolicy.Action.DENY);
+        BlockPolicy.Rule idAllow = rule("delta:relic", BlockPolicy.Action.ALLOW);
+        // id (0) beats namespace (2): the specific allow wins.
+        assertTrue(BlockPolicy.decide("delta:relic", List.of(nsDeny, idAllow), TAGS, NO_GROUPS)
+                .allowed());
+        // Other ids of the namespace stay denied.
+        assertFalse(BlockPolicy.decide("delta:other", List.of(nsDeny, idAllow), TAGS, NO_GROUPS)
+                .allowed());
+
+        BlockPolicy.Rule idDeny = rule("delta:relic", BlockPolicy.Action.DENY);
+        // Same specificity, allow listed first: DENY wins (fail-closed).
+        BlockPolicy.Decision decision =
+                BlockPolicy.decide("delta:relic", List.of(idAllow, idDeny), TAGS, NO_GROUPS);
+        assertFalse(decision.allowed());
+        BlockPolicy.Decision.Denied denied = assertInstanceOf(BlockPolicy.Decision.Denied.class,
+                decision);
+        assertEquals("delta:relic", denied.blockId());
+        assertEquals("id delta:relic", denied.rule().selector().describe());
+    }
+
+    @Test
+    void tagRulesMatchThroughTheLookup() {
+        BlockPolicy.Rule tagDeny = rule("#delta:tags/forbidden", BlockPolicy.Action.DENY);
+        assertFalse(BlockPolicy.decide("delta:cursed_block", List.of(tagDeny), TAGS, NO_GROUPS)
+                .allowed());
+        assertTrue(BlockPolicy.decide("delta:normal_block", List.of(tagDeny), TAGS, NO_GROUPS)
+                .allowed());
+    }
+
+    @Test
+    void scopedRulesApplyOnlyToGroupHolders() {
+        BlockPolicy.Rule scopedDeny = rule("@delta.admin:delta:relic", BlockPolicy.Action.DENY);
+        java.util.function.Predicate<String> isAdmin = "delta.admin"::equals;
+        // Console-shaped actor (no groups): the scoped rule never applies.
+        assertTrue(BlockPolicy.decide("delta:relic", List.of(scopedDeny), TAGS, NO_GROUPS)
+                .allowed());
+        // Group holder: it binds.
+        assertFalse(
+                BlockPolicy.decide("delta:relic", List.of(scopedDeny), TAGS, isAdmin).allowed());
+        // Unscoped rules bind everyone regardless.
+        BlockPolicy.Rule always = rule("delta:relic", BlockPolicy.Action.DENY);
+        assertFalse(BlockPolicy.decide("delta:relic", List.of(always), TAGS, NO_GROUPS).allowed());
+    }
+
+    @Test
+    void scopedAllowIsTheExceptionChannelOverGeneralDenies() {
+        BlockPolicy.Rule generalDeny = rule("minecraft:command_block", BlockPolicy.Action.DENY);
+        BlockPolicy.Rule adminAllow =
+                rule("@delta.admin:minecraft:command_block", BlockPolicy.Action.ALLOW);
+        List<BlockPolicy.Rule> rules = List.of(generalDeny, adminAllow);
+        java.util.function.Predicate<String> isAdmin = "delta.admin"::equals;
+        // Console-shaped actor (no groups): the scoped allow never applies.
+        assertFalse(
+                BlockPolicy.decide("minecraft:command_block", rules, TAGS, NO_GROUPS).allowed());
+        // Group member: the scoped rule outranks the general deny (§33.9).
+        assertTrue(
+                BlockPolicy.decide("minecraft:command_block", rules, TAGS, isAdmin).allowed());
+        // Full-equality ties still fail closed: two unscoped rules, deny wins.
+        assertFalse(BlockPolicy.decide("minecraft:command_block",
+                List.of(rule("minecraft:command_block", BlockPolicy.Action.ALLOW), generalDeny),
+                TAGS, NO_GROUPS).allowed());
+    }
+
+    @Test
+    void classificationOverridesNeverAffectEnforcement() {
+        Optional<BlockPolicy.Rule> override =
+                BlockPolicy.parseClassificationEntry("delta:relic=unsafe");
+        assertTrue(override.isPresent());
+        assertEquals(BlockClass.UNSAFE, override.get().classification().orElseThrow());
+        assertEquals(Optional.empty(), override.get().scopeGroup());
+        // A CLASSIFY rule in the list does not deny anything.
+        assertTrue(BlockPolicy.decide("delta:relic", List.of(override.get()), TAGS, NO_GROUPS)
+                .allowed());
+        // Malformed overrides parse empty (§26.1 warn-and-skip).
+        assertTrue(BlockPolicy.parseClassificationEntry("delta:relic").isEmpty());
+        assertTrue(BlockPolicy.parseClassificationEntry("delta:relic=notaclasses").isEmpty());
+    }
+
+    @Test
+    void classifyResolvesOverridesThenConservativeDefaults() {
+        BlockPolicy.Rule override =
+                BlockPolicy.parseClassificationEntry("delta:relic=conditionally_safe")
+                        .orElseThrow();
+        List<BlockPolicy.Rule> rules = List.of(override);
+        assertEquals(BlockClass.CONDITIONALLY_SAFE,
+                BlockPolicy.classify("delta:relic", rules, TAGS, NO_GROUPS));
+        // No override: the §33.3 default layer answers.
+        assertEquals(BlockClass.TECHNICAL,
+                BlockPolicy.classify("minecraft:command_block", rules, TAGS, NO_GROUPS));
+        assertEquals(BlockClass.SAFE,
+                BlockPolicy.classify("minecraft:stone", rules, TAGS, NO_GROUPS));
+    }
+}
