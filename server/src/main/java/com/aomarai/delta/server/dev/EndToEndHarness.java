@@ -23,10 +23,12 @@ import com.aomarai.delta.network.S2CClipboardStatus;
 import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.server.ClipboardArtifact;
 import com.aomarai.delta.server.ClipboardTransfers;
+import com.aomarai.delta.server.DeltaClaims;
 import com.aomarai.delta.server.OpJob;
 import com.aomarai.delta.server.OpPipeline;
 import com.aomarai.delta.server.OpScheduler;
 import com.aomarai.delta.server.PolicySubject;
+import com.aomarai.delta.server.ProtectionProvider;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import io.netty.buffer.Unpooled;
@@ -166,6 +168,17 @@ import org.slf4j.Logger;
  * with message+hint and leaves box C untouched, the regions-bypass node
  * carries the same fill through to gold, and every mutated setting is
  * restored the moment both dispatches are in.
+ *
+ * <p>The #147 claim-mod leg (§12 M8 exit: "integration tests with at least
+ * one claim mod") runs last: the fake claim mod — a deterministic
+ * {@code ProtectionProvider} over one box at NEGATIVE coordinates,
+ * registered like a real claim mod would be — refuses a level-0
+ * player's fill with {@code E_PROTECTED} (message+hint, box untouched,
+ * rejection audited with the typed code), the regions-bypass node
+ * carries the same fill through to gold with the §25.3 "Bypass used:
+ * regions" flag on the accepted record, the admin rows query the
+ * scenario, and the §25.4 purge removes the player's history and audit
+ * entries.
  *
  * <p>The fabricated player is offline-safe by construction: the 4-argument
  * {@code ServerPlayer} ctor initialises the game-mode field, and
@@ -376,7 +389,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 32;
+    private static final int HALT_PHASE = 33;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -567,6 +580,24 @@ public final class EndToEndHarness {
     private static final String ADMIN_HISTORY_ENTRY_KEY = "delta.command.admin.history.entry";
     private static final String ADMIN_HISTORY_EMPTY_KEY = "delta.command.admin.history.empty";
 
+    /** #147 claim-mod leg: the fabricated players and the claimed box. */
+    private static final UUID CLAIM_DENY_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-claim-deny".getBytes(StandardCharsets.UTF_8));
+    private static final UUID CLAIM_BYPASS_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-claim-bypass".getBytes(StandardCharsets.UTF_8));
+    /**
+     * The fake claim mod's protected box: 4×4×4 at NEGATIVE coordinates —
+     * signed overlap geometry through the full admission pipeline (the
+     * unit lane covers boundary/straddle discipline). Single chunk
+     * column (-3, -3), same ticket discipline as every prior leg.
+     */
+    private static final BlockPos CLAIM_MIN = new BlockPos(-48, -59, -48);
+    private static final int CLAIM_SPAN = 3;
+    private static final int CLAIM_CHUNK_X = -3;
+    private static final int CLAIM_CHUNK_Z = -3;
+    private static final String CLAIM_FILL_COMMAND =
+            "edit fill -48 -59 -48 -45 -56 -45 minecraft:gold_block";
+
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
      * Permission.Atom} is a record — structural equals, so the atoms
@@ -675,8 +706,8 @@ public final class EndToEndHarness {
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–31 await drain + verify + next
-     * dispatch, 32 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–32 await drain + verify + next
+     * dispatch, 33 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -762,6 +793,15 @@ public final class EndToEndHarness {
     private boolean adminNodeOk;
     private boolean adminDenyOk;
     private boolean adminFileOk;
+    /** #147 claim-mod leg proof pieces. */
+    private boolean claimDenyOk;
+    private boolean claimAuditOk;
+    private boolean claimBypassOk;
+    private boolean claimFlagOk;
+    private boolean claimRowsOk;
+    private boolean claimHistoryOk;
+    private boolean claimPurgeOk;
+    private boolean claimFileOk;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -795,6 +835,8 @@ public final class EndToEndHarness {
     private final Map<BlockPos, BlockState> refusedSnapshot = new HashMap<>();
     /** Pre-dispatch world state of the admin target's box D, keyed by position. */
     private final Map<BlockPos, BlockState> adminTargetSnapshot = new HashMap<>();
+    /** Pre-dispatch state of the claimed box, keyed by position (#147). */
+    private final Map<BlockPos, BlockState> claimSnapshot = new HashMap<>();
     /** Pre-fill world state of the undo box (fixtures included), keyed by position. */
     private final Map<BlockPos, BlockState> undoSnapshot = new HashMap<>();
     /**
@@ -819,6 +861,12 @@ public final class EndToEndHarness {
     public void onServerStarting(ServerStartingEvent event) {
         server = event.getServer();
         level = server.overworld();
+        // The fake claim mod (#147) registers like a real claim mod
+        // would — at the mod-bus moment, before the first admission
+        // request (the SPI expects constructor-time registration; the
+        // registry maps are not concurrent). The harness stands in for
+        // the mod here; production runs never register it.
+        DeltaClaims.register(level.dimension().identifier(), new FakeClaimProvider());
         LOGGER.info("E2E harness active; level={}", level);
     }
 
@@ -1028,6 +1076,15 @@ public final class EndToEndHarness {
             case 31 -> {
                 if (!drained("admin target second fill job")) return;
                 verifyAdminPurgeLeg();
+                // #147: the claim-mod leg starts here — the deny is
+                // synchronous (a refused fill submits no job), its
+                // regions-bypass fill is what phase 32 drains; the flag,
+                // rows, history and purge checks after it are synchronous.
+                phase = ok && startClaimLeg() ? 32 : HALT_PHASE;
+            }
+            case 32 -> {
+                if (!drained("claim bypass fill job")) return;
+                verifyClaimLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -1045,7 +1102,7 @@ public final class EndToEndHarness {
                      + "upload={} uploadPaste={} uploadHostile={} "
                      + "blueprint={} blueprintBe={} "
                      + "toolDeny={},{} toolGrant={} capControl={},{} bypass={} "
-                     + "spawnDeny={},{} spawnBypass={} admin={}",
+                     + "spawnDeny={},{} spawnBypass={} admin={} claim={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -1078,7 +1135,7 @@ public final class EndToEndHarness {
                             spawnDenyMessage ? "message" : "missing",
                             spawnDenyHint ? "hint" : "missing",
                             spawnBypassOk ? "bypassed" : "missing",
-                            adminProof());
+                            adminProof(), claimProof());
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -3140,6 +3197,187 @@ public final class EndToEndHarness {
     }
 
     /**
+     * Phase 31 tail → 32 (#147): the fake claim mod's leg. The deny
+     * dispatch is synchronous — a level-0 node player's fill into the
+     * claimed box is refused {@code E_PROTECTED} with message+hint, the
+     * box stays untouched, and the rejection lands in the audit trail
+     * with the typed code. The regions-bypass player's fill of the SAME
+     * box is what phase 32 drains; its grant set is #145's
+     * {@code PROTECTION_BYPASS_PERMISSIONS} (base + tool.fill +
+     * editor.bypass.regions).
+     */
+    private boolean startClaimLeg() {
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(CLAIM_CHUNK_X, CLAIM_CHUNK_Z), 0);
+        level.getChunk(CLAIM_CHUNK_X, CLAIM_CHUNK_Z);
+        claimSnapshot.clear();
+        for (int x = 0; x <= CLAIM_SPAN; x++) {
+            for (int y = 0; y <= CLAIM_SPAN; y++) {
+                for (int z = 0; z <= CLAIM_SPAN; z++) {
+                    BlockPos pos = CLAIM_MIN.offset(x, y, z);
+                    claimSnapshot.put(pos, level.getBlockState(pos));
+                }
+            }
+        }
+        ServerPlayer denyPlayer;
+        ServerPlayer bypassPlayer;
+        try {
+            denyPlayer = new NodePlayer(server, level, CLAIM_DENY_UUID, "DeltaE2EClaimDeny");
+            bypassPlayer = new NodePlayer(server, level, CLAIM_BYPASS_UUID, "DeltaE2EClaimBypass",
+                    PROTECTION_BYPASS_PERMISSIONS);
+        } catch (RuntimeException e) {
+            fail("claim leg player fabrication: " + e);
+            return false;
+        }
+        // Fresh capture source per dispatch: the deny classification must
+        // not see the earlier legs' keys (the sweep-harness lesson).
+        CapturingSource denySource = new CapturingSource(server, level, denyPlayer,
+                "DeltaE2EClaimDeny");
+        int denyRc;
+        try {
+            denyRc = server.getCommands().getDispatcher()
+                    .execute(CLAIM_FILL_COMMAND, denySource);
+        } catch (CommandSyntaxException e) {
+            fail("claim deny dispatch: " + e);
+            return false;
+        }
+        int touched = 0;
+        for (Map.Entry<BlockPos, BlockState> entry : claimSnapshot.entrySet()) {
+            if (!level.getBlockState(entry.getKey()).equals(entry.getValue())) {
+                touched++;
+            }
+        }
+        boolean message = denySource.sawKey(PROTECTED_KEY);
+        boolean hint = denySource.sawKey(PROTECTED_HINT_KEY);
+        claimDenyOk = denyRc == 0 && touched == 0 && message && hint;
+        if (!claimDenyOk) {
+            fail("claim deny leg: rc=" + denyRc + " touched=" + touched + " message=" + message
+                    + " hint=" + hint);
+            return false;
+        }
+        // The refusal is audited: one record carrying this actor's marker
+        // AND the typed code (§25.3).
+        claimAuditOk = auditLineHas("actor=" + CLAIM_DENY_UUID + " (", "E_PROTECTED");
+        if (!claimAuditOk) {
+            fail("claim audit leg: no rejected record for the actor");
+            return false;
+        }
+        CapturingSource bypassSource = new CapturingSource(server, level, bypassPlayer,
+                "DeltaE2EClaimBypass");
+        int bypassRc;
+        try {
+            bypassRc = server.getCommands().getDispatcher()
+                    .execute(CLAIM_FILL_COMMAND, bypassSource);
+        } catch (CommandSyntaxException e) {
+            fail("claim bypass dispatch: " + e);
+            return false;
+        }
+        if (bypassRc != 1) {
+            fail("claim bypass fill rc=" + bypassRc + " (expected 1)");
+            return false;
+        }
+        return true;
+    }
+
+    /** True when one audit-file line carries both fragments (§25.3). */
+    private static boolean auditLineHas(String marker, String content) {
+        Path auditFile = FMLPaths.GAMEDIR.get().resolve("logs").resolve("delta-audit.log");
+        try {
+            for (String line : Files.readAllLines(auditFile, StandardCharsets.UTF_8)) {
+                if (line.contains(marker) && line.contains(content)) {
+                    return true;
+                }
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Phase 32 (#147): the regions-bypass fill landed — every claimed-box
+     * cell is gold through the fake claim mod's region. Then the §25.3
+     * flag, the admin rows against the scenario, the history inspect and
+     * the §25.4 purge — all synchronous, one phase.
+     */
+    private void verifyClaimLeg() {
+        int mismatches = 0;
+        for (int x = 0; x <= CLAIM_SPAN; x++) {
+            for (int y = 0; y <= CLAIM_SPAN; y++) {
+                for (int z = 0; z <= CLAIM_SPAN; z++) {
+                    if (!level.getBlockState(CLAIM_MIN.offset(x, y, z)).is(Blocks.GOLD_BLOCK)) {
+                        mismatches++;
+                    }
+                }
+            }
+        }
+        claimBypassOk = mismatches == 0;
+        if (!claimBypassOk) {
+            fail("claim bypass leg: box mismatches=" + mismatches);
+        }
+        // §25.3: the accepted record for THIS actor carries the bypass
+        // flag (granted AND the region check would have refused).
+        claimFlagOk = auditLineHas("actor=" + CLAIM_BYPASS_UUID + " (", "bypassUsed=regions");
+        if (!claimFlagOk) {
+            fail("claim flag leg: no accepted record with bypassUsed=regions");
+        }
+        // The admin rows against the scenario (console: CONSOLE_FACTS
+        // passes the admin tier — §19.5's trusted channel).
+        CapturingSource queueSource = new CapturingSource(server, level, null,
+                "DeltaE2EClaimQueue");
+        CapturingSource metricsSource = new CapturingSource(server, level, null,
+                "DeltaE2EClaimMetrics");
+        CapturingSource auditSource = new CapturingSource(server, level, null,
+                "DeltaE2EClaimAudit");
+        claimRowsOk = dispatchAdmin("edit admin queue", queueSource) == 1
+                && dispatchAdmin("edit admin metrics", metricsSource) == 1
+                && dispatchAdmin("edit admin audit 100", auditSource) == 1;
+        if (!claimRowsOk) {
+            fail("claim rows leg: a row did not answer");
+        }
+        // §25.3 history: the accepted job left an entry for the bypass actor.
+        String target = CLAIM_BYPASS_UUID.toString();
+        CapturingSource inspectSource = new CapturingSource(server, level, null,
+                "DeltaE2EClaimInspect");
+        claimHistoryOk = dispatchAdmin("edit admin history " + target, inspectSource) == 1
+                && inspectSource.sawKey(ADMIN_HISTORY_ENTRY_KEY);
+        if (!claimHistoryOk) {
+            fail("claim history leg: the accepted job left no entry");
+        }
+        // §25.4 purge: the history stack AND the audit records go.
+        CapturingSource purgeSource = new CapturingSource(server, level, null,
+                "DeltaE2EClaimPurge");
+        boolean purgeRc = dispatchAdmin("edit admin history " + target + " purge",
+                purgeSource) == 1;
+        CapturingSource afterSource = new CapturingSource(server, level, null,
+                "DeltaE2EClaimInspectAfter");
+        boolean emptyKey = dispatchAdmin("edit admin history " + target, afterSource) == 1
+                && afterSource.sawKey(ADMIN_HISTORY_EMPTY_KEY);
+        String marker = "actor=" + target + " (";
+        CapturingSource auditAfter = new CapturingSource(server, level, null,
+                "DeltaE2EClaimAuditAfter");
+        int auditRc = dispatchAdmin("edit admin audit 200", auditAfter);
+        boolean ringClean = auditRc == 1 && !auditAfter.sawKey(marker);
+        claimPurgeOk = purgeRc && emptyKey && ringClean;
+        if (!claimPurgeOk) {
+            fail("claim purge leg: purgeRc=" + purgeRc + " emptyKey=" + emptyKey
+                    + " ringClean=" + ringClean);
+        }
+        Path auditFile = FMLPaths.GAMEDIR.get().resolve("logs").resolve("delta-audit.log");
+        try {
+            claimFileOk = Files.exists(auditFile) && Files.size(auditFile) > 0
+                    && !Files.readString(auditFile, StandardCharsets.UTF_8).contains(marker);
+        } catch (IOException e) {
+            claimFileOk = false;
+            fail("claim audit file leg: " + e);
+            return;
+        }
+        if (!claimFileOk) {
+            fail("claim audit file leg: missing, empty, or leaked the marker");
+        }
+    }
+
+    /**
      * The synthetic internal artifact (§20.3 patch in a §20.7 envelope):
      * a 2×2×2 dirt box at the upload origin, everything else KEEP. The
      * data version is 1, one below the store's (package-private v2): the
@@ -3360,6 +3598,25 @@ public final class EndToEndHarness {
     }
 
     /**
+     * The #147 claim-mod proof token: one comma-joined piece per proof —
+     * the name on success, {@code name=FAIL} otherwise.
+     */
+    private String claimProof() {
+        return claimPiece(claimDenyOk, "deny") + ","
+                + claimPiece(claimAuditOk, "audit") + ","
+                + claimPiece(claimBypassOk, "bypass") + ","
+                + claimPiece(claimFlagOk, "flag") + ","
+                + claimPiece(claimRowsOk, "rows") + ","
+                + claimPiece(claimHistoryOk, "history") + ","
+                + claimPiece(claimPurgeOk, "purge") + ","
+                + claimPiece(claimFileOk, "file");
+    }
+
+    private static String claimPiece(boolean ok, String name) {
+        return ok ? name : name + "=FAIL";
+    }
+
+    /**
      * Offline-fabricated player holding a §19.4 node family through a
      * permission set (#62, #144): the node path, not op-list injection.
      * {@code permissions()} is the seam playerFacts reads; the four-arg
@@ -3387,6 +3644,32 @@ public final class EndToEndHarness {
         @Override
         public PermissionSet permissions() {
             return nodePermissions != null ? nodePermissions : NODE_PERMISSIONS;
+        }
+    }
+
+    /**
+     * The fake claim mod (#147): a deterministic {@link ProtectionProvider}
+     * over ONE known box at negative coordinates — §12 M8's "integration
+     * tests with at least one claim mod" without a version-locked
+     * external dependency (README decision 6). A real claim mod answers
+     * from its own registry with owner/trust semantics; this one answers
+     * from a single claimed box, which is enough to prove the composed
+     * pipeline end-to-end: admission asks the registry, the registry
+     * composes (any-true, registration order), the answer becomes the
+     * typed {@code E_PROTECTED} rejection — and signed coordinates prove
+     * the overlap geometry through the full path (the unit lane covers
+     * boundary/straddle discipline for the built-in adapter).
+     */
+    private static final class FakeClaimProvider implements ProtectionProvider {
+        @Override
+        public boolean isRegionProtected(ServerPlayer player, ServerLevel level,
+                Selection selection) {
+            return selection.maxX() >= CLAIM_MIN.getX()
+                    && selection.minX() <= CLAIM_MIN.getX() + CLAIM_SPAN
+                    && selection.maxY() >= CLAIM_MIN.getY()
+                    && selection.minY() <= CLAIM_MIN.getY() + CLAIM_SPAN
+                    && selection.maxZ() >= CLAIM_MIN.getZ()
+                    && selection.minZ() <= CLAIM_MIN.getZ() + CLAIM_SPAN;
         }
     }
 }
