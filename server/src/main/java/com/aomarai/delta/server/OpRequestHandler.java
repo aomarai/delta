@@ -13,6 +13,7 @@ import com.aomarai.delta.server.OpAdmission.Rejection;
 import com.aomarai.delta.server.OpAdmission.WorldFacts;
 import java.util.Optional;
 import java.util.function.Consumer;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
@@ -110,7 +111,11 @@ public final class OpRequestHandler {
         OpAudit.accepted("", player.getUUID().toString(), player.getName().getString(),
                 payload.requestId(), payload);
         OpPipeline.execute(player.level(), payload, deferredReply(player), player.getUUID(),
-                PolicySubject.ofPlayer(player));
+                PolicySubject.ofPlayer(player),
+                // Plan-time warnings (#126, §22.7): key-only chat over the
+                // player's connection — never concatenated text.
+                (key, argument) -> player.sendSystemMessage(
+                        Component.translatable(key, argument)));
     }
 
     /**

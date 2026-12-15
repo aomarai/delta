@@ -7,6 +7,7 @@ import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.PatchHash;
+import com.aomarai.delta.core.PlacementMode;
 import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpCompleted;
@@ -131,13 +132,23 @@ public final class OpJob {
     private final HashSet<Long> ticketedColumns = new HashSet<>();
     /** nanoTime when the current park began; 0 = not parked (#69). */
     private long parkedSinceNanos;
+    /**
+     * Per-descriptor placement modes (#126, §33.8); null = undo, which
+     * always places raw (§8.1: an inverse restores captured states
+     * exactly).
+     */
+    private final PlacementMode[] modes;
+    /** Smart-placement simulator (#126); non-null only when a mode is SMART. */
+    private final SmartPlacer smartPlacer;
+    /** Cached descriptor table for smart cells (Patch clones per call, L74). */
+    private final BlockDescriptor[] descriptors;
     /** Packed key of the column this job is parked on; {@link #NO_PARK_KEY} when not (#69). */
     private long parkedColumnKey = NO_PARK_KEY;
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
-            Patch patch, BlockState[] states, long blocksTotal) {
+            Patch patch, BlockState[] states, long blocksTotal, PlacementMode[] modes) {
         this(level, requestId, reply, owner, patch, states, blocksTotal, owner != null, null,
-                null);
+                null, modes);
     }
 
     /**
@@ -154,13 +165,15 @@ public final class OpJob {
     static OpJob forUndo(Level level, long requestId, Consumer<CustomPacketPayload> reply,
             UUID owner, InverseCapture capture, String dimension, BlockState[] states,
             long blocksTotal) {
+        // Undo never uses a placement mode (#126, §8.1): an inverse
+        // restores the captured states exactly — raw by construction.
         return new OpJob(level, requestId, reply, owner, capture.inverse(), states, blocksTotal,
-                false, capture, dimension);
+                false, capture, dimension, null);
     }
 
     private OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal, boolean captureEnabled,
-            InverseCapture undoCapture, String undoDimension) {
+            InverseCapture undoCapture, String undoDimension, PlacementMode[] modes) {
         this.level = level;
         this.requestId = requestId;
         this.reply = reply;
@@ -176,6 +189,22 @@ public final class OpJob {
         this.restoreBlobs = undoCapture == null ? null : undoCapture.blockEntities();
         this.undoCapture = undoCapture;
         this.undoDimension = undoDimension;
+        // #126 placement modes (§33.8): null = undo (always raw). The
+        // descriptor table is cloned ONCE per smart job (Patch clones per
+        // call — AGENTS L74) and the placer is built only when a
+        // descriptor actually resolves SMART.
+        this.modes = modes;
+        boolean needsSmart = false;
+        if (modes != null) {
+            for (PlacementMode mode : modes) {
+                if (mode == PlacementMode.SMART) {
+                    needsSmart = true;
+                    break;
+                }
+            }
+        }
+        this.smartPlacer = needsSmart ? new SmartPlacer(level) : null;
+        this.descriptors = needsSmart ? patch.descriptorTable() : null;
     }
 
     /**
@@ -432,11 +461,33 @@ public final class OpJob {
             if (local == SectionDelta.KEEP) {
                 continue;
             }
-            BlockState target = states[localToDescriptor[local]];
+            int descriptorIndex = localToDescriptor[local];
+            BlockState target = states[descriptorIndex];
             BlockPos pos = new BlockPos(baseX + (i & 15), baseY + ((i >> 8) & 15),
                     baseZ + ((i >> 4) & 15));
+            // #126 placement-mode dispatch (§33.8): RAW writes the
+            // resolved target exactly with flags 0 (byte-identical to
+            // pre-#126); SMART asks the block's hook for its context
+            // state; STRICT_EVENTS places raw with per-block neighbor
+            // events (markAndNotifyBlock: flags & 1 → updateNeighborsAt →
+            // NeighborNotifyEvent) so protection mods and redstone see
+            // every write. Undo jobs carry no modes — always raw.
+            PlacementMode mode = modes == null ? PlacementMode.RAW : modes[descriptorIndex];
+            BlockState write = target;
+            int flags = 0;
+            if (mode == PlacementMode.SMART) {
+                write = smartPlacer.place(pos, target, descriptors[descriptorIndex]);
+                if (write == null) {
+                    // §33.7 isolation: the hook declined or threw — skip
+                    // the cell entirely (no write, no inverse entry, no
+                    // count); the placer logged once per id.
+                    continue;
+                }
+            } else if (mode == PlacementMode.STRICT_EVENTS) {
+                flags = Block.UPDATE_NEIGHBORS;
+            }
             BlockState before = level.getBlockState(pos);
-            if (before == target) {
+            if (before == write) {
                 // Already the target state (canonical instances compare by
                 // identity, as vanilla does): nothing to write or notify.
                 // No-op writes stay out of the inverse too (AGENTS.md).
@@ -447,13 +498,15 @@ public final class OpJob {
             CompoundTag blob = null;
             if (capture != null) {
                 // Snapshots BEFORE the write — §4.5 ordering (capture →
-                // write → restore → record): the flags-0 setBlock path
-                // removes the old block entity (§8.1 blobs).
+                // write → restore → record): the setBlock path removes the
+                // old block entity (§8.1 blobs). Smart cells capture and
+                // record the WRITTEN state, not the descriptor target —
+                // the inverse must restore what actually landed (§8.1).
                 oldDescriptor = descriptorOfCached(before);
-                targetDescriptor = descriptorOfCached(target);
+                targetDescriptor = descriptorOfCached(write);
                 blob = snapshotBlockEntity(pos);
             }
-            level.setBlock(pos, target, 0);
+            level.setBlock(pos, write, flags);
             blocksDone++;
             if (restoreBlobs != null) {
                 // Undo (#61, §8.1 blobs): the position's captured contents
@@ -461,7 +514,7 @@ public final class OpJob {
                 // A failed blob restore is reported, never fatal (§33.11):
                 // the state write is committed and must still reach clients
                 // through the per-tick fix-up (#61 review).
-                if (!restoreBlob(level, pos, target, restoreBlobs.get(pos))) {
+                if (!restoreBlob(level, pos, write, restoreBlobs.get(pos))) {
                     DeltaMod.LOGGER.error("Delta undo blob restore failed: requestId={} pos={}",
                             requestId, pos);
                 }
@@ -471,7 +524,7 @@ public final class OpJob {
                 // not poison the partial inverse.
                 capture.recordChange(i, pos, oldDescriptor, targetDescriptor, blob);
             }
-            changed.add(new ChangedBlock(pos, before, target));
+            changed.add(new ChangedBlock(pos, before, write));
         }
         if (capture != null) {
             capture.endSection();

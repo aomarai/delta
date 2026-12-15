@@ -3,6 +3,8 @@ package com.aomarai.delta.server;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +12,7 @@ import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.BlockPolicy;
 import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -125,5 +128,83 @@ class BlockPolicyEngineTest {
         BlockDescriptor[] table = { BlockDescriptor.of("delta:relic") };
         assertDoesNotThrow(
                 () -> BlockPolicyEngine.checkTable(table, PolicySubject.CONSOLE, rules, NO_TAGS));
+    }
+
+    @Test
+    void unsafeBlockStanceRejectsWithTypedMessage() {
+        // Block stance (§33.8 "blocked by default"): exactly the
+        // rejection field is set — typed §22.6 text naming the affected
+        // type, no warning argument.
+        BlockPolicyEngine.Ruleset rules = ruleset(List.of(), List.of(), List.of(), List.of(),
+                List.of("delta:relic=unsafe"));
+        BlockDescriptor[] table = {
+                BlockDescriptor.of("delta:relic"),
+                BlockDescriptor.of("minecraft:stone"),
+        };
+        BlockPolicyEngine.UnsafeCheck check =
+                BlockPolicyEngine.checkUnsafe(table, rules, NO_TAGS, true);
+        assertNotNull(check.rejectMessage());
+        assertNull(check.warningArgument());
+        assertTrue(check.rejectMessage().contains("delta:relic"));
+        assertFalse(check.rejectMessage().contains("minecraft:stone"));
+    }
+
+    @Test
+    void unsafeRawStanceWarnsWithCappedIdList() {
+        // Raw stance: no rejection; the visible §22.7 warning argument is
+        // the capped id list (§26.1 bounded text: MAX_LISTED + "+N more").
+        List<String> overrides = new ArrayList<>();
+        List<BlockDescriptor> descriptors = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            String id = "delta:unsafe_" + i;
+            overrides.add(id + "=unsafe");
+            descriptors.add(BlockDescriptor.of(id));
+        }
+        BlockPolicyEngine.Ruleset rules =
+                ruleset(List.of(), List.of(), List.of(), List.of(), overrides);
+        BlockPolicyEngine.UnsafeCheck check = BlockPolicyEngine.checkUnsafe(
+                descriptors.toArray(BlockDescriptor[]::new), rules, NO_TAGS, false);
+        assertNull(check.rejectMessage());
+        assertNotNull(check.warningArgument());
+        assertTrue(check.warningArgument().contains("delta:unsafe_7"));
+        assertFalse(check.warningArgument().contains("delta:unsafe_8"));
+        assertTrue(check.warningArgument().contains("+2 more"));
+    }
+
+    @Test
+    void cleanTableYieldsNoUnsafeCheck() {
+        // No unsafe ids: both fields null in both stances — the caller
+        // places without rejection and without warning.
+        BlockPolicyEngine.Ruleset rules = ruleset(List.of(), List.of(), List.of(), List.of(),
+                List.of("delta:relic=unsafe"));
+        BlockDescriptor[] table = {
+                BlockDescriptor.of("minecraft:stone"),
+                BlockDescriptor.of("delta:other"),
+        };
+        BlockPolicyEngine.UnsafeCheck blockStance =
+                BlockPolicyEngine.checkUnsafe(table, rules, NO_TAGS, true);
+        BlockPolicyEngine.UnsafeCheck rawStance =
+                BlockPolicyEngine.checkUnsafe(table, rules, NO_TAGS, false);
+        assertNull(blockStance.rejectMessage());
+        assertNull(blockStance.warningArgument());
+        assertNull(rawStance.rejectMessage());
+        assertNull(rawStance.warningArgument());
+    }
+
+    @Test
+    void duplicateUnsafeIdsAreListedOnce() {
+        // checkUnsafe dedupes: a multi-cell fill of one unsafe block names
+        // the TYPE once (§22.6 "block type(s)" — the id list is types,
+        // never cells).
+        BlockPolicyEngine.Ruleset rules = ruleset(List.of(), List.of(), List.of(), List.of(),
+                List.of("delta:relic=unsafe"));
+        BlockDescriptor[] table = {
+                BlockDescriptor.of("delta:relic"),
+                BlockDescriptor.of("delta:relic"),
+                BlockDescriptor.of("delta:relic"),
+        };
+        BlockPolicyEngine.UnsafeCheck check =
+                BlockPolicyEngine.checkUnsafe(table, rules, NO_TAGS, true);
+        assertTrue(check.rejectMessage().contains("for 1 block type(s)"));
     }
 }

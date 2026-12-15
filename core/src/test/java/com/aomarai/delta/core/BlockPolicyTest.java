@@ -171,4 +171,92 @@ class BlockPolicyTest {
         assertEquals(BlockClass.SAFE,
                 BlockPolicy.classify("minecraft:stone", rules, TAGS, NO_GROUPS));
     }
+
+    @Test
+    void modeEntriesParseIdTagNamespaceAndScopedForms() {
+        // <selector>=MODE:<name> — the mode grammar (#126): the prefix is
+        // case-insensitive and the mode name parses case-insensitively too.
+        Optional<BlockPolicy.Rule> id =
+                BlockPolicy.parseClassificationEntry("delta:relic=MODE:smart");
+        assertTrue(id.isPresent());
+        assertInstanceOf(BlockPolicy.IdSelector.class, id.get().selector());
+        assertEquals(Optional.of(PlacementMode.SMART), id.get().mode());
+        assertTrue(id.get().classification().isEmpty());
+
+        Optional<BlockPolicy.Rule> upper =
+                BlockPolicy.parseClassificationEntry("delta:relic=mode:STRICT_EVENTS");
+        assertTrue(upper.isPresent());
+        assertEquals(Optional.of(PlacementMode.STRICT_EVENTS), upper.get().mode());
+
+        Optional<BlockPolicy.Rule> tag = BlockPolicy.parseClassificationEntry(
+                "#delta:tags/forbidden=MODE:raw");
+        assertTrue(tag.isPresent());
+        assertInstanceOf(BlockPolicy.TagSelector.class, tag.get().selector());
+        assertEquals(Optional.of(PlacementMode.RAW), tag.get().mode());
+
+        Optional<BlockPolicy.Rule> ns =
+                BlockPolicy.parseClassificationEntry("delta:=MODE:smart");
+        assertTrue(ns.isPresent());
+        assertInstanceOf(BlockPolicy.NamespaceSelector.class, ns.get().selector());
+        assertEquals(Optional.of(PlacementMode.SMART), ns.get().mode());
+
+        Optional<BlockPolicy.Rule> scoped = BlockPolicy.parseClassificationEntry(
+                "@delta.admin:delta:relic=MODE:smart");
+        assertTrue(scoped.isPresent());
+        assertEquals(Optional.of("delta.admin"), scoped.get().scopeGroup());
+        assertEquals(Optional.of(PlacementMode.SMART), scoped.get().mode());
+    }
+
+    @Test
+    void malformedModeEntriesParseEmpty() {
+        // Unknown or empty mode name: malformed (§26.1 warn-and-skip),
+        // never a rule.
+        assertTrue(BlockPolicy.parseClassificationEntry("delta:relic=MODE:").isEmpty());
+        assertTrue(BlockPolicy.parseClassificationEntry("delta:relic=MODE:notamode").isEmpty());
+        // A bare selector without "=" is never a classify/mode entry.
+        assertTrue(BlockPolicy.parseClassificationEntry("delta:relic").isEmpty());
+    }
+
+    @Test
+    void resolveModeFollowsSpecificityAndScoping() {
+        BlockPolicy.Rule idMode =
+                BlockPolicy.parseClassificationEntry("delta:relic=MODE:smart").orElseThrow();
+        BlockPolicy.Rule nsMode =
+                BlockPolicy.parseClassificationEntry("delta:=MODE:strict_events").orElseThrow();
+        List<BlockPolicy.Rule> rules = List.of(nsMode, idMode);
+        // id (0) beats namespace (2); no match is empty — the caller
+        // falls back to the global default.
+        assertEquals(Optional.of(PlacementMode.SMART),
+                BlockPolicy.resolveMode("delta:relic", rules, TAGS, NO_GROUPS));
+        assertEquals(Optional.of(PlacementMode.STRICT_EVENTS),
+                BlockPolicy.resolveMode("delta:other", rules, TAGS, NO_GROUPS));
+        assertEquals(Optional.empty(),
+                BlockPolicy.resolveMode("minecraft:stone", rules, TAGS, NO_GROUPS));
+        // Scoped beats unscoped at equal specificity.
+        BlockPolicy.Rule scoped =
+                BlockPolicy.parseClassificationEntry("@delta.admin:delta:relic=MODE:raw")
+                        .orElseThrow();
+        java.util.function.Predicate<String> isAdmin = "delta.admin"::equals;
+        assertEquals(Optional.of(PlacementMode.RAW),
+                BlockPolicy.resolveMode("delta:relic", List.of(idMode, scoped), TAGS, isAdmin));
+        assertEquals(Optional.of(PlacementMode.SMART),
+                BlockPolicy.resolveMode("delta:relic", List.of(idMode, scoped), TAGS, NO_GROUPS));
+        // Full-equality ties keep config order: the first listed wins.
+        BlockPolicy.Rule later =
+                BlockPolicy.parseClassificationEntry("delta:relic=MODE:raw").orElseThrow();
+        assertEquals(Optional.of(PlacementMode.SMART),
+                BlockPolicy.resolveMode("delta:relic", List.of(idMode, later), TAGS, NO_GROUPS));
+    }
+
+    @Test
+    void modeRulesNeverClassifyOrEnforce() {
+        BlockPolicy.Rule modeRule =
+                BlockPolicy.parseClassificationEntry("delta:relic=MODE:smart").orElseThrow();
+        List<BlockPolicy.Rule> rules = List.of(modeRule);
+        // classify() skips mode-only rules: the conservative default answers.
+        assertEquals(BlockClass.SAFE,
+                BlockPolicy.classify("delta:relic", rules, TAGS, NO_GROUPS));
+        // decide() never sees CLASSIFY rules: the mode rule denies nothing.
+        assertTrue(BlockPolicy.decide("delta:relic", rules, TAGS, NO_GROUPS).allowed());
+    }
 }

@@ -21,6 +21,12 @@ import org.jspecify.annotations.NullMarked;
  *   <li>read set is empty ({@link #declaredReadSet()}) — the op never
  *       touches the world; old states are captured at apply time
  *       (§21.5);</li>
+ *   <li>smart placement (#126, §33.8) reads the world at APPLY time —
+ *       materialization, not patch computation. The declared read set
+ *       stays empty because the contract covers the patch and the
+ *       preview/agreement path ({@code PlacementMode} never enters the
+ *       patch or the wire, §50 op identity); these are the same class
+ *       of apply-time world reads as inverse capture (§8.1);</li>
  *   <li>no clocks, thread ids or environment reads;</li>
  *   <li>integer math only; iteration order is the documented stable order
  *       (sections y → z → x, positions y-major x-minor), which is exactly

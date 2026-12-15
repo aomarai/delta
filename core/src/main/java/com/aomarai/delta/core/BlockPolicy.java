@@ -27,6 +27,9 @@ import java.util.function.Predicate;
  *       rules never apply to it; unscoped rules bind it like everyone.</li>
  *   <li>classification overrides (§23.2): {@code <selector>=<CLASS>},
  *       e.g. {@code delta:relic=unsafe}</li>
+ *   <li>placement-mode overrides (#126, §33.8): {@code <selector>=MODE:<name>},
+ *       e.g. {@code minecraft:oak_fence=MODE:smart} — name is
+ *       {@code raw | smart | strict_events} ({@link PlacementMode})</li>
  * </ul>
  *
  * <p>Precedence is deterministic: exact id beats tag beats namespace;
@@ -35,8 +38,9 @@ import java.util.function.Predicate;
  * over a general deny); ties at full equality (same level AND same
  * scope) are DENY — fail-closed; among fully equal rules the config
  * order decides (first wins). Classification rules never affect
- * enforcement — they resolve a {@link BlockClass} for consumers (#126
- * placement modes, §33.3 UI toggles).
+ * enforcement — they resolve a {@link BlockClass} (or, with {@code MODE:},
+ * a {@link PlacementMode} — #126) for consumers (#126 placement modes,
+ * §33.3 UI toggles).
  */
 public final class BlockPolicy {
 
@@ -48,10 +52,15 @@ public final class BlockPolicy {
     /**
      * One policy rule: selector × outcome, optionally group-scoped.
      * {@code classification} is present exactly for {@link
-     * Action#CLASSIFY} rules; {@code scopeGroup} empty = everyone.
+     * Action#CLASSIFY} rules that resolve a {@link BlockClass};
+     * {@code mode} is present exactly for {@link Action#CLASSIFY} rules
+     * that resolve a {@link PlacementMode} (#126) — a classify rule
+     * carries at most one of the two; {@code scopeGroup} empty =
+     * everyone.
      */
     public record Rule(Selector selector, Action action,
-            Optional<BlockClass> classification, Optional<String> scopeGroup) {}
+            Optional<BlockClass> classification, Optional<PlacementMode> mode,
+            Optional<String> scopeGroup) {}
 
     /** Selector kind; specificity ordering: id (0) &gt; tag (1) &gt; namespace (2). */
     public sealed interface Selector {
@@ -173,20 +182,35 @@ public final class BlockPolicy {
      * validated on load, bad entries never crash a request).
      */
     public static Optional<Rule> parseEnforcementEntry(String entry, Action action) {
-        return parse(entry, action, Optional.empty());
+        return parse(entry, action, Optional.empty(), Optional.empty());
     }
 
-    /** Parses one {@code blocks.policy_overrides} entry: {@code <selector>=<CLASS>}. */
+    /**
+     * Parses one {@code blocks.policy_overrides} entry:
+     * {@code <selector>=<CLASS>} or {@code <selector>=MODE:<name>} (#126,
+     * §33.8). A classify rule carries exactly one of classification/mode.
+     */
     public static Optional<Rule> parseClassificationEntry(String entry) {
         int split = entry.indexOf('=');
         if (split < 0) {
             return Optional.empty();
         }
-        Optional<BlockClass> classification = parseClass(entry.substring(split + 1));
+        String selectorPart = entry.substring(0, split);
+        String value = entry.substring(split + 1);
+        if (value.regionMatches(true, 0, "MODE:", 0, 5)) {
+            Optional<PlacementMode> mode = PlacementMode.parse(value.substring(5));
+            if (mode.isEmpty()) {
+                // Unknown or empty mode name — malformed, warn-and-skip
+                // (§26.1), never crash a request.
+                return Optional.empty();
+            }
+            return parse(selectorPart, Action.CLASSIFY, Optional.empty(), mode);
+        }
+        Optional<BlockClass> classification = parseClass(value);
         if (classification.isEmpty()) {
             return Optional.empty();
         }
-        return parse(entry.substring(0, split), Action.CLASSIFY, classification);
+        return parse(selectorPart, Action.CLASSIFY, classification, Optional.empty());
     }
 
     /** Parses a {@link BlockClass} name (case-insensitive); empty when unknown. */
@@ -199,7 +223,7 @@ public final class BlockPolicy {
     }
 
     private static Optional<Rule> parse(String entry, Action action,
-            Optional<BlockClass> classification) {
+            Optional<BlockClass> classification, Optional<PlacementMode> mode) {
         String rest = entry.trim();
         String scope = "";
         if (rest.startsWith("@")) {
@@ -231,7 +255,7 @@ public final class BlockPolicy {
             return Optional.empty();
         }
         Optional<String> scopeGroup = scope.isEmpty() ? Optional.empty() : Optional.of(scope);
-        return Optional.of(new Rule(selector, action, classification, scopeGroup));
+        return Optional.of(new Rule(selector, action, classification, mode, scopeGroup));
     }
 
     /**
@@ -282,7 +306,8 @@ public final class BlockPolicy {
         int bestSpec = Integer.MAX_VALUE;
         int bestScopeRank = -1;
         for (Rule rule : rules) {
-            if (rule.action() != Action.CLASSIFY) {
+            if (rule.action() != Action.CLASSIFY || rule.classification().isEmpty()) {
+                // Mode-only classify rules (#126) are invisible here.
                 continue;
             }
             if (!appliesTo(rule, hasGroup) || !rule.selector().matches(blockId, tags)) {
@@ -294,6 +319,37 @@ public final class BlockPolicy {
                 bestSpec = spec;
                 bestScopeRank = scopeRank;
                 result = rule.classification().orElse(BlockClass.SAFE);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Placement mode for one block id (#126, §33.8): the most specific
+     * matching mode rule wins — the same resolution as {@link #classify}
+     * (scoped beats unscoped at equal specificity; full-equality ties
+     * keep config order) — else empty, and the caller falls back to the
+     * global default. Enforcement and classification rules never place;
+     * mode rules never classify.
+     */
+    public static Optional<PlacementMode> resolveMode(String blockId, List<Rule> rules,
+            TagLookup tags, Predicate<String> hasGroup) {
+        Optional<PlacementMode> result = Optional.empty();
+        int bestSpec = Integer.MAX_VALUE;
+        int bestScopeRank = -1;
+        for (Rule rule : rules) {
+            if (rule.action() != Action.CLASSIFY || rule.mode().isEmpty()) {
+                continue;
+            }
+            if (!appliesTo(rule, hasGroup) || !rule.selector().matches(blockId, tags)) {
+                continue;
+            }
+            int spec = rule.selector().specificity();
+            int scopeRank = rule.scopeGroup().isEmpty() ? 0 : 1;
+            if (spec < bestSpec || (spec == bestSpec && scopeRank > bestScopeRank)) {
+                bestSpec = spec;
+                bestScopeRank = scopeRank;
+                result = rule.mode();
             }
         }
         return result;
