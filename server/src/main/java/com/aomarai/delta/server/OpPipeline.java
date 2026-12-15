@@ -179,6 +179,55 @@ public final class OpPipeline {
     }
 
     /**
+     * Applies an already-composed forward patch — the command paste/cut
+     * path (#135, §19.5): the same plan-phase validation as fill
+     * ({@link #validate}: §33.9 policy, unsafe stance, resolution, fluid
+     * gate, modes), the same budgeted multi-tick job, the same slot
+     * accounting and reply protocol. The caller runs the command-side
+     * gates (permission, busy caps, world bounds, rate) BEFORE calling,
+     * the way the network path funnels through {@link OpAdmission} first.
+     *
+     * <p>{@code extraWarnings} are the caller's visible plan-phase
+     * warnings (#135: the orientation list, §21.6) — delivered before
+     * acceptance like the pipeline's own (§22.7), through the same sink
+     * resolution as {@link #execute}. {@code owner} doubles as the history
+     * capture owner: a paste is one undo step (§8.1 — the job captures the
+     * inverse plus block-entity blobs before writing).
+     *
+     * <p>Returns whether the job was submitted: a typed rejection here
+     * (denied descriptors, a state the registry can no longer name after
+     * mod removal) has already replied through the caller's channel.
+     */
+    public static boolean executePaste(Level level, Patch patch, List<OpWarning> extraWarnings,
+            Consumer<CustomPacketPayload> reply, UUID owner, long requestId,
+            PolicySubject subject, WarningSink warnings) {
+        try {
+            Plan plan = validate(patch, subject);
+            List<OpWarning> all = new ArrayList<>(extraWarnings);
+            all.addAll(plan.warnings());
+            // Warnings land before acceptance (§22.7), same ordering as execute.
+            if (!all.isEmpty()) {
+                deliverWarnings(level, owner, all, warnings);
+            }
+            reply.accept(new S2COpAccepted(DeltaProtocol.PROTOCOL_VERSION, requestId,
+                    plan.estimatedBlocks()));
+            submitUnderSlot(() -> new OpJob(level, requestId, reply, owner,
+                    plan.patch(), plan.states(), plan.estimatedBlocks(), plan.modes()), owner);
+            return true;
+        } catch (DeltaException e) {
+            // §25.3 audit line: actor, request id, typed code, and the
+            // denied block(s) + rule that fired (carried in the message).
+            DeltaMod.LOGGER.warn("Delta op rejected: requestId={} code={} reason={} actor={}",
+                    requestId, e.code(), e.getMessage(), subject.auditLabel());
+            reject(reply, requestId, e.code());
+        } catch (RuntimeException e) {
+            DeltaMod.LOGGER.error("Delta op pipeline failure: requestId={}", requestId, e);
+            reject(reply, requestId, ErrorCode.E_INTERNAL);
+        }
+        return false;
+    }
+
+    /**
      * Takes the owner's job slot (when there is one) and transfers it to
      * the scheduler. Anything that throws between acquire and scheduler
      * ownership — the job build or the queue itself, {@code RuntimeException}
@@ -244,6 +293,18 @@ public final class OpPipeline {
         FillOperation operation = new FillOperation(parameters.target(),
                 request.selection(), request.seed());
         Patch patch = operation.toPatch();
+        return validate(patch, subject);
+    }
+
+    /**
+     * The plan-phase validation shared by the fill path and the
+     * command-paste path (#135): §33.9 policy on every referenced block,
+     * the §33.8 unsafe stance, resolution, the fluid gate and the
+     * placement modes — one enforcement point for every forward edit, so
+     * a pasted clipboard is gated exactly like a filled selection.
+     * Throws typed {@link DeltaException}s; builds the {@link Plan}.
+     */
+    private static Plan validate(Patch patch, PolicySubject subject) {
         // §6.4 + §33.10: every referenced block is checked against the
         // server-side policy BEFORE resolution — the server never trusts
         // the client's view of what may be placed (§33.9). Denied ids

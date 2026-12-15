@@ -68,6 +68,24 @@ public final class DeltaConfig {
     public static final ModConfigSpec.IntValue HISTORY_BYTES_PER_PLAYER;
 
     /**
+     * Per-player clipboard byte cap (§26.1 {@code limits.clipboard_bytes_per_player};
+     * §21.14 backpressure: per-player AND global caps, checked BEFORE storing).
+     * Default 32 MiB — the history cap's magnitude; §21.14's scale estimate
+     * (a 1M-block patch ≈ 0.5 MB) leaves ~64 full-scale captures per player.
+     * {@code ClipboardStore} reads it at every put (#47 pattern), so edits take
+     * effect without a restart.
+     */
+    public static final ModConfigSpec.IntValue CLIPBOARD_BYTES_PER_PLAYER;
+
+    /**
+     * Server-wide clipboard byte cap (§21.14 global cap). Per-player
+     * clipboards are aggregated server-side (§19.5); the global cap bounds
+     * total resident clipboard memory the same way {@code limits.max_active_jobs}
+     * bounds the job queue. Default 256 MiB.
+     */
+    public static final ModConfigSpec.IntValue CLIPBOARD_BYTES_GLOBAL;
+
+    /**
      * Scheduler per-tick edit budget in milliseconds (§26.1
      * {@code scheduler.base_budget_ms}, #68). Default 10, bounded 1..25:
      * §21.10 puts the adaptive clamp at "about 1 ms / about half a tick"
@@ -172,6 +190,15 @@ public final class DeltaConfig {
         HISTORY_BYTES_PER_PLAYER = builder
                 .comment("Per-player edit history byte cap; oldest entries are evicted with a notice (§8.2).")
                 .defineInRange("history_bytes_per_player", 32 * 1024 * 1024, 1, Integer.MAX_VALUE);
+        // Clipboard caps (§21.14): backpressure BEFORE storing — a copy that
+        // does not fit keeps the actor's previous clipboard instead of
+        // evicting it silently. Defaults per the declarations' origins.
+        CLIPBOARD_BYTES_PER_PLAYER = builder
+                .comment("Per-player clipboard byte cap; an oversized copy is rejected with a typed error (§21.14 backpressure).")
+                .defineInRange("clipboard_bytes_per_player", 32 * 1024 * 1024, 1, Integer.MAX_VALUE);
+        CLIPBOARD_BYTES_GLOBAL = builder
+                .comment("Server-wide clipboard byte cap across all actors (§21.14); an oversized copy keeps the previous clipboard.")
+                .defineInRange("clipboard_bytes_global", 256 * 1024 * 1024, 1, Integer.MAX_VALUE);
         builder.pop();
         builder.push("scheduler");
         BASE_BUDGET_MS = builder

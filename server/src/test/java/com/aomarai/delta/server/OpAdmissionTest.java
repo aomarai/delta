@@ -430,4 +430,23 @@ class OpAdmissionTest {
         assertTrue(OpAdmission.hasEditorUse(operatorSurvival(false)),
                 "an operator in survival passes — no creative gate on queries");
     }
+
+    @Test
+    void hasMutationGatesExactlyLikeDecide() {
+        // #135: command-side cut/paste gate through the same editor.use +
+        // creative pair decide() applies — one truth, no drift between
+        // the command channel and the network channel (§19.4, §26.1).
+        assertTrue(OpAdmission.hasMutation(operatorCreative()),
+                "operator creative passes");
+        assertTrue(OpAdmission.hasMutation(nonOpCreative(true)),
+                "the editor.use node with creative passes");
+        assertFalse(OpAdmission.hasMutation(nonOpCreative(false)),
+                "creative without the base permission fails");
+        assertFalse(OpAdmission.hasMutation(nonOpSurvival()),
+                "a plain player fails");
+        assertFalse(OpAdmission.hasMutation(operatorSurvival(false)),
+                "an operator in survival without the node fails the creative gate");
+        assertTrue(OpAdmission.hasMutation(operatorSurvival(true)),
+                "the survival node passes the creative gate");
+    }
 }

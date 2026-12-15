@@ -7,6 +7,7 @@ import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
+import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
@@ -20,6 +21,7 @@ import com.aomarai.delta.server.OpAdmission.PlayerFacts;
 import com.aomarai.delta.server.OpAdmission.Rejection;
 import com.aomarai.delta.server.OpAdmission.WorldFacts;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import java.util.ArrayList;
@@ -38,6 +40,7 @@ import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.world.level.Level;
@@ -48,9 +51,11 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 /**
  * Operator commands (§19.5): the server-side, client-mod-free surface —
- * {@code /edit fill}, {@code /edit status}, {@code /edit cancel} and
- * {@code /edit undo} — registered on the server so players without the
- * client mod and the server console can use the permitted ones.
+ * {@code /edit fill}, {@code /edit status}, {@code /edit cancel},
+ * {@code /edit undo} and the clipboard trio {@code /edit copy}, {@code
+ * /edit cut}, {@code /edit paste} (#135) — registered on the server so
+ * players without the client mod and the server console can use the
+ * permitted ones.
  * Every command works from the console, with audit entries attributed to
  * the console (§19.5, §25.3) — except {@code undo}: the console has no
  * own history to undo, so it is refused (CL-1, #61 review).
@@ -100,10 +105,24 @@ public final class EditCommands {
     }
 
     /**
-     * The command tree (§19.5): {@code /edit fill|status|cancel|undo}. The
-     * surface grows per milestone — fill/status/cancel (M2), undo (M3,
-     * #61); the redo, admin and dry-run rows of the §19.5 table land with
-     * later milestones and the permission system.
+     * The command tree (§19.5): {@code /edit fill|status|cancel|undo|copy|
+     * cut|paste}. The surface grows per milestone — fill/status/cancel
+     * (M2), undo (M3, #61), copy/cut/paste (M7, #135); the redo, admin and
+     * dry-run rows of the §19.5 table land with later milestones and the
+     * permission system.
+     *
+     * <p>Positional-optionals convention: an optional argument can only
+     * follow the options before it, so {@code /edit copy} takes the air
+     * flag BEFORE the mask (a mask-only copy omits air). {@code /edit
+     * paste} names the rotate count through a {@code rotate} literal —
+     * brigadier argument nodes consume the next token by TYPE, so a bare
+     * {@code rotate} keyword would be parsed as the integer itself — and
+     * the mirror-axis literal follows the count. Both shapes work with
+     * and without a destination: {@code paste rotate <k> [x|y|z]}
+     * transforms in place around the recorded origin (reported by the
+     * copy message), {@code paste <x> <y> <z> [rotate <k> [x|y|z]]}
+     * pastes at a destination with the transform. Documented in the PR,
+     * §22.2 P0 parameter list.
      */
     static void register(CommandDispatcher<CommandSourceStack> dispatcher,
             CommandBuildContext context) {
@@ -128,7 +147,90 @@ public final class EditCommands {
                         .executes(ctx -> undo(ctx, 1))
                         .then(Commands.argument("count", IntegerArgumentType.integer(1))
                                 .executes(ctx -> undo(ctx,
-                                        IntegerArgumentType.getInteger(ctx, "count"))))));
+                                        IntegerArgumentType.getInteger(ctx, "count")))))
+                .then(Commands.literal("copy")
+                        .then(Commands.argument("from", BlockPosArgument.blockPos())
+                                .then(Commands.argument("to", BlockPosArgument.blockPos())
+                                        .executes(ctx -> copy(ctx, false, null))
+                                        .then(Commands.argument("air", BoolArgumentType.bool())
+                                                .executes(ctx -> copy(ctx,
+                                                        BoolArgumentType.getBool(ctx, "air"), null))
+                                                .then(Commands.argument("mask",
+                                                                BlockStateArgument.block(context))
+                                                        .executes(ctx -> copy(ctx,
+                                                                BoolArgumentType.getBool(ctx, "air"),
+                                                                ctx.getArgument("mask",
+                                                                        BlockInput.class)))))
+                                        .then(Commands.argument("mask",
+                                                        BlockStateArgument.block(context))
+                                                .executes(ctx -> copy(ctx, false,
+                                                        ctx.getArgument("mask",
+                                                                BlockInput.class)))))))
+                .then(Commands.literal("cut")
+                        .then(Commands.argument("from", BlockPosArgument.blockPos())
+                                .then(Commands.argument("to", BlockPosArgument.blockPos())
+                                        .executes(ctx -> cut(ctx, null))
+                                        .then(Commands.argument("mask",
+                                                        BlockStateArgument.block(context))
+                                                .executes(ctx -> cut(ctx,
+                                                        ctx.getArgument("mask",
+                                                                BlockInput.class)))))))
+                .then(Commands.literal("paste")
+                        .executes(ctx -> paste(ctx, null, 0, null))
+                        .then(Commands.literal("rotate")
+                                .then(Commands.argument("k",
+                                                IntegerArgumentType.integer(0, 3))
+                                        .executes(ctx -> paste(ctx, null,
+                                                IntegerArgumentType
+                                                        .getInteger(ctx, "k"),
+                                                null))
+                                        .then(Commands.literal("x")
+                                                .executes(ctx -> paste(ctx, null,
+                                                        IntegerArgumentType
+                                                                .getInteger(ctx, "k"),
+                                                        Patch.MirrorAxis.X)))
+                                        .then(Commands.literal("y")
+                                                .executes(ctx -> paste(ctx, null,
+                                                        IntegerArgumentType
+                                                                .getInteger(ctx, "k"),
+                                                        Patch.MirrorAxis.Y)))
+                                        .then(Commands.literal("z")
+                                                .executes(ctx -> paste(ctx, null,
+                                                        IntegerArgumentType
+                                                                .getInteger(ctx, "k"),
+                                                        Patch.MirrorAxis.Z)))))
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .executes(ctx -> pasteDest(ctx, 0, null))
+                                                .then(Commands.literal("rotate")
+                                                        .then(Commands.argument("k",
+                                                                        IntegerArgumentType
+                                                                                .integer(0, 3))
+                                                                .executes(ctx -> pasteDest(ctx,
+                                                                        IntegerArgumentType
+                                                                                .getInteger(
+                                                                                        ctx,
+                                                                                        "k"),
+                                                                        null))
+                                                                .then(Commands.literal("x")
+                                                                        .executes(ctx -> pasteDest(ctx,
+                                                                                IntegerArgumentType
+                                                                                        .getInteger(ctx,
+                                                                                                "k"),
+                                                                                Patch.MirrorAxis.X)))
+                                                                .then(Commands.literal("y")
+                                                                        .executes(ctx -> pasteDest(ctx,
+                                                                                IntegerArgumentType
+                                                                                        .getInteger(ctx,
+                                                                                                "k"),
+                                                                                Patch.MirrorAxis.Y)))
+                                                                .then(Commands.literal("z")
+                                                                        .executes(ctx -> pasteDest(ctx,
+                                                                                IntegerArgumentType
+                                                                                        .getInteger(ctx,
+                                                                                                "k"),
+                                                                                Patch.MirrorAxis.Z))))))))));
     }
 
     /**
@@ -143,13 +245,7 @@ public final class EditCommands {
             BlockState target) {
         CommandSourceStack source = ctx.getSource();
         try {
-            int minX = Math.min(from.getX(), to.getX());
-            int minY = Math.min(from.getY(), to.getY());
-            int minZ = Math.min(from.getZ(), to.getZ());
-            int maxX = Math.max(from.getX(), to.getX());
-            int maxY = Math.max(from.getY(), to.getY());
-            int maxZ = Math.max(from.getZ(), to.getZ());
-            Selection selection = Selection.box(minX, minY, minZ, maxX, maxY, maxZ);
+            Selection selection = normalizedSelection(from, to);
             byte[] parameters =
                     FillParameters.of(BlockStateResolver.descriptorOf(target)).toBytes();
             ServerPlayer player = playerOf(source);
@@ -424,6 +520,342 @@ public final class EditCommands {
                         + "detail={}",
                 actorId(source), source.getTextName(), requested, code,
                 detail == null ? "-" : detail);
+    }
+
+    /**
+     * {@code /edit copy <from> <to> [<air>] [<mask>]} (#135, §19.5, §22.2
+     * P0): read a region into the actor's clipboard. Query gate
+     * ({@code editor.use} — a copy mutates no world, so the creative gate
+     * does not apply, the same split {@code status} uses). Capture
+     * failures are typed (§19.8 E_UNLOADED for absent chunks, §22.6);
+     * cap failures are §21.14 backpressure — the actor's PREVIOUS
+     * clipboard survives a refused copy.
+     */
+    private static int copy(CommandContext<CommandSourceStack> ctx, boolean includeAir,
+            BlockInput mask) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = queryDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        try {
+            Selection selection = normalizedSelection(
+                    BlockPosArgument.getBlockPos(ctx, "from"),
+                    BlockPosArgument.getBlockPos(ctx, "to"));
+            BlockDescriptor maskDesc = mask != null
+                    ? BlockStateResolver.descriptorOf(mask.getState())
+                    : null;
+            ClipboardCapture.Capture capture = ClipboardCapture.capture(source.getLevel(),
+                    selection, maskDesc, includeAir);
+            if (capture.cellCount() == 0) {
+                // Nothing captured: the previous clipboard stays untouched
+                // (the same semantics cut gives an empty region).
+                DeltaMod.LOGGER.info("Delta copy refused (command): actor={} ({}) "
+                        + "reason=empty-region", actorId(source), source.getTextName());
+                source.sendFailure(Component.translatable("delta.command.copy.empty"));
+                return 0;
+            }
+            ServerPlayer player = playerOf(source);
+            String actor = actorId(source);
+            ClipboardStore.Clipboard clipboard = new ClipboardStore.Clipboard(
+                    capture.patch(), capture.originX(), capture.originY(),
+                    capture.originZ(),
+                    source.getLevel().dimension().identifier().toString(),
+                    System.currentTimeMillis(), actor, ClipboardStore.DATA_VERSION,
+                    capture.referencedMods());
+            long size = ClipboardStore.sizeOf(clipboard);
+            int outcome = ClipboardStore.INSTANCE.put(actor, clipboard);
+            if (outcome == ClipboardStore.STORED) {
+                DeltaMod.LOGGER.info("Delta copy stored (command): actor={} ({}) blocks={} "
+                        + "bytes={} origin=[{}, {}, {}]", actor, source.getTextName(),
+                        capture.cellCount(), size, capture.originX(), capture.originY(),
+                        capture.originZ());
+                source.sendSuccess(() -> Component.translatable("delta.command.copy.done",
+                        DeltaMessages.number(player, capture.cellCount()),
+                        DeltaMessages.number(player, capture.originX()),
+                        DeltaMessages.number(player, capture.originY()),
+                        DeltaMessages.number(player, capture.originZ())), false);
+                return 1;
+            }
+            // §21.14 backpressure: typed E_TOO_LARGE, previous clipboard intact.
+            logClipboardRejected(source, "copy", ErrorCode.E_TOO_LARGE,
+                    "bytes=" + size + " cap=" + (outcome == ClipboardStore.NOT_RECORDED_OVER_CAP
+                            ? "per-player" : "global"));
+            feedback(source, new Rejection(ErrorCode.E_TOO_LARGE));
+            return 0;
+        } catch (DeltaException e) {
+            // Build-phase failure (corner caps, absent chunks, unknown
+            // block): typed codes only (§22.6), logged, never swallowed.
+            DeltaMod.LOGGER.warn("Delta command build failure (copy): code={} reason={}",
+                    e.code(), e.getMessage());
+            feedback(source, new Rejection(e.code()));
+            return 0;
+        }
+    }
+
+    /**
+     * {@code /edit cut <from> <to> [<mask>]} (#135, §19.5, §22.2 P0):
+     * copy AND remove. The clipboard entry is stored FIRST — the copy is
+     * never lost — then the source is removed by an air-fill job through
+     * the same policy-gated pipeline as a paste (§33.9 applies: a cut is
+     * a mutation, so the mutation gate). One undo step restores the
+     * source (§8.1 — the job captures the inverse); if the removal job is
+     * refused (bounds, policy, caps), BOTH the stored copy and the world
+     * are intact — the documented cut semantics, not a silent loss.
+     * includeAir is fixed false: cutting air removes nothing.
+     */
+    private static int cut(CommandContext<CommandSourceStack> ctx, BlockInput mask) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = mutationDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        try {
+            Selection selection = normalizedSelection(
+                    BlockPosArgument.getBlockPos(ctx, "from"),
+                    BlockPosArgument.getBlockPos(ctx, "to"));
+            BlockDescriptor maskDesc = mask != null
+                    ? BlockStateResolver.descriptorOf(mask.getState())
+                    : null;
+            ClipboardCapture.Capture capture = ClipboardCapture.capture(source.getLevel(),
+                    selection, maskDesc, false);
+            if (capture.cellCount() == 0) {
+                DeltaMod.LOGGER.info("Delta cut refused (command): actor={} ({}) "
+                        + "reason=empty-region", actorId(source), source.getTextName());
+                source.sendFailure(Component.translatable("delta.command.cut.empty"));
+                return 0;
+            }
+            ServerPlayer player = playerOf(source);
+            String actor = actorId(source);
+            ClipboardStore.Clipboard clipboard = new ClipboardStore.Clipboard(
+                    capture.patch(), capture.originX(), capture.originY(),
+                    capture.originZ(),
+                    source.getLevel().dimension().identifier().toString(),
+                    System.currentTimeMillis(), actor, ClipboardStore.DATA_VERSION,
+                    capture.referencedMods());
+            long size = ClipboardStore.sizeOf(clipboard);
+            int outcome = ClipboardStore.INSTANCE.put(actor, clipboard);
+            if (outcome != ClipboardStore.STORED) {
+                logClipboardRejected(source, "cut", ErrorCode.E_TOO_LARGE,
+                        "bytes=" + size + " cap=" + (outcome == ClipboardStore.NOT_RECORDED_OVER_CAP
+                                ? "per-player" : "global"));
+                feedback(source, new Rejection(ErrorCode.E_TOO_LARGE));
+                return 0;
+            }
+            DeltaMod.LOGGER.info("Delta cut stored (command): actor={} ({}) blocks={} "
+                    + "bytes={} origin=[{}, {}, {}]", actor, source.getTextName(),
+                    capture.cellCount(), size, capture.originX(), capture.originY(),
+                    capture.originZ());
+            // Remove the source: one air descriptor over the captured
+            // positions, through the policy-gated pipeline (§33.9 gates it
+            // like any forward edit; the air entry refuses only if an
+            // admin denied it).
+            Patch removal = ClipboardTransforms.replaceWith(capture.patch(),
+                    ClipboardCapture.AIR);
+            return submitPatch(source, player, removal, List.of(), "delta.command.cut.",
+                    "cut");
+        } catch (DeltaException e) {
+            DeltaMod.LOGGER.warn("Delta command build failure (cut): code={} reason={}",
+                    e.code(), e.getMessage());
+            feedback(source, new Rejection(e.code()));
+            return 0;
+        }
+    }
+
+    /**
+     * {@code /edit paste} — no arguments: paste at the recorded origin,
+     * untransformed; {@code rotate <k> [x|y|z]} (with or without a
+     * destination) transforms around the origin; {@code <x> <y> <z>
+     * [rotate <k> [x|y|z]]} pastes at a destination.
+     * (#135, §19.5, §22.2 P0): place the actor's clipboard. Offset,
+     * rotation and mirror compose around the origin (§21.6 — {@link
+     * ClipboardTransforms}),
+     * then the orientation is re-tabulated (§21.6 — {@link
+     * OrientationRewriter}, visible warning when modded blocks declare no
+     * orientation implementation). Gates: mutation, then the decide()-order
+     * world checks (volume cap, build height, world border, protection —
+     * the funnel REJECTS an out-of-world paste, never clips it, §19.8),
+     * busy caps and the rate token. The paste is one undo step (§8.1).
+     */
+    private static int paste(CommandContext<CommandSourceStack> ctx, BlockPos dest,
+            int quarterTurns, Patch.MirrorAxis mirrorAxis) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = mutationDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        ServerPlayer player = playerOf(source);
+        String actor = actorId(source);
+        Optional<ClipboardStore.Clipboard> found = ClipboardStore.INSTANCE.get(actor);
+        if (found.isEmpty()) {
+            DeltaMod.LOGGER.info("Delta paste refused (command): actor={} ({}) "
+                    + "reason=empty-clipboard", actor, source.getTextName());
+            source.sendFailure(Component.translatable("delta.command.paste.empty"));
+            return 0;
+        }
+        ClipboardStore.Clipboard clip = found.get();
+        try {
+            // §21.6 position transform, anchored at the recorded origin.
+            Patch patch = ClipboardTransforms.apply(clip.patch(),
+                    clip.originX(), clip.originY(), clip.originZ(),
+                    dest != null ? dest.getX() : 0, dest != null ? dest.getY() : 0,
+                    dest != null ? dest.getZ() : 0, dest != null, quarterTurns,
+                    mirrorAxis);
+            // §21.6 orientation re-tabulation — only when a state
+            // expectation exists (a Y mirror repositions without MC
+            // orientation semantics; the states pass through).
+            List<OpPipeline.OpWarning> warnings = new ArrayList<>();
+            if (quarterTurns != 0 || (mirrorAxis != null && mirrorAxis != Patch.MirrorAxis.Y)) {
+                OrientationRewriter.Result retabulated = OrientationRewriter.retabulate(
+                        patch, quarterTurns, mirrorAxis);
+                patch = retabulated.patch();
+                if (!retabulated.unimplemented().isEmpty()) {
+                    warnings.add(new OpPipeline.OpWarning(
+                            DeltaMessages.ORIENTATION_WARNING_KEY,
+                            BlockPolicyEngine.cappedIds(retabulated.unimplemented())));
+                }
+            }
+            return submitPatch(source, player, patch, warnings, "delta.command.paste.",
+                    "paste");
+        } catch (DeltaException e) {
+            // Typed build failure (bounds caps, a descriptor that no longer
+            // resolves after mod removal): typed codes only (§22.6).
+            DeltaMod.LOGGER.warn("Delta command build failure (paste): code={} reason={}",
+                    e.code(), e.getMessage());
+            feedback(source, new Rejection(e.code()));
+            return 0;
+        }
+    }
+
+    /** Reads the destination args from the context and delegates to paste. */
+    private static int pasteDest(CommandContext<CommandSourceStack> ctx, int quarterTurns,
+            Patch.MirrorAxis mirrorAxis) {
+        return paste(ctx, new BlockPos(IntegerArgumentType.getInteger(ctx, "x"),
+                IntegerArgumentType.getInteger(ctx, "y"),
+                IntegerArgumentType.getInteger(ctx, "z")), quarterTurns, mirrorAxis);
+    }
+
+    /**
+     * The shared command-side submission funnel for paste and for cut's
+     * removal (#135): volume cap, world bounds and protection in
+     * decide()'s order (§22.6), then the busy caps and the rate token —
+     * the token is consumed on arrival regardless of the outcome (§26.1,
+     * the undo pattern; reported after the busy caps) and the console is
+     * exempt (§19.5 trusted operator channel). The patch itself goes
+     * through {@link OpPipeline#executePaste} — one enforcement point
+     * with the fill path.
+     *
+     * @return 1 when submitted, 0 on a typed rejection (already replied)
+     */
+    private static int submitPatch(CommandSourceStack source, ServerPlayer player, Patch patch,
+            List<OpPipeline.OpWarning> warnings, String keyPrefix, String what) {
+        // CommandSourceStack.getLevel() is the ServerLevel (the same view the
+        // fill command passes to worldFacts).
+        ServerLevel level = source.getLevel();
+        // Token consumed on arrival regardless of the outcome (§26.1 — the
+        // fill and undo semantics); the console is exempt (§19.5). Reported
+        // after the busy caps (decide()'s order: caps before rate).
+        boolean rateLimited = player != null
+                && !RequestRateLimiter.instance().tryConsume(player.getUUID(),
+                        System.nanoTime());
+        Optional<ClipboardTransforms.Bounds> bounds = ClipboardTransforms.scan(patch);
+        Limits limits = OpRequestHandler.limitsFromConfig();
+        if (bounds.isPresent() && bounds.get().cellCount() > limits.maxSelectionBlocks()) {
+            logClipboardRejected(source, what, ErrorCode.E_TOO_LARGE,
+                    "cells=" + bounds.get().cellCount());
+            feedback(source, new Rejection(ErrorCode.E_TOO_LARGE));
+            return 0;
+        }
+        if (bounds.isPresent()) {
+            ClipboardTransforms.Bounds box = bounds.get();
+            // The exact cell bbox; Selection.box re-validates the absolute
+            // volume cap (typed E_TOO_LARGE if the transform walked the
+            // patch out of the coordinate space — the callers catch it).
+            Selection target = Selection.box(box.minX(), box.minY(), box.minZ(),
+                    box.maxX(), box.maxY(), box.maxZ());
+            WorldFacts worldFacts = OpRequestHandler.worldFacts(level, target, player);
+            // §19.8: the funnel REJECTS an out-of-world paste, never clips.
+            if (!worldFacts.withinWorldBorder() || target.minY() < worldFacts.minBuildHeight()
+                    || target.maxY() >= worldFacts.maxBuildHeight()) {
+                logClipboardRejected(source, what, ErrorCode.E_OUT_OF_WORLD,
+                        "y=[" + target.minY() + ", " + target.maxY() + "]");
+                feedback(source, new Rejection(ErrorCode.E_OUT_OF_WORLD));
+                return 0;
+            }
+            if (worldFacts.regionProtected()) {
+                logClipboardRejected(source, what, ErrorCode.E_PROTECTED, "region");
+                feedback(source, new Rejection(ErrorCode.E_PROTECTED));
+                return 0;
+            }
+        }
+        // Busy caps (§26.1) — decide() checks global before per-player.
+        if (player != null) {
+            UUID owner = player.getUUID();
+            if (JobTracker.INSTANCE.inFlight(owner) + 1 > limits.maxJobsPerPlayer()) {
+                logClipboardRejected(source, what, ErrorCode.E_BUSY, "per-player");
+                feedback(source, new Rejection(ErrorCode.E_BUSY));
+                return 0;
+            }
+            if (OpScheduler.activeCount() + 1 > limits.maxActiveJobs()) {
+                logClipboardRejected(source, what, ErrorCode.E_BUSY, "global");
+                feedback(source, new Rejection(ErrorCode.E_BUSY));
+                return 0;
+            }
+        }
+        if (rateLimited) {
+            logClipboardRejected(source, what, ErrorCode.E_QUOTA, null);
+            feedback(source, new Rejection(ErrorCode.E_QUOTA));
+            return 0;
+        }
+        long requestId = NEXT_REQUEST_ID.incrementAndGet();
+        PolicySubject subject = player != null ? PolicySubject.ofPlayer(player)
+                : PolicySubject.CONSOLE;
+        Consumer<CustomPacketPayload> reply =
+                payload -> feedbackPayload(source, payload, keyPrefix);
+        DeltaMod.LOGGER.info("Delta {} submitted (command): actor={} ({}) requestId={}",
+                what, actorId(source), source.getTextName(), requestId);
+        // The return code mirrors the submission outcome: a pipeline
+        // rejection (denied descriptors, a stale reference) has already
+        // replied through the channel — rc 0, the fill refusal's
+        // precedent (nonOpFillRc=0), never a silent success.
+        boolean submitted = OpPipeline.executePaste(level, patch, warnings, reply,
+                player != null ? player.getUUID() : null, requestId, subject,
+                (key, argument) -> source.sendSuccess(
+                        () -> Component.translatable(key, argument), false));
+        return submitted ? 1 : 0;
+    }
+
+    /**
+     * The mutation gate ({@code editor.use} + creative — §19.4/§26.1 via
+     * {@link OpAdmission#hasMutation}; per-tool nodes land with M8), or
+     * null when granted.
+     */
+    private static Rejection mutationDenial(CommandSourceStack source) {
+        ServerPlayer player = playerOf(source);
+        PlayerFacts facts = player != null ? OpRequestHandler.playerFacts(player) : CONSOLE_FACTS;
+        if (OpAdmission.hasMutation(facts)) {
+            return null;
+        }
+        return notPermitted();
+    }
+
+    /** Clipboard-command refusal audit (§25.3), mirroring the undo rejection lines. */
+    private static void logClipboardRejected(CommandSourceStack source, String command,
+            ErrorCode code, String detail) {
+        DeltaMod.LOGGER.warn("Delta {} rejected (command): actor={} ({}) code={} detail={}",
+                command, actorId(source), source.getTextName(), code,
+                detail == null ? "-" : detail);
+    }
+
+    /** Normalized box from two corners — the fill convention (Selection rejects inverted corners). */
+    private static Selection normalizedSelection(BlockPos from, BlockPos to) {
+        return Selection.box(
+                Math.min(from.getX(), to.getX()), Math.min(from.getY(), to.getY()),
+                Math.min(from.getZ(), to.getZ()), Math.max(from.getX(), to.getX()),
+                Math.max(from.getY(), to.getY()), Math.max(from.getZ(), to.getZ()));
     }
 
     /** The query gate ({@code editor.use} or operator level), or null when granted. */

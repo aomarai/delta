@@ -155,14 +155,16 @@ public final class OpScheduler {
     }
 
     /**
-     * World-lifetime scoping (#60): history and in-flight jobs are
-     * per-world session state — an integrated server can open another
-     * world in-process under the same player UUIDs (§8.2). Jobs that
-     * survived into the next session would record old-world captures
+     * World-lifetime scoping (#60): history, clipboards and in-flight
+     * jobs are per-world session state — an integrated server can open
+     * another world in-process under the same player UUIDs (§8.2). Jobs
+     * that survived into the next session would record old-world captures
      * under the same UUIDs, so they are dropped here — no terminal reply
      * (the session ended; the log line is the audit record, §25.3) with
      * their job slots released, and the tick-metrics windows reset with
-     * them (#68). Shared column-ticket counts reset too (#69 review) —
+     * them (#68). Clipboards clear with the world they captured in
+     * (#135 — a clipboard's descriptors name blocks of THAT world's
+     * registries). Shared column-ticket counts reset too (#69 review) —
      * the world that held the pins is gone, and stale counts would
      * suppress ticket adds in the next world. A dedicated server runs one
      * world per process, so
@@ -176,6 +178,7 @@ public final class OpScheduler {
         }
         ACTIVE_JOBS.clear();
         HistoryStore.INSTANCE.clear();
+        ClipboardStore.INSTANCE.clear();
         TickMetrics.INSTANCE.clear();
         OpJob.clearColumnTicketRefs();
     }
