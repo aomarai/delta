@@ -1,0 +1,90 @@
+# Nightly registry sweep (#127, design doc §33.15 checks 4-6, §17.8
+# "compatibility matrix" report/triage contract, §17.13 "nightly,
+# non-blocking").
+#
+# Boots the dedicated server headless against a cold world with the
+# synthetic representative registry enabled (DELTA_DEV_SYNTHETIC_REGISTRY)
+# and drives the gated RegistrySweepHarness through the §33.15 sweep:
+# every representative block (the six synthetic classes plus the vanilla
+# BE/tag/multipart/property-heavy families, and the default-classified
+# command_block probe) through check 4 (default-state round trip through
+# the core pipeline), check 5 (block-entity capture/restore byte-exact,
+# or classified+reported for policy-denied blocks) and check 6 (every
+# reference kind the block participates in: exact, constrained, namespace
+# mask, tag). The quality goal is verbatim (:5278-5279): zero uncaught
+# exceptions across the sweep.
+#
+# The run halts the JVM with a proof line (REGISTRY SWEEP OK / FAIL) and
+# writes sweep-report.json — the §17.8 triage input the compatibility
+# list (:5263-5264) consumes. On failure the lane opens a deduplicated
+# issue (sweep/file_regression_issue.py, compare_snapshots.py precedent).
+# This workflow NEVER gates merges: it is not part of the issue #5
+# required-context list.
+name: Nightly Registry Sweep
+
+on:
+  schedule:
+    - cron: '17 4 * * *' # 04:17 UTC — offset from the benchmark's 03:17 and the preview's 03:47
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: nightly-sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/gradle-env
+      - name: Record runner hardware (§17.7)
+        run: |
+          { java -version 2>&1; nproc; free -m; lscpu; } > hardware.txt 2>&1 || true
+      - name: Run the registry sweep lane
+        env:
+          # Both gates: the synthetic blocks register AND the sweep harness
+          # runs (the harness alone would find no synthetic entries).
+          DELTA_DEV_SYNTHETIC_REGISTRY: '1'
+          DELTA_DEV_REGISTRY_SWEEP: '1'
+        run: |
+          set -o pipefail
+          # Cold world every night: the sweep's undo legs restore to the
+          # pre-fill state, never to terrain a prior run left behind.
+          rm -rf adapter/run/server/world
+          timeout 1200 ./gradlew :adapter:runServer --no-daemon 2>&1 | tee server.log
+          rc=$?
+          echo "sweep-run rc=$rc"
+          grep -q "REGISTRY SWEEP OK" server.log || {
+            echo "::error::REGISTRY SWEEP OK proof line missing — see server.log / artifacts"; exit 1; }
+          test -s adapter/run/server/sweep-report.json || {
+            echo "::error::sweep-report.json missing or empty (§17.8 triage input)"; exit 1; }
+          exit $rc
+      - name: Collect the sweep artifact
+        if: always()
+        run: |
+          mkdir -p sweep-out
+          cp adapter/run/server/sweep-report.json sweep-out/ 2>/dev/null || true
+          cp adapter/run/server/logs/latest.log sweep-out/server-latest.log 2>/dev/null || true
+      - name: File the regression issue (§17.8 triage, deduplicated)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 sweep/file_regression_issue.py
+      - name: Upload sweep artifacts (§17.7 pattern)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-sweep-results
+          path: |
+            server.log
+            sweep-out/
+            hardware.txt
+          if-no-files-found: warn

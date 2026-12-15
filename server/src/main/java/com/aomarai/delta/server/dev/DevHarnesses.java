@@ -31,9 +31,11 @@ public final class DevHarnesses {
         String agreementGate =
                 System.getProperty("delta.dev.agreement", System.getenv("DELTA_DEV_AGREEMENT"));
         String benchGate = System.getProperty("delta.dev.bench", System.getenv("DELTA_DEV_BENCH"));
+        String sweepGate = System.getProperty("delta.dev.registrysweep",
+                System.getenv("DELTA_DEV_REGISTRY_SWEEP"));
         if (benchGate != null
                 && (gate != null || commandGate != null || e2eGate != null
-                        || agreementGate != null)) {
+                        || agreementGate != null || sweepGate != null)) {
             // The benchmark needs exclusive control of the scheduler and the
             // world: one job, cold measured columns, and a process halt when
             // done. Overlapping harnesses contaminate the measurement.
@@ -59,6 +61,11 @@ public final class DevHarnesses {
         if (benchGate != null) {
             NeoForge.EVENT_BUS.register(new BenchmarkHarness());
             DeltaMod.LOGGER.info("Delta benchmark dev harness enabled (gate={})", benchGate);
+        }
+        if (sweepGate != null) {
+            NeoForge.EVENT_BUS.register(new RegistrySweepHarness());
+            DeltaMod.LOGGER.info("Delta registry-sweep dev harness enabled (gate={})",
+                    sweepGate);
         }
     }
 }
