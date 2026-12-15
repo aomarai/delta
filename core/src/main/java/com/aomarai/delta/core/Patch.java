@@ -31,6 +31,13 @@ import org.jspecify.annotations.Nullable;
  * order). Canonical form makes {@code compose(a, empty) == a} and
  * {@code compose(a, a) == a} byte-identical, and composition associative.
  *
+ * <p>Transforms (§21.6): translate, rotate (multiples of 90° about the
+ * vertical axis) and mirror are exact integer bijections on positions,
+ * verified invertible by property law (§11: "rotate four times is
+ * identity"). The descriptor table passes through unchanged —
+ * orientation-aware state rewriting is an apply-time concern (§21.6
+ * block-states column).
+ *
  * <p>Serialization (§20.3 subset): magic {@code DLPT}, format version, flags,
  * data version, counts; descriptor table; section records with inline
  * length-prefixed bodies (§20.1 — no offset table, offsets are derivable);
@@ -496,5 +503,293 @@ public final class Patch {
                     refs));
         }
         return new Patch(table.toArray(new BlockDescriptor[0]), out.toArray(new SectionDelta[0]));
+    }
+
+    /** Axis perpendicular to a mirror plane (§21.6: "mirroring across any axis"). */
+    public enum MirrorAxis {
+        X, Y, Z
+    }
+
+    /**
+     * Maps one global position and writes the result into {@code out[0..2]}.
+     * Implementations must be exact integer bijections (§21.6) and must not
+     * allocate per position (hard rule L74).
+     */
+    @FunctionalInterface
+    private interface PositionRemap {
+        void apply(long x, long y, long z, long[] out);
+    }
+
+    /**
+     * Shared transform core (§21.6): forwards every non-KEEP position through
+     * {@code remap} and regroups the results into canonical-form sections.
+     * The descriptor table passes through unchanged; local palettes are
+     * rebuilt in first-seen order and sections are re-sorted into (y, z, x)
+     * order, so output is deterministic (§21.9). Two passes over the
+     * positions (count, then fill) with a primitive open-addressed tally —
+     * neither loop allocates per position (L74).
+     *
+     * @throws DeltaException E_TOO_LARGE if a transformed section coordinate
+     *     leaves the int range (§20.1 caps are enforced before allocation)
+     */
+    private Patch remapped(PositionRemap remap) {
+        long[] scratch = new long[3];
+        SectionTally tally = new SectionTally();
+        for (SectionDelta s : sections) {
+            int[] states = s.rawStates();
+            long baseX = s.sectionX() * 16L;
+            long baseY = s.sectionY() * 16L;
+            long baseZ = s.sectionZ() * 16L;
+            for (int i = 0; i < states.length; i++) {
+                if (states[i] == SectionDelta.KEEP) {
+                    continue;
+                }
+                remap.apply(baseX + (i & 15), baseY + ((i >> 8) & 15),
+                        baseZ + ((i >> 4) & 15), scratch);
+                tally.increment(sectionCoord(scratch[0], s), sectionCoord(scratch[1], s),
+                        sectionCoord(scratch[2], s));
+            }
+        }
+        int[][] refsBySlot = new int[tally.capacity()][];
+        for (int slot = 0; slot < refsBySlot.length; slot++) {
+            if (tally.occupied(slot)) {
+                int[] r = new int[SectionDelta.SECTION_VOLUME];
+                Arrays.fill(r, -1);
+                refsBySlot[slot] = r;
+            }
+        }
+        for (SectionDelta s : sections) {
+            int[] states = s.rawStates();
+            int[] local = s.rawLocalToDescriptor();
+            long baseX = s.sectionX() * 16L;
+            long baseY = s.sectionY() * 16L;
+            long baseZ = s.sectionZ() * 16L;
+            for (int i = 0; i < states.length; i++) {
+                if (states[i] == SectionDelta.KEEP) {
+                    continue;
+                }
+                remap.apply(baseX + (i & 15), baseY + ((i >> 8) & 15),
+                        baseZ + ((i >> 4) & 15), scratch);
+                int slot = tally.slot(sectionCoord(scratch[0], s), sectionCoord(scratch[1], s),
+                        sectionCoord(scratch[2], s));
+                int destLocal = (int) (((scratch[1] & 15) << 8) | ((scratch[2] & 15) << 4)
+                        | (scratch[0] & 15));
+                refsBySlot[slot][destLocal] = local[states[i]];
+            }
+        }
+        List<SectionDelta> out = new ArrayList<>(tally.count());
+        for (int slot = 0; slot < refsBySlot.length; slot++) {
+            if (refsBySlot[slot] != null) {
+                out.add(SectionDelta.fromDescriptorRefs(tally.keyX(slot), tally.keyY(slot),
+                        tally.keyZ(slot), refsBySlot[slot]));
+            }
+        }
+        out.sort(Patch::compareCoords);
+        return new Patch(descriptorTable, out.toArray(new SectionDelta[0]));
+    }
+
+    /**
+     * Section coordinate of a transformed global position: exact
+     * {@code floorDiv(global, 16)} (arithmetic shift — exact for negatives
+     * too), range-checked against the int section space before the cast.
+     */
+    private static int sectionCoord(long global, SectionDelta src) {
+        long sec = global >> 4;
+        if (sec < Integer.MIN_VALUE || sec > Integer.MAX_VALUE) {
+            throw new DeltaException(ErrorCode.E_TOO_LARGE,
+                    "transformed position maps outside the int section range (source section "
+                            + src.sectionX() + ", " + src.sectionY() + ", " + src.sectionZ()
+                            + ")");
+        }
+        return (int) sec;
+    }
+
+    /**
+     * Open-addressed counter keyed by section coordinates (x, y, z):
+     * primitive arrays only, so transform inner loops never allocate
+     * (L74). Linear probing; grows at a 3/4 load factor. Slot order is
+     * arbitrary — canonical (y, z, x) ordering is applied by the caller
+     * once the tally is final.
+     */
+    private static final class SectionTally {
+        private int[] keyX = new int[16];
+        private int[] keyY = new int[16];
+        private int[] keyZ = new int[16];
+        private int[] counts = new int[16];
+        private int capacity = 16;
+        private int mask = 15;
+        private int count;
+
+        void increment(int x, int y, int z) {
+            int slot = slotFor(x, y, z);
+            if (counts[slot] != 0) {
+                counts[slot]++;
+                return;
+            }
+            counts[slot] = 1;
+            keyX[slot] = x;
+            keyY[slot] = y;
+            keyZ[slot] = z;
+            count++;
+            if (count * 4 >= capacity * 3) {
+                grow();
+            }
+        }
+
+        /** Slot of {@code (x, y, z)} in a final tally — stable across calls. */
+        int slot(int x, int y, int z) {
+            return slotFor(x, y, z);
+        }
+
+        boolean occupied(int slot) {
+            return counts[slot] != 0;
+        }
+
+        int keyX(int slot) {
+            return keyX[slot];
+        }
+
+        int keyY(int slot) {
+            return keyY[slot];
+        }
+
+        int keyZ(int slot) {
+            return keyZ[slot];
+        }
+
+        int capacity() {
+            return capacity;
+        }
+
+        int count() {
+            return count;
+        }
+
+        private int slotFor(int x, int y, int z) {
+            int h = hash(x, y, z) & mask;
+            while (counts[h] != 0 && !(keyX[h] == x && keyY[h] == y && keyZ[h] == z)) {
+                h = (h + 1) & mask;
+            }
+            return h;
+        }
+
+        private void grow() {
+            int[] oldKeyX = keyX;
+            int[] oldKeyY = keyY;
+            int[] oldKeyZ = keyZ;
+            int[] oldCounts = counts;
+            int oldCapacity = capacity;
+            capacity <<= 1;
+            mask = capacity - 1;
+            keyX = new int[capacity];
+            keyY = new int[capacity];
+            keyZ = new int[capacity];
+            counts = new int[capacity];
+            count = 0;
+            for (int s = 0; s < oldCapacity; s++) {
+                if (oldCounts[s] != 0) {
+                    int slot = slotFor(oldKeyX[s], oldKeyY[s], oldKeyZ[s]);
+                    keyX[slot] = oldKeyX[s];
+                    keyY[slot] = oldKeyY[s];
+                    keyZ[slot] = oldKeyZ[s];
+                    counts[slot] = oldCounts[s];
+                    count++;
+                }
+            }
+        }
+
+        /** Deterministic mixer — no allocation, same keys always probe alike. */
+        private static int hash(int x, int y, int z) {
+            int h = x * 0x9E3779B1;
+            h = Integer.rotateLeft(h, 7) ^ (y * 0x85EBCA77);
+            h = Integer.rotateLeft(h, 11) ^ (z * 0xC2B2AE3D);
+            return h ^ (h >>> 16);
+        }
+    }
+
+    /**
+     * Translates the whole patch by {@code (dx, dy, dz)} blocks (§21.6:
+     * "translation. Each is an exact integer operation with no rounding").
+     * Positions crossing section boundaries regroup into the sections they
+     * land in; the descriptor table passes through unchanged.
+     *
+     * @throws DeltaException E_TOO_LARGE if a transformed section coordinate
+     *     leaves the int range (§20.1 coordinate space)
+     */
+    public Patch translated(int dx, int dy, int dz) {
+        return remapped((x, y, z, out) -> {
+            out[0] = x + dx;
+            out[1] = y + dy;
+            out[2] = z + dz;
+        });
+    }
+
+    /**
+     * Rotates the whole patch about the vertical (Y) axis by
+     * {@code quarterTurns} × 90° (§21.6: "rotation by multiples of 90
+     * degrees about the vertical axis"). Right-handed about +Y: one quarter
+     * turn maps {@code (x, z) → (z, −x)}. Values normalize modulo 4, so
+     * negative turns rotate the other way.
+     *
+     * <p>Invertibility (§11: "rotate four times is identity"): four
+     * quarter turns are the identity, verified by property law.
+     *
+     * @throws DeltaException E_TOO_LARGE if a transformed section coordinate
+     *     leaves the int range (§20.1 coordinate space)
+     */
+    public Patch rotatedVertical(int quarterTurns) {
+        switch (quarterTurns & 3) {
+            case 0:
+                return this;
+            case 1:
+                return remapped((x, y, z, out) -> {
+                    out[0] = z;
+                    out[1] = y;
+                    out[2] = -x;
+                });
+            case 2:
+                return remapped((x, y, z, out) -> {
+                    out[0] = -x;
+                    out[1] = y;
+                    out[2] = -z;
+                });
+            default:
+                return remapped((x, y, z, out) -> {
+                    out[0] = -z;
+                    out[1] = y;
+                    out[2] = x;
+                });
+        }
+    }
+
+    /**
+     * Mirrors the whole patch across the plane perpendicular to {@code axis}
+     * through the world origin (§21.6: "mirroring across any axis"). Two
+     * mirrors are the identity (§11 invertibility law).
+     *
+     * @throws DeltaException E_TOO_LARGE if a transformed section coordinate
+     *     leaves the int range (§20.1 coordinate space)
+     */
+    public Patch mirrored(MirrorAxis axis) {
+        switch (axis) {
+            case X:
+                return remapped((x, y, z, out) -> {
+                    out[0] = -x;
+                    out[1] = y;
+                    out[2] = z;
+                });
+            case Y:
+                return remapped((x, y, z, out) -> {
+                    out[0] = x;
+                    out[1] = -y;
+                    out[2] = z;
+                });
+            default:
+                return remapped((x, y, z, out) -> {
+                    out[0] = x;
+                    out[1] = y;
+                    out[2] = -z;
+                });
+        }
     }
 }

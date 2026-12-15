@@ -34,13 +34,15 @@ import org.junit.jupiter.api.Test;
  *       printed).</li>
  * </ul>
  *
- * <p>Laws covered (§21.4, §21.9, hard rules 4–5): determinism (same
- * inputs → identical deltas across runs), composition associativity +
- * identity + idempotence, bounds/cap enforcement (hostile input yields
- * only typed {@link DeltaException}s, never raw runtime exceptions or
- * allocation blowups), read-set poisoning (fills declare an empty read
- * set and never touch the world), and re-runnability from stored
- * descriptions (byte-exact serialize → parse → serialize round trips).
+ * <p>Laws covered (§21.4, §21.6, §21.9, hard rules 4–5): determinism
+ * (same inputs → identical deltas across runs), composition
+ * associativity + identity + idempotence, transform invertibility +
+ * distribution over composition (§11: "rotate four times is identity"),
+ * bounds/cap enforcement (hostile input yields only typed
+ * {@link DeltaException}s, never raw runtime exceptions or allocation
+ * blowups), read-set poisoning (fills declare an empty read set and
+ * never touch the world), and re-runnability from stored descriptions
+ * (byte-exact serialize → parse → serialize round trips).
  */
 class CorePropertyTest {
 
@@ -469,5 +471,95 @@ class CorePropertyTest {
             assertArrayEquals(p.serialize(), back.serialize(),
                     property + " trial " + t + " (double inverse == forward)");
         }
+    }
+
+    // §11: "transforms are invertible (rotate four times is identity)".
+    // Mirrors (applied twice) and translations (offset, then −offset) are
+    // exact integer bijections (§21.6) — every identity is byte-exact on
+    // canonical patches.
+    @Test
+    void transformsAreInvertible() {
+        String property = "transformsAreInvertible";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Patch p = randomFill(r);
+            byte[] bytes = p.serialize();
+            assertArrayEquals(bytes, p.rotatedVertical(4).serialize(),
+                    property + " trial " + t + " (rotate four times is identity)");
+            assertArrayEquals(bytes, p.rotatedVertical(1).rotatedVertical(3).serialize(),
+                    property + " trial " + t + " (one + three quarter turns)");
+            for (Patch.MirrorAxis axis : Patch.MirrorAxis.values()) {
+                assertArrayEquals(bytes, p.mirrored(axis).mirrored(axis).serialize(),
+                        property + " trial " + t + " (double mirror " + axis + ")");
+            }
+            int dx = r.nextInt(2001) - 1000;
+            int dy = r.nextInt(2001) - 1000;
+            int dz = r.nextInt(2001) - 1000;
+            assertArrayEquals(bytes,
+                    p.translated(dx, dy, dz).translated(-dx, -dy, -dz).serialize(),
+                    property + " trial " + t + " (translate, then inverse translate)");
+        }
+    }
+
+    // Transforms distribute over composition: T is a position bijection
+    // preserving descriptor refs (§21.6), so T(compose(a, b)) ==
+    // compose(T(a), T(b)) byte-exact — layer reordering (§21.4) can never
+    // observe transform order.
+    @Test
+    void transformsDistributeOverComposition() {
+        String property = "transformsDistributeOverComposition";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Patch a = randomFill(r);
+            Patch b = randomFill(r);
+            Patch composed = Patch.compose(a, b);
+            int dx = r.nextInt(2001) - 1000;
+            int dy = r.nextInt(2001) - 1000;
+            int dz = r.nextInt(2001) - 1000;
+            int k = r.nextInt(8) - 4;
+            Patch.MirrorAxis axis = Patch.MirrorAxis.values()[r.nextInt(3)];
+            int kind = r.nextInt(3);
+            Patch left = applyTransform(composed, kind, dx, dy, dz, k, axis);
+            Patch right = Patch.compose(applyTransform(a, kind, dx, dy, dz, k, axis),
+                    applyTransform(b, kind, dx, dy, dz, k, axis));
+            assertArrayEquals(left.serialize(), right.serialize(),
+                    property + " trial " + t + " (kind " + kind + ")");
+        }
+    }
+
+    // Transformed patches stay canonical, re-runnable artifacts:
+    // serialize → parse → serialize is byte-exact, and rebuilding the same
+    // transform from the same patch is deterministic (§21.9).
+    @Test
+    void transformedPatchesRoundTripByteExact() {
+        String property = "transformedPatchesRoundTripByteExact";
+        Random r = seeded(property);
+        for (int t = 0; t < TRIALS; t++) {
+            Patch p = randomFill(r);
+            int dx = r.nextInt(2001) - 1000;
+            int dy = r.nextInt(2001) - 1000;
+            int dz = r.nextInt(2001) - 1000;
+            int k = r.nextInt(8) - 4;
+            Patch.MirrorAxis axis = Patch.MirrorAxis.values()[r.nextInt(3)];
+            int kind = r.nextInt(3);
+            Patch transformed = applyTransform(p, kind, dx, dy, dz, k, axis);
+            byte[] bytes = transformed.serialize();
+            assertArrayEquals(bytes, Patch.parse(bytes).serialize(),
+                    property + " trial " + t + " (wire round trip, kind " + kind + ")");
+            assertArrayEquals(bytes,
+                    applyTransform(p, kind, dx, dy, dz, k, axis).serialize(),
+                    property + " trial " + t + " (rebuild is deterministic, kind " + kind + ")");
+        }
+    }
+
+    private static Patch applyTransform(Patch p, int kind, int dx, int dy, int dz, int k,
+            Patch.MirrorAxis axis) {
+        if (kind == 0) {
+            return p.translated(dx, dy, dz);
+        }
+        if (kind == 1) {
+            return p.rotatedVertical(k);
+        }
+        return p.mirrored(axis);
     }
 }
