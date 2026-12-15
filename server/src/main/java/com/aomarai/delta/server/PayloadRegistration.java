@@ -2,6 +2,9 @@ package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.network.C2SHello;
+import com.aomarai.delta.network.C2SClipboardBegin;
+import com.aomarai.delta.network.C2SClipboardChunk;
+import com.aomarai.delta.network.C2SClipboardEnd;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaPayloads;
 import com.aomarai.delta.network.DeltaPayloads.PayloadSpec;
@@ -13,6 +16,7 @@ import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.network.S2COpsLogger;
+import com.aomarai.delta.network.S2CClipboardStatus;
 import com.aomarai.delta.network.S2CProgress;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -98,13 +102,25 @@ public final class PayloadRegistration {
         if (payloadClass == C2SOpRequest.class) {
             return (payload, context) -> OpRequestHandler.handle((C2SOpRequest) payload, context);
         }
+        if (payloadClass == C2SClipboardBegin.class) {
+            return (payload, context) ->
+                    ClipboardUploadHandler.handle((C2SClipboardBegin) payload, context);
+        }
+        if (payloadClass == C2SClipboardChunk.class) {
+            return (payload, context) ->
+                    ClipboardUploadHandler.handle((C2SClipboardChunk) payload, context);
+        }
+        if (payloadClass == C2SClipboardEnd.class) {
+            return (payload, context) -> ClipboardUploadHandler.handle((C2SClipboardEnd) payload, context);
+        }
         if (payloadClass == S2CHelloReply.class) {
             return (payload, context) -> HelloReplyHandler.handle((S2CHelloReply) payload, context);
         }
         if (payloadClass == S2COpAccepted.class
                 || payloadClass == S2COpRejected.class
                 || payloadClass == S2CProgress.class
-                || payloadClass == S2COpCompleted.class) {
+                || payloadClass == S2COpCompleted.class
+                || payloadClass == S2CClipboardStatus.class) {
             return S2COpsLogger::log;
         }
         throw new IllegalStateException(

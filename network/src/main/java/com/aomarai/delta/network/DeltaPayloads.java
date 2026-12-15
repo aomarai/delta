@@ -53,7 +53,15 @@ public final class DeltaPayloads {
             new PayloadSpec<>(S2CProgress.TYPE, S2CProgress.CODEC, PayloadDirection.TO_CLIENT,
                     S2CProgress.class),
             new PayloadSpec<>(S2COpCompleted.TYPE, S2COpCompleted.CODEC, PayloadDirection.TO_CLIENT,
-                    S2COpCompleted.class));
+                    S2COpCompleted.class),
+            new PayloadSpec<>(C2SClipboardBegin.TYPE, C2SClipboardBegin.CODEC,
+                    PayloadDirection.TO_SERVER, C2SClipboardBegin.class),
+            new PayloadSpec<>(C2SClipboardChunk.TYPE, C2SClipboardChunk.CODEC,
+                    PayloadDirection.TO_SERVER, C2SClipboardChunk.class),
+            new PayloadSpec<>(C2SClipboardEnd.TYPE, C2SClipboardEnd.CODEC,
+                    PayloadDirection.TO_SERVER, C2SClipboardEnd.class),
+            new PayloadSpec<>(S2CClipboardStatus.TYPE, S2CClipboardStatus.CODEC,
+                    PayloadDirection.TO_CLIENT, S2CClipboardStatus.class));
 
     private DeltaPayloads() {}
 }

@@ -140,6 +140,20 @@ public final class SectionDelta {
         return localStates.clone();
     }
 
+    /**
+     * Number of cells that are not {@link #KEEP} (§20.6 step-4 cost
+     * estimate, #136) — allocation-free, unlike a {@link #states()} clone.
+     */
+    public int countChanged() {
+        int count = 0;
+        for (int state : localStates) {
+            if (state != KEEP) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /** Copy of local index -> descriptor-table refs; entry 0 is -1 (KEEP). */
     public int[] localToDescriptor() {
         return localToDescriptor.clone();

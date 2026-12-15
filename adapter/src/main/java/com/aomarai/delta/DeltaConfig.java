@@ -86,6 +86,57 @@ public final class DeltaConfig {
     public static final ModConfigSpec.IntValue CLIPBOARD_BYTES_GLOBAL;
 
     /**
+     * Upload chunk payload bytes (§20.5 {@code limits.upload_chunk_bytes},
+     * #136). Default 4096, bounded 256..4096: the client streams the
+     * artifact in chunks "below the smallest safe payload limit" — the C2S
+     * wire cap is 8192 bytes and every chunk must round-trip inside it even
+     * after varint framing overhead. {@code ClipboardTransfers} reads it at
+     * use time (#47 pattern); the server rejects any chunk above the cap.
+     */
+    public static final ModConfigSpec.IntValue UPLOAD_CHUNK_BYTES;
+
+    /**
+     * Per-upload artifact byte cap, compressed (§20.6 step 2, #136).
+     * Default 8 MiB, bounded 64 KiB..MAX_VALUE: the design doc sizes a
+     * client artifact at "a few MB compressed" (:1851-1852). The begin
+     * request declares the total length against this cap before the server
+     * allocates the transfer buffer.
+     */
+    public static final ModConfigSpec.IntValue UPLOAD_ARTIFACT_BYTES;
+
+    /**
+     * Per-upload decompressed byte cap (#136). Default 64 MiB, bounded
+     * 64 KiB..MAX_VALUE: larger than the compressed cap (:1852 "larger
+     * decompressed cap") because gzip ratios are hostile-controlled; the
+     * decompressor byte-counts and aborts over the cap (compression bomb
+     * guard, §20.7 hostile-input limits :1787-1790).
+     */
+    public static final ModConfigSpec.IntValue UPLOAD_DECOMPRESSED_BYTES;
+
+    /**
+     * Server-wide in-flight upload byte cap (§20.6 step 6, #136). Default
+     * 64 MiB, bounded 1..MAX_VALUE: "tens of MB" (:1853-1854) bounding the
+     * sum of all concurrently buffering uploads, the same way
+     * {@code limits.max_active_jobs} bounds the job queue.
+     */
+    public static final ModConfigSpec.IntValue UPLOAD_INFLIGHT_BYTES_GLOBAL;
+
+    /**
+     * Concurrent upload slots per player (§20.6 step 2, #136). Default 1,
+     * bounded 1..64: "one at a time by default" (:1768) — a second begin
+     * while the player's slot is busy is rejected E_BUSY.
+     */
+    public static final ModConfigSpec.IntValue UPLOAD_SLOTS_PER_PLAYER;
+
+    /**
+     * Upload idle timeout in milliseconds (§20.6 step 5, #136). Default
+     * 60000, bounded 1000..3600000: "timeouts apply to every step"
+     * (:1775) — a transfer with no chunk inside the window is aborted and
+     * its buffer freed with a typed E_TIMEOUT rejection.
+     */
+    public static final ModConfigSpec.IntValue UPLOAD_IDLE_TIMEOUT_MS;
+
+    /**
      * Scheduler per-tick edit budget in milliseconds (§26.1
      * {@code scheduler.base_budget_ms}, #68). Default 10, bounded 1..25:
      * §21.10 puts the adaptive clamp at "about 1 ms / about half a tick"
@@ -199,6 +250,26 @@ public final class DeltaConfig {
         CLIPBOARD_BYTES_GLOBAL = builder
                 .comment("Server-wide clipboard byte cap across all actors (§21.14); an oversized copy keeps the previous clipboard.")
                 .defineInRange("clipboard_bytes_global", 256 * 1024 * 1024, 1, Integer.MAX_VALUE);
+        UPLOAD_CHUNK_BYTES = builder
+                .comment("Upload chunk payload bytes; below the smallest safe payload limit (§20.5, #136).")
+                .defineInRange("upload_chunk_bytes", 4096, 256, 4096);
+        UPLOAD_ARTIFACT_BYTES = builder
+                .comment("Per-upload artifact cap, compressed (§20.6 step 2, #136).")
+                .defineInRange("upload_artifact_bytes", 8 * 1024 * 1024, 64 * 1024, Integer.MAX_VALUE);
+        UPLOAD_DECOMPRESSED_BYTES = builder
+                .comment("Per-upload decompressed cap; guards compression bombs (§20.7, #136).")
+                .defineInRange("upload_decompressed_bytes", 64 * 1024 * 1024, 64 * 1024,
+                        Integer.MAX_VALUE);
+        UPLOAD_INFLIGHT_BYTES_GLOBAL = builder
+                .comment("Server-wide in-flight upload byte cap (§20.6 step 6, #136).")
+                .defineInRange("upload_inflight_bytes_global", 64 * 1024 * 1024, 1,
+                        Integer.MAX_VALUE);
+        UPLOAD_SLOTS_PER_PLAYER = builder
+                .comment("Concurrent upload slots per player; one at a time by default (§20.6 step 2, #136).")
+                .defineInRange("upload_slots_per_player", 1, 1, 64);
+        UPLOAD_IDLE_TIMEOUT_MS = builder
+                .comment("Upload idle timeout in milliseconds; applies to every step (§20.6 step 5, #136).")
+                .defineInRange("upload_idle_timeout_ms", 60000, 1000, 3600000);
         builder.pop();
         builder.push("scheduler");
         BASE_BUDGET_MS = builder
