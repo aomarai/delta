@@ -1107,6 +1107,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     : Component.translatable("delta.ui.confirm.eta",
                             PanelRows.formatDuration(est.etaMillis())).getString());
         }
+        // §32.12 (:4561-4562): the dialog ALWAYS states how to undo —
+        // every branch commits through the same undoable path.
+        bodyLines.add(Component.translatable("delta.ui.confirm.undo").getString());
         int sw = Math.min(CONFIRM_W, w - 2 * s.pad16());
         int sh = s.pad8() + lineH + s.pad8()
                 + bodyLines.size() * (lineH + s.pad4()) + lineH + 2 * s.pad8();

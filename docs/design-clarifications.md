@@ -339,14 +339,34 @@ is revised, entries fold into it and are removed here.
   console (command blocks and the like) are gated by the permission table and audited under their
   own identity."
 
+## CL-12 — Confirm dialog stats: five computed fields + the undo line; skipped/mode recorded (§32.12, §31.14)
+
+- **Design text:** the §32.12 example dialog (:4537-4544) lists Sections, Chunks to load,
+  Block entities, Skipped (not generated), Mode, Estimated time and Undo space; :4561-4562
+  requires a confirm dialog stating exactly what will change, how big it is, and how to undo.
+- **Gap:** two example fields have no source in the shipped tool set. "Skipped (not
+  generated)" needs a per-block chunk-generation evaluation at estimate time — the #152
+  estimate seam computes aggregate plan stats (sections, chunks-to-load, block entities,
+  undo bytes, ETA) plus warnings; "Mode: Smooth" names a shape/brush mode that does not
+  exist yet (FillSettings/ReplaceSettings carry block descriptors only).
+- **Resolved contract:** the #152 dialog ships the five computed stats, the estimate
+  warnings and an undo line in EVERY branch ("Undo: /edit undo restores this edit." —
+  :4561-4562 compliance; every dialog state commits through the same undoable path).
+  "Skipped (not generated)" returns with chunk-generation evaluation in the estimate seam;
+  "Mode" returns with shape/brush modes (UI3+). The case the skipped field would warn
+  about — an op that cannot reach far boxes — already surfaces as a dialog-routed estimate
+  rejection (E_UNLOADED; mask evaluation is replace-only).
+- **Implementation:** `drawConfirmDialog` body lines + `delta.ui.confirm.undo` (client,
+  #152); `EditEstimateHandler` stat fields (server, #152).
+
 ## Register cross-references
 
 - **ADR-08** (history persistence default and retention): split — retention concretized by CL-3
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1, CL-4, CL-6, CL-7, CL-8, CL-9, CL-10 and CL-11 deliberately carry no ADR:** they clarify
+- **CL-1, CL-4, CL-6, CL-7, CL-8, CL-9, CL-10, CL-11 and CL-12 deliberately carry no ADR:** they clarify
   existing design text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10, §21.15/§21.13,
-  §20.2/M1, §20.5/§22.7 and §19.5/§25.3 milestone scopes respectively) rather than choosing between
+  §20.2/M1, §20.5/§22.7, §19.5/§25.3 and §32.12 milestone scopes respectively) rather than choosing between
   alternatives — ADRs record *new decisions* per AGENTS.md. If a future milestone revisits any
   of these policies, the revisit gets an ADR.

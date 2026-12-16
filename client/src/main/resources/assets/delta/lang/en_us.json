@@ -256,8 +256,9 @@
   "delta.ui.confirm.block_entities": "Block entities: %s",
   "delta.ui.confirm.undo_space": "Undo space: %s",
   "delta.ui.confirm.eta": "Estimated time: %s",
-  "delta.ui.confirm.eta_unknown": "Estimated time: measuring",
-  "delta.ui.chip.progress": "Job: %s of %s blocks",
+   "delta.ui.confirm.eta_unknown": "Estimated time: measuring",
+   "delta.ui.confirm.undo": "Undo: /edit undo restores this edit.",
+   "delta.ui.chip.progress": "Job: %s of %s blocks",
   "delta.ui.status.confirm_cancelled": "Confirmation dismissed — nothing was sent.",
   "delta.ui.hint.jobs_panel": "Click to open the Jobs panel."
 }
