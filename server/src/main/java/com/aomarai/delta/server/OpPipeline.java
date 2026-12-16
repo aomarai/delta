@@ -98,6 +98,63 @@ public final class OpPipeline {
     }
 
     /**
+     * The plan projection for the confirm-dialog estimate (#152 UI4,
+     * §31.14): pure data derived from the validated plan — no world
+     * reads here. The world-side half of the dialog stats (chunk columns
+     * to load, block entities) is gathered by {@code EditEstimateHandler},
+     * which owns the {@link Level}.
+     *
+     * @param estimatedBlocks cells the op touches (the plan estimate)
+     * @param sectionCount    section units in the patch
+     * @param undoSpaceBytes  the estimated history cost: the encoded
+     *                        section bodies plus an 8 B per-section
+     *                        fingerprint slot (§8.2 accounting shape — an
+     *                        estimate, the way the §32.12 example is one)
+     * @param warnings        plan-time visible warnings (§22.7), returned
+     *                        as DATA for the dialog to render — not chat
+     * @param sections        the patch's section units, for the caller's
+     *                        chunk-column footprint; one list copy per
+     *                        estimate (L74: no per-request caching)
+     */
+    public record Estimate(long estimatedBlocks, int sectionCount, long undoSpaceBytes,
+            List<OpWarning> warnings, List<SectionDelta> sections) {}
+
+    /**
+     * Plans an uncommitted edit and returns its confirm-dialog estimate
+     * (#152 UI4, §31.14 "dry-run reports before committing"): the SAME
+     * {@link #plan} enforcement point as the commit path — identical
+     * policy, validation and warnings, identical plan cost profile as a
+     * real submit. Nothing is submitted, no job slot is taken, no world
+     * state is written.
+     *
+     * @throws DeltaException the typed code (E_MALFORMED, E_TOO_LARGE,
+     *         E_UNSUPPORTED_BLOCK, E_UNLOADED …) — the caller correlates
+     *         it with the request id and sends the typed rejection
+     */
+    public static Estimate estimate(C2SOpRequest request, PolicySubject subject, Level level) {
+        Plan plan = plan(request, subject, level);
+        List<SectionDelta> sections = plan.patch().sections();
+        return new Estimate(plan.estimatedBlocks(), sections.size(),
+                undoSpaceBytes(sections), plan.warnings(), sections);
+    }
+
+    /**
+     * Estimated undo history cost (§8.2 accounting shape): the sum of the
+     * encoded section bodies plus an 8 B per-section fingerprint slot —
+     * the {@code serialize() + 8×fingerprints} shape of
+     * {@code HistoryStore.sizeOf} without recording the capture. Block-
+     * entity blobs are unknown before the world read; the dialog's
+     * chunk-columns line covers that side (§31.14).
+     */
+    private static long undoSpaceBytes(List<SectionDelta> sections) {
+        long size = 0L;
+        for (SectionDelta unit : sections) {
+            size += unit.body().length;
+        }
+        return size + 8L * sections.size();
+    }
+
+    /**
      * Plans an admitted request and, on success, submits a multi-tick job.
      * {@code reply} receives accepted now, then progress/completed (or a
      * typed rejection) later as the job advances — the caller's reply

@@ -62,6 +62,26 @@ public final class Commands {
         return "edit undo";
     }
 
+    /**
+     * Cancel a job (§21.15 cooperative cancel, #152 UI4): {@code
+     * requestId} names it exactly (the Jobs panel always knows it). The
+     * server decides keep-vs-rollback — the partial stays undoable
+     * through {@link #undo()}.
+     */
+    public static String cancel(long requestId) {
+        return "edit cancel " + requestId;
+    }
+
+    /** Pause a job (§31.14 "a pause is a first-class state, not a cancel"). */
+    public static String pause(long requestId) {
+        return "edit pause " + requestId;
+    }
+
+    /** Resume a paused job (§31.14). */
+    public static String resume(long requestId) {
+        return "edit resume " + requestId;
+    }
+
     private static char axisLetter(Patch.MirrorAxis axis) {
         return switch (axis) {
             case X -> 'x';

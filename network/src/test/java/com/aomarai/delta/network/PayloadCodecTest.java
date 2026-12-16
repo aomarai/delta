@@ -145,6 +145,54 @@ class PayloadCodecTest {
     }
 
     @Test
+    void editEstimateRoundTrips() {
+        // #152 UI4 (§31.14): the estimate request mirrors C2SOpRequest's
+        // decode shape minus flags/declaredSizeEstimate — the round trip
+        // must preserve every field the dialog renders.
+        Selection selection = Selection.box(0, 64, 0, 7, 70, 7);
+        C2SEditEstimate request = new C2SEditEstimate(1, 42L, 2, 1, selection,
+                new byte[] {1, 2, 3}, 1234L);
+        C2SEditEstimate copy = roundTrip(C2SEditEstimate.CODEC, request);
+        assertEquals(request.protocolVersion(), copy.protocolVersion());
+        assertEquals(request.requestId(), copy.requestId());
+        assertEquals(request.operationTypeId(), copy.operationTypeId());
+        assertEquals(request.operationSchemaVersion(), copy.operationSchemaVersion());
+        assertArrayEquals(request.selection().serialize(), copy.selection().serialize());
+        assertArrayEquals(request.parameters(), copy.parameters());
+        assertEquals(request.seed(), copy.seed());
+        assertEquals(false, copy.malformed());
+    }
+
+    @Test
+    void editEstimateDecodeIsTotalForTruncatedBuffer() {
+        // Hard rule 4: hostile input never crashes decoding — the
+        // malformed marker travels with whatever fields decoded.
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        buf.writeVarInt(DeltaProtocol.PROTOCOL_VERSION);
+        buf.writeVarLong(11L); // requestId
+        C2SEditEstimate decoded = C2SEditEstimate.CODEC.decode(buf);
+        assertTrue(decoded.malformed(), "truncated buffer must not crash decoding");
+        assertEquals(11L, decoded.requestId());
+        assertEquals(-1, decoded.operationTypeId());
+        assertEquals(-1, decoded.operationSchemaVersion());
+        assertArrayEquals(new byte[0], decoded.parameters());
+    }
+
+    @Test
+    void editEstimateRoundTripsWarnings() {
+        // S2CEditEstimate carries the §22.7 warning list: empty and
+        // populated, both must survive the round trip.
+        S2CEditEstimate bare = new S2CEditEstimate(1, 42L, 500L, 3, 1, 0, 4096L,
+                250L, java.util.List.of());
+        assertEquals(bare, roundTrip(S2CEditEstimate.CODEC, bare));
+        S2CEditEstimate warned = new S2CEditEstimate(1, 42L, 500L, 3, 1, 2, 4096L,
+                -1L, java.util.List.of(
+                        new S2CEditEstimate.EditWarning("delta.ui.op_warning.unsafe", "stone"),
+                        new S2CEditEstimate.EditWarning("delta.ui.op_warning.fluids", "")));
+        assertEquals(warned, roundTrip(S2CEditEstimate.CODEC, warned));
+    }
+
+    @Test
     void permissionSummaryRoundTrips() {
         // #144 (§19.3 item 2): the summary's flags are booleans — the
         // round trip must preserve both states of every gate flag.

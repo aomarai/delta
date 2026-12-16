@@ -7,6 +7,7 @@ import com.aomarai.delta.SyntheticContainerBlockEntity;
 import com.aomarai.delta.SyntheticContextBlock;
 import com.aomarai.delta.SyntheticRegistry;
 import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
@@ -393,7 +394,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 36;
+    private static final int HALT_PHASE = 40;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -627,6 +628,41 @@ public final class EndToEndHarness {
     private static final BlockPos REPLACE_FAR_MIN = new BlockPos(100_000, -59, 100_000);
 
     /**
+     * #152 UI4 leg boxes (phases 36-39), each 8×8×8 = 512 positions in
+     * its own freshly-ticked chunk column at the run's usual Y depth:
+     * estimate (6, 6), pause (7, 7), cancel (8, 8) — no earlier leg
+     * touches them.
+     */
+    private static final int UI4_MIN_Y = -59;
+    private static final int UI4_MAX_Y = -52;
+    private static final int EST_MIN_X = 104;
+    private static final int EST_MIN_Z = 104;
+    private static final int EST_MAX_X = 111;
+    private static final int EST_MAX_Z = 111;
+    private static final int EST_CHUNK_X = EST_MIN_X >> 4;
+    private static final int EST_CHUNK_Z = EST_MIN_Z >> 4;
+    private static final int PAUSE_MIN_X = 120;
+    private static final int PAUSE_MIN_Z = 120;
+    private static final int PAUSE_MAX_X = 127;
+    private static final int PAUSE_MAX_Z = 127;
+    private static final int PAUSE_CHUNK_X = PAUSE_MIN_X >> 4;
+    private static final int PAUSE_CHUNK_Z = PAUSE_MIN_Z >> 4;
+    private static final int CANCEL_MIN_X = 136;
+    private static final int CANCEL_MIN_Z = 136;
+    private static final int CANCEL_MAX_X = 143;
+    private static final int CANCEL_MAX_Z = 143;
+    private static final int CANCEL_CHUNK_X = CANCEL_MIN_X >> 4;
+    private static final int CANCEL_CHUNK_Z = CANCEL_MIN_Z >> 4;
+    private static final int UI4_CELLS = 512;
+    /** The job-control commands (#152 UI4): no argument = newest active job. */
+    private static final String CANCEL_COMMAND = "edit cancel";
+    private static final String PAUSE_COMMAND = "edit pause";
+    private static final String RESUME_COMMAND = "edit resume";
+    private static final String CANCEL_REQUESTED_KEY = "delta.command.cancel.requested";
+    private static final String PAUSE_REQUESTED_KEY = "delta.command.pause.requested";
+    private static final String RESUME_REQUESTED_KEY = "delta.command.resume.requested";
+
+    /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
      * Permission.Atom} is a record — structural equals, so the atoms
      * playerFacts mints per call match these.
@@ -841,6 +877,19 @@ public final class EndToEndHarness {
     private final List<CustomPacketPayload> replaceReplies = new ArrayList<>();
     private final List<String> replaceWarnings = new ArrayList<>();
     private long nextReplaceRequestId = 2_000_000L;
+    /** #152 UI4 leg state (phases 36-39). */
+    private long nextUi4RequestId = 3_000_000L;
+    private CapturingSource pauseSource;
+    private CapturingSource resumeSource;
+    private CapturingSource cancelSource;
+    private final List<CustomPacketPayload> pauseReplies = new ArrayList<>();
+    private final List<CustomPacketPayload> cancelReplies = new ArrayList<>();
+    private int pauseWaitTicks;
+    private boolean estimateOk;
+    private boolean estimateRejectOk;
+    private boolean pauseOk;
+    private boolean pauseResumeOk;
+    private boolean cancelOk;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -1140,6 +1189,33 @@ public final class EndToEndHarness {
             case 35 -> {
                 if (!drained("replace undo job")) return;
                 verifyReplaceUndoAndRejections();
+                phase = 36;
+            }
+            case 36 -> {
+                // #152 UI4: the estimate leg (synchronous — estimate
+                // never submits a job) and the pause-leg start.
+                phase = startEstimateLeg() && startPauseLeg() ? 37 : HALT_PHASE;
+            }
+            case 37 -> {
+                // A paused job yields at the advance() loop top BEFORE
+                // applying: five server ticks in, the box is pristine.
+                if (++pauseWaitTicks < 5) {
+                    return;
+                }
+                if (verifyPausedLeg() && dispatchResume()) {
+                    phase = 38;
+                } else {
+                    phase = HALT_PHASE;
+                }
+            }
+            case 38 -> {
+                if (!drained("pause resume job")) return;
+                verifyResumedLeg();
+                phase = ok && startCancelLeg() ? 39 : HALT_PHASE;
+            }
+            case 39 -> {
+                if (!drained("cancel job")) return;
+                verifyCancelLeg();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -1157,7 +1233,8 @@ public final class EndToEndHarness {
                      + "upload={} uploadPaste={} uploadHostile={} "
                      + "blueprint={} blueprintBe={} "
                      + "toolDeny={},{} toolGrant={} capControl={},{} bypass={} "
-                     + "spawnDeny={},{} spawnBypass={} admin={} claim={} replace={}",
+                     + "spawnDeny={},{} spawnBypass={} admin={} claim={} replace={} "
+                     + "estimate={} cancel={} pause={} resume={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -1190,7 +1267,11 @@ public final class EndToEndHarness {
                             spawnDenyMessage ? "message" : "missing",
                             spawnDenyHint ? "hint" : "missing",
                             spawnBypassOk ? "bypassed" : "missing",
-                            adminProof(), claimProof(), replaceProof());
+                            adminProof(), claimProof(), replaceProof(),
+                            ui4Piece(estimateOk && estimateRejectOk, "estimate"),
+                            ui4Piece(cancelOk, "cancel"),
+                            ui4Piece(pauseOk, "pause"),
+                            ui4Piece(pauseResumeOk, "resume"));
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -3815,6 +3896,189 @@ public final class EndToEndHarness {
             fail("replace missing-mod rejection: expected E_MISSING_BLOCKS, got "
                     + missingReplies.size() + " replies");
         }
+    }
+
+    /**
+     * Phase 36a (#152 UI4, §31.14 "dry-run reports before committing"):
+     * the confirm dialog's data source — OpPipeline.estimate, the SAME
+     * plan() enforcement point as a real submit — verified against a
+     * known box: 512 planned blocks, one section unit, positive undo
+     * cost. Plus the typed rejection path: a far box in a never-loaded
+     * column rejects with E_UNLOADED, exactly like the commit path.
+     * Synchronous by contract: estimate never submits a job.
+     */
+    private boolean startEstimateLeg() {
+        preloadUi4Column(EST_CHUNK_X, EST_CHUNK_Z);
+        Selection box = Selection.box(EST_MIN_X, UI4_MIN_Y, EST_MIN_Z,
+                EST_MAX_X, UI4_MAX_Y, EST_MAX_Z);
+        try {
+            OpPipeline.Estimate estimate = OpPipeline.estimate(
+                    ui4FillRequest(box), PolicySubject.CONSOLE, level);
+            estimateOk = estimate.estimatedBlocks() == UI4_CELLS
+                    && estimate.sectionCount() == 1
+                    && estimate.undoSpaceBytes() > 0L;
+            if (!estimateOk) {
+                fail("estimate: blocks=" + estimate.estimatedBlocks()
+                        + " sections=" + estimate.sectionCount()
+                        + " undoBytes=" + estimate.undoSpaceBytes());
+            }
+        } catch (DeltaException e) {
+            estimateOk = false;
+            fail("estimate threw " + e.code());
+        }
+        // The typed-rejection path: estimate shares the commit path's
+        // plan() point, so the replace leg's far-box E_UNLOADED proof
+        // applies to it too. (A FILL far box would estimate happily —
+        // a uniform fill plans without reading blocks; the rejection
+        // lives in the mask evaluation, replace-only.)
+        Selection farBox = Selection.box(REPLACE_FAR_MIN.getX(), REPLACE_FAR_MIN.getY(),
+                REPLACE_FAR_MIN.getZ(), REPLACE_FAR_MIN.getX() + 3,
+                REPLACE_FAR_MIN.getY() + 7, REPLACE_FAR_MIN.getZ() + 3);
+        C2SOpRequest farRequest = new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION,
+                nextUi4RequestId++, ReplaceOperation.TYPE_ID,
+                ReplaceOperation.SCHEMA_VERSION, farBox,
+                ReplaceParameters.of(stoneDescriptor(), goldDescriptor()).toBytes(),
+                0L, 0, farBox.volumeUpperBound());
+        try {
+            OpPipeline.estimate(farRequest, PolicySubject.CONSOLE, level);
+            estimateRejectOk = false;
+            fail("estimate far box: expected E_UNLOADED, no rejection");
+        } catch (DeltaException e) {
+            estimateRejectOk = e.code() == ErrorCode.E_UNLOADED;
+            if (!estimateRejectOk) {
+                fail("estimate far box: expected E_UNLOADED, got " + e.code());
+            }
+        }
+        return estimateOk && estimateRejectOk;
+    }
+
+    /**
+     * Phase 36b (#152 UI4, §31.14 "a pause is a first-class state"):
+     * the pause leg starts here — a console-channel fill dispatched and
+     * paused in the SAME tick. The scheduler consumes the pause flag at
+     * the advance() loop top, BEFORE any unit applies: the job parks
+     * with the box pristine and its slot/tickets held.
+     */
+    private boolean startPauseLeg() {
+        preloadUi4Column(PAUSE_CHUNK_X, PAUSE_CHUNK_Z);
+        dispatchUi4Fill(Selection.box(PAUSE_MIN_X, UI4_MIN_Y, PAUSE_MIN_Z,
+                PAUSE_MAX_X, UI4_MAX_Y, PAUSE_MAX_Z), pauseReplies);
+        pauseSource = new CapturingSource(server, level, null, "DeltaE2EPause");
+        try {
+            if (server.getCommands().getDispatcher().execute(PAUSE_COMMAND,
+                    pauseSource) != 1
+                    || !pauseSource.sawKey(PAUSE_REQUESTED_KEY)) {
+                fail("pause dispatch: rc or requested-key missing");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("pause dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /** Phase 37: five ticks in, the paused job has applied nothing. */
+    private boolean verifyPausedLeg() {
+        int gold = countGold(PAUSE_MIN_X, UI4_MIN_Y, PAUSE_MIN_Z,
+                PAUSE_MAX_X, UI4_MAX_Y, PAUSE_MAX_Z);
+        pauseOk = gold == 0 && OpScheduler.activeCount() == 1
+                && sawReplyType(pauseReplies, S2COpAccepted.class);
+        if (!pauseOk) {
+            fail("pause leg: gold=" + gold + " active=" + OpScheduler.activeCount());
+        }
+        return pauseOk;
+    }
+
+    /** Phase 37→38: resume lifts the pause; the job runs to completion. */
+    private boolean dispatchResume() {
+        resumeSource = new CapturingSource(server, level, null, "DeltaE2EResume");
+        try {
+            if (server.getCommands().getDispatcher().execute(RESUME_COMMAND,
+                    resumeSource) != 1
+                    || !resumeSource.sawKey(RESUME_REQUESTED_KEY)) {
+                fail("resume dispatch: rc or requested-key missing");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("resume dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /** Phase 38: after resume the paused box fills — 512 gold, completed. */
+    private void verifyResumedLeg() {
+        int gold = countGold(PAUSE_MIN_X, UI4_MIN_Y, PAUSE_MIN_Z,
+                PAUSE_MAX_X, UI4_MAX_Y, PAUSE_MAX_Z);
+        pauseResumeOk = gold == UI4_CELLS
+                && sawReplyType(pauseReplies, S2COpCompleted.class);
+        if (!pauseResumeOk) {
+            fail("pause resume: gold=" + gold + "/" + UI4_CELLS);
+        }
+    }
+
+    /**
+     * Phase 38→39 (#152 UI4): the cancel leg — a console-channel fill
+     * dispatched and cancelled in the SAME tick. CommandHarness proves
+     * the flag is consumed before any unit applies; the typed terminal
+     * (E_CANCELLED on the job's reply channel) and the pristine box are
+     * the proof here.
+     */
+    private boolean startCancelLeg() {
+        preloadUi4Column(CANCEL_CHUNK_X, CANCEL_CHUNK_Z);
+        dispatchUi4Fill(Selection.box(CANCEL_MIN_X, UI4_MIN_Y, CANCEL_MIN_Z,
+                CANCEL_MAX_X, UI4_MAX_Y, CANCEL_MAX_Z), cancelReplies);
+        cancelSource = new CapturingSource(server, level, null, "DeltaE2ECancel");
+        try {
+            if (server.getCommands().getDispatcher().execute(CANCEL_COMMAND,
+                    cancelSource) != 1
+                    || !cancelSource.sawKey(CANCEL_REQUESTED_KEY)) {
+                fail("cancel dispatch: rc or requested-key missing");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("cancel dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /** Phase 39: the cancelled job left the box pristine + E_CANCELLED. */
+    private void verifyCancelLeg() {
+        int gold = countGold(CANCEL_MIN_X, UI4_MIN_Y, CANCEL_MIN_Z,
+                CANCEL_MAX_X, UI4_MAX_Y, CANCEL_MAX_Z);
+        boolean rejected = sawRejection(cancelReplies, ErrorCode.E_CANCELLED);
+        cancelOk = gold == 0 && rejected;
+        if (!cancelOk) {
+            fail("cancel leg: gold=" + gold + " eCancelled=" + rejected);
+        }
+    }
+
+    /** One console-channel fill request, replies captured, console subject. */
+    private void dispatchUi4Fill(Selection box, List<CustomPacketPayload> replies) {
+        OpPipeline.execute(level, ui4FillRequest(box), replies::add, null,
+                PolicySubject.CONSOLE);
+    }
+
+    /** The UI4 leg's fill request: gold fill, fresh request id. */
+    private C2SOpRequest ui4FillRequest(Selection box) {
+        return new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION, nextUi4RequestId++,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION, box,
+                FillParameters.of(goldDescriptor()).toBytes(), 0L, 0,
+                box.volumeUpperBound());
+    }
+
+    /** Ticket-discipline column preload (mirrors the replace leg). */
+    private void preloadUi4Column(int chunkX, int chunkZ) {
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(chunkX, chunkZ), 0);
+        level.getChunk(chunkX, chunkZ);
+    }
+
+    /** #152 UI4 proof piece: name on success, name=FAIL otherwise. */
+    private String ui4Piece(boolean legOk, String name) {
+        return legOk ? name : name + "=FAIL";
     }
 
     /** One op request on the fabricated operator, replies captured. */

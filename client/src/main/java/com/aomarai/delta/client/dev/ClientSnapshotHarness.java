@@ -55,7 +55,10 @@ import org.slf4j.LoggerFactory;
  * required) opens {@link EditorShellScreen} under the same warm-up and
  * capture contract — proof line {@code Delta client smoke: UI SHELL OK
  * world=... profiler=... snapshot=... bytes=... image=WxH} →
- * {@code snapshot-ui-shell.png}.
+ * {@code snapshot-ui-shell.png}. The #152 UI4 leg additionally seeds the
+ * Jobs board, the progress chip (through the real feedback queue) and
+ * the confirm dialog via the screen's dev hook at warm tick 20 —
+ * draw-only, no synthetic input.
  *
  * <p>State machine (client thread — {@link ClientTickEvent.Post} fires
  * there): wait for world ready (level + player), anchor the scene at the
@@ -275,6 +278,13 @@ public final class ClientSnapshotHarness {
             case OPEN_SCREEN -> {
                 // The screen renders every frame here: font atlases load
                 // and profiler frames accumulate before the shot.
+                if (UI_SHELL && ticks == 20 && shellScreen != null) {
+                    // #152 UI4: seed the Jobs-panel, chip and confirm-
+                    // dialog capture state through the screen's dev
+                    // hook — after the first render (ensureInit) so the
+                    // session, feed and layout fields all exist.
+                    shellScreen.seedUi4CaptureState();
+                }
                 if (++ticks >= SPIKE_WARM_TICKS) {
                     phase = Phase.SHOOT;
                 }

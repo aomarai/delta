@@ -5,6 +5,7 @@ import com.aomarai.delta.network.C2SHello;
 import com.aomarai.delta.network.C2SClipboardBegin;
 import com.aomarai.delta.network.C2SClipboardChunk;
 import com.aomarai.delta.network.C2SClipboardEnd;
+import com.aomarai.delta.network.C2SEditEstimate;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaPayloads;
 import com.aomarai.delta.network.DeltaPayloads.PayloadSpec;
@@ -20,6 +21,7 @@ import com.aomarai.delta.network.S2COpsLogger;
 import com.aomarai.delta.network.PermissionSummaryHandler;
 import com.aomarai.delta.network.S2CPermissionSummary;
 import com.aomarai.delta.network.S2CClipboardStatus;
+import com.aomarai.delta.network.S2CEditEstimate;
 import com.aomarai.delta.network.S2CProgress;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -105,6 +107,10 @@ public final class PayloadRegistration {
         if (payloadClass == C2SOpRequest.class) {
             return (payload, context) -> OpRequestHandler.handle((C2SOpRequest) payload, context);
         }
+        if (payloadClass == C2SEditEstimate.class) {
+            return (payload, context) ->
+                    EditEstimateHandler.handle((C2SEditEstimate) payload, context);
+        }
         if (payloadClass == C2SClipboardBegin.class) {
             return (payload, context) ->
                     ClipboardUploadHandler.handle((C2SClipboardBegin) payload, context);
@@ -127,11 +133,13 @@ public final class PayloadRegistration {
         // (#151, §32.12): the same debug line as the logger, plus a
         // DeltaFeedbackQueue offer the client drains. The clipboard status
         // stays dev-only logging — its UI consumer is the upload path
-        // (UI4), not the P0 tool surface.
+        // (UI4), not the P0 tool surface. The edit estimate (#152 UI4)
+        // joins the group: the confirm dialog's stats ride the same queue.
         if (payloadClass == S2COpAccepted.class
                 || payloadClass == S2COpRejected.class
                 || payloadClass == S2CProgress.class
-                || payloadClass == S2COpCompleted.class) {
+                || payloadClass == S2COpCompleted.class
+                || payloadClass == S2CEditEstimate.class) {
             return OpFeedbackHandler::handle;
         }
         if (payloadClass == S2CClipboardStatus.class) {

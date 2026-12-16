@@ -56,4 +56,26 @@ public sealed interface DeltaFeedback {
      * input, not a toast — the chat already carries the failure text.
      */
     record ClipboardEmpty(String action) implements DeltaFeedback {}
+
+    /**
+     * A job-control request landed (#152 UI4, §32.7): the server accepted
+     * the owner's pause or resume for {@code requestId}. The Jobs panel
+     * reflects the state; the job's own terminal reply (progress,
+     * completion or the typed {@link OpRejected}) remains the authority
+     * on what happened to the work. Command-channel events reach the
+     * owning client's in-JVM queue like the clipboard records above —
+     * the single-client limitation is the bridge's, documented in UI1/UI2.
+     */
+    record OpJobControl(long requestId, boolean paused) implements DeltaFeedback {}
+
+    /**
+     * The server's estimate for an uncommitted edit (#152 UI4, §31.14
+     * confirm-dialog input): the projection of {@link S2CEditEstimate},
+     * drained by the editor UI on the main thread. Every number is the
+     * server's plan result — the client never estimates its own commit
+     * (§22.1).
+     */
+    record EditEstimate(long requestId, long estimatedBlocks, int sectionCount,
+            int chunksToLoad, int blockEntities, long undoSpaceBytes, long etaMillis,
+            java.util.List<S2CEditEstimate.EditWarning> warnings) implements DeltaFeedback {}
 }

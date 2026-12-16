@@ -81,6 +81,15 @@ public final class DeltaClientConfig {
      */
     public static final ModConfigSpec.IntValue PATTERN_MODE;
 
+    /**
+     * Large-edit confirmation threshold in blocks (§31.2 tier M: edits
+     * above ~1,000,000 blocks confirm before they run, §31.14 dialog) —
+     * compared against the TOTAL volume across every selection box.
+     * Default 1,000,000: "thresholds are configuration, not code"
+     * (§31.2). Read at use (AGENTS L86), never cached across edits.
+     */
+    public static final ModConfigSpec.IntValue CONFIRM_THRESHOLD_BLOCKS;
+
     /** The spec {@link DeltaMod} registers; produces {@code delta-client.toml}. */
     public static final ModConfigSpec SPEC;
 
@@ -108,6 +117,11 @@ public final class DeltaClientConfig {
         PATTERN_MODE = builder
                 .comment("Ghost cue mode (§26.2 preview.pattern_mode, AGENTS L192): 0=color tint, 1=non-color checkerboard pattern.")
                 .defineInRange("pattern_mode", 0, 0, 1);
+        builder.pop();
+        builder.push("editor");
+        CONFIRM_THRESHOLD_BLOCKS = builder
+                .comment("Blocks above which an edit asks to confirm (§31.2 tier M, §31.14 dialog); compared against the total selection volume.")
+                .defineInRange("confirm_threshold_blocks", 1_000_000, 1, Integer.MAX_VALUE);
         builder.pop();
         SPEC = builder.build();
     }

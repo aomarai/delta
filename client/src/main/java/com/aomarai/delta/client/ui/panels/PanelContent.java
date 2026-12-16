@@ -9,6 +9,7 @@ import com.aomarai.delta.client.ui.palette.PaletteModel;
 import com.aomarai.delta.client.ui.shell.LayoutPresets;
 import com.aomarai.delta.client.ui.shell.ShellSession;
 import com.aomarai.delta.client.ui.tokens.TokenTheme;
+import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.MoveSettings;
 import com.aomarai.delta.client.ui.tool.PasteSettings;
 import com.aomarai.delta.client.ui.tool.ToolState;
@@ -27,12 +28,12 @@ import net.minecraft.network.chat.Component;
 
 /**
  * The dock panel content layer (#151 UI2): real panel bodies for the
- * four P0 panels of §32.4 — tool_settings, block_palette,
- * selection_info and history — plus the mouse/key routing the editor
- * shell feeds them. Implements {@link DockRenderer.PanelDecorator}:
+ * P0 panels of §32.4 — tool_settings, block_palette, selection_info,
+ * history and jobs (#152 UI4, §32.7) — plus the mouse/key routing the
+ * editor shell feeds them. Implements {@link DockRenderer.PanelDecorator}:
  * {@link #panelTitle} resolves the translated title, {@link
- * #drawPanelBody} consumes the body of the four known panels and leaves
- * the stub panels (jobs/blueprints/layers/heightmap) to the renderer.
+ * #drawPanelBody} consumes the body of the known panels and leaves the
+ * stub panels (blueprints/layers/heightmap) to the renderer.
  *
  * <p><b>Coordinate convention (ONE convention, absolute GUI pixels):</b>
  * every rect here is in screen GUI pixels — the same space the screen's
@@ -94,6 +95,11 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     static final String ACT_PALETTE_SEARCH = "panels.palette.search";
     static final String ACT_PALETTE_TAG = "panels.palette.tag";
     static final String ACT_PALETTE_PICK = "panels.palette.pick";
+    // Jobs row controls (#152 UI4): fired straight at the PanelHost —
+    // they carry a request id, so they are not fixed widget actions.
+    static final String ACT_JOB_PAUSE = "panels.jobs.pause";
+    static final String ACT_JOB_RESUME = "panels.jobs.resume";
+    static final String ACT_JOB_CANCEL = "panels.jobs.cancel";
 
     /** Search-field input cap (§20.1 parameter-size discipline). */
     private static final int SEARCH_MAX_LENGTH = 64;
@@ -141,10 +147,12 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     private int paletteScroll;
     private int selectionScroll;
     private int historyScroll;
+    private int jobsScroll;
     private int toolContentH;
     private int paletteContentH;
     private int selectionContentH;
     private int historyContentH;
+    private int jobsContentH;
     /** Previous-frame palette geometry for the keyboard follow-scroll. */
     private int paletteBodyY = -1;
     private int paletteBodyH = -1;
@@ -152,14 +160,24 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     /** Dropdowns registered during the clipped pass; flushed post-walk. */
     private final List<DropdownWidget> popupPass = new ArrayList<>();
 
+    // --- jobs panel (#152 UI4) ---
+    /** The job-tracking model the rows project ({@link PanelRows#jobRows}). */
+    private final JobBoard board;
+    /** Row-button hits recorded during the draw, fired on the press. */
+    private record JobButtonHit(int x, int y, int w, int h, long requestId,
+            String action) {}
+    private final List<JobButtonHit> jobButtons = new ArrayList<>();
+
     public PanelContent(TokenTheme theme, Font font, IconAtlas.Atlas atlas,
-            ShellSession session, PaletteModel palette, PanelHost host) {
+            ShellSession session, PaletteModel palette, PanelHost host,
+            JobBoard board) {
         this.theme = Objects.requireNonNull(theme, "theme");
         this.font = Objects.requireNonNull(font, "font");
         this.atlas = Objects.requireNonNull(atlas, "atlas");
         this.session = Objects.requireNonNull(session, "session");
         this.palette = Objects.requireNonNull(palette, "palette");
         this.host = Objects.requireNonNull(host, "host");
+        this.board = Objects.requireNonNull(board, "board");
         this.charWidthPx = font.width("n");
         fillResetButton = new ButtonWidget(ACT_FILL_RESET, PanelRows.KEY_RESET);
         fillPickButton = new ButtonWidget(ACT_FILL_PICK, PanelRows.KEY_EYEDROPPER);
@@ -204,8 +222,12 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 drawHistory(gui, x, y, w, h);
                 return true;
             }
+            case LayoutPresets.PANEL_JOBS -> {
+                drawJobs(gui, x, y, w, h);
+                return true;
+            }
             default -> {
-                // jobs/blueprints/layers/heightmap (and anything else):
+                // blueprints/layers/heightmap (and anything else):
                 // the stub body stays.
                 return false;
             }
@@ -653,6 +675,114 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     }
 
     // =================================================================
+    // Drawing — jobs (#152 UI4, §32.7)
+    // =================================================================
+
+    private void drawJobs(GuiGraphics gui, int x, int y, int w, int h) {
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        TokenTheme.Spacing s = theme.spacing();
+        jobButtons.clear();
+        List<PanelRows.JobRow> rows = PanelRows.jobRows(board);
+        int top = y + s.pad4();
+        int scroll = clampScroll(jobsScroll, jobsContentH, h);
+        jobsScroll = scroll;
+        int cy = top - scroll;
+        int rowH = 2 * font.lineHeight + s.pad4();
+        enableScissorRect(gui, x, y, w, h);
+        if (rows.isEmpty()) {
+            drawRow(gui, PanelRows.PanelRow.caption(PanelRows.KEY_JOBS_EMPTY),
+                    x + s.pad8(), cy);
+        } else {
+            for (PanelRows.JobRow row : rows) {
+                cy = drawJobRow(gui, row, x + s.pad8(), cy, w - 2 * s.pad8(), rowH);
+            }
+        }
+        jobsContentH = (rows.isEmpty() ? 1 : rows.size()) * rowH;
+        gui.disableScissor();
+    }
+
+    /**
+     * One jobs row: "label · state" over the progress/rate/ETA line,
+     * with the control buttons anchored to the right edge (§32.7). The
+     * text yields to the button column — hit-target honesty (§32.13).
+     */
+    private int drawJobRow(GuiGraphics gui, PanelRows.JobRow row, int x, int y,
+            int maxW, int rowH) {
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int lineH = font.lineHeight;
+        // The button column: cancel rightmost, pause/resume beside it.
+        int bx = x + maxW - s.pad8();
+        int by = y + (rowH - lineH) / 2;
+        if (row.live()) {
+            String cancelLabel = trans(PanelRows.KEY_JOBS_CANCEL);
+            int cancelW = font.width(cancelLabel);
+            bx -= cancelW;
+            gui.drawString(font, cancelLabel, bx, by, c.accent());
+            jobButtons.add(new JobButtonHit(bx - s.pad4(), by - 2,
+                    cancelW + 2 * s.pad4(), lineH + 4, row.requestId(),
+                    ACT_JOB_CANCEL));
+            if (!row.cancelling()) {
+                String pauseLabel = trans(row.resumable()
+                        ? PanelRows.KEY_JOBS_RESUME : PanelRows.KEY_JOBS_PAUSE);
+                int pauseW = font.width(pauseLabel);
+                bx -= s.pad8() + pauseW;
+                gui.drawString(font, pauseLabel, bx, by, c.accent());
+                jobButtons.add(new JobButtonHit(bx - s.pad4(), by - 2,
+                        pauseW + 2 * s.pad4(), lineH + 4, row.requestId(),
+                        row.resumable() ? ACT_JOB_RESUME : ACT_JOB_PAUSE));
+            }
+        }
+        int textW = Math.max(0, bx - s.pad4() - x);
+        String label = row.labelKey().isEmpty()
+                ? trans(PanelRows.KEY_NONE)
+                : trans(row.labelKey());
+        gui.drawString(font, label + " · " + trans(row.stateKey()), x, y,
+                c.textPrimary());
+        // The stats line: progress, then the measured rate/ETA — or the
+        // labeled "measuring" state before the second sample (§32.12).
+        // Segments append only when they FIT the text column: overflow
+        // clips at the body scissor, it never covers the buttons.
+        String stats = trans(PanelRows.KEY_JOBS_PROGRESS,
+                PanelRows.formatCount(row.blocksDone()),
+                PanelRows.formatCount(row.blocksTotal()));
+        if (row.live()) {
+            if (row.rateBlocksPerSecond() > 0.0) {
+                String ratePart = " · " + trans(PanelRows.KEY_JOBS_RATE,
+                        formatRate(row.rateBlocksPerSecond()));
+                String etaPart = row.etaMillis() != JobBoard.ETA_UNKNOWN
+                        ? " · " + trans(PanelRows.KEY_JOBS_ETA,
+                                PanelRows.formatDuration(row.etaMillis()))
+                        : "";
+                if (font.width(stats + ratePart + etaPart) <= textW) {
+                    stats = stats + ratePart + etaPart;
+                } else if (font.width(stats + ratePart) <= textW) {
+                    stats = stats + ratePart;
+                } else if (!etaPart.isEmpty()
+                        && font.width(stats + etaPart) <= textW) {
+                    stats = stats + etaPart;
+                }
+            } else {
+                String measuring = " · " + trans(PanelRows.KEY_JOBS_MEASURING);
+                if (font.width(stats + measuring) <= textW) {
+                    stats = stats + measuring;
+                }
+            }
+        }
+        gui.drawString(font, stats, x, y + lineH, c.textSecondary());
+        return y + rowH;
+    }
+
+    /** The rate's display form: one decimal below 10, rounded above. */
+    private static String formatRate(double rate) {
+        return rate < 10.0
+                ? String.format(java.util.Locale.ROOT, "%.1f", rate)
+                : String.valueOf(Math.round(rate));
+    }
+
+    // =================================================================
     // Input routing (the screen passes the per-frame panel rects)
     // =================================================================
 
@@ -699,11 +829,34 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         switch (box.id()) {
             case LayoutPresets.PANEL_TOOL_SETTINGS -> pressToolSettings(x, y);
             case LayoutPresets.PANEL_BLOCK_PALETTE -> pressPalette(x, y);
+            case LayoutPresets.PANEL_JOBS -> pressJobs(x, y);
             default -> {
-                // selection_info/history have no widgets.
+                // selection_info has no widgets; the jobs row buttons
+                // are raw hit rects, not widget instances.
             }
         }
         return true;
+    }
+
+    /**
+     * A press on the jobs body (#152 UI4): the row buttons recorded at
+     * the last draw fire straight at the host — pause/resume ride the
+     * command channel, cancel is optimistic (§31.14). A press elsewhere
+     * in the body is consumed, never leaks to the world.
+     */
+    private void pressJobs(double x, double y) {
+        for (JobButtonHit hit : jobButtons) {
+            if (x < hit.x() || x >= hit.x() + hit.w() || y < hit.y()
+                    || y >= hit.y() + hit.h()) {
+                continue;
+            }
+            switch (hit.action()) {
+                case ACT_JOB_PAUSE -> host.onJobPause(hit.requestId());
+                case ACT_JOB_RESUME -> host.onJobResume(hit.requestId());
+                default -> host.onJobCancel(hit.requestId());
+            }
+            return;
+        }
     }
 
     /**
@@ -788,8 +941,10 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 selectionScroll = clampScroll(selectionScroll + step, selectionContentH, bodyH);
             case LayoutPresets.PANEL_HISTORY ->
                 historyScroll = clampScroll(historyScroll + step, historyContentH, bodyH);
+            case LayoutPresets.PANEL_JOBS ->
+                jobsScroll = clampScroll(jobsScroll + step, jobsContentH, bodyH);
             default -> {
-                // stub panels (jobs/blueprints/layers/heightmap): no body.
+                // stub panels (blueprints/layers/heightmap): no body.
             }
         }
     }
@@ -923,6 +1078,18 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     // =================================================================
     // Routing internals
     // =================================================================
+
+    /**
+     * Dismiss the open popups and the search focus — the modal
+     * confirm dialog's entry (#152 UI4): the dialog owns the screen,
+     * no panel popup may float over it (§32.13).
+     */
+    public void dismissPopups() {
+        closePopups();
+        if (searchField.isFocused()) {
+            searchField.setFocused(false);
+        }
+    }
 
     private boolean closePopups() {
         boolean consumed = false;

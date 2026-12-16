@@ -258,7 +258,15 @@ is revised, entries fold into it and are removed here.
   cancellation ends jobs through the same finally hook (or drops their shares explicitly); the
   refcounting makes either safe.
 - **Implementation:** `OpJob.releaseTickets` / `COLUMN_TICK_REFS` (`server`, #69/PR #73);
-  `EditCommands.cancel` stub.
+  `EditCommands.cancel` (#152 UI4: implemented — see the update below).
+- **Implementation update (#152 UI4):** §21.15 landed. `/edit cancel [job]` is implemented
+  (owner-or-console scope; the job fails terminally with the typed `E_CANCELLED`, partial
+  capture stays undoable) and `/edit pause` / `/edit resume` ship alongside as first-class
+  job states (§31.14). Cancellation ends jobs through the predicted finally hook: the flag
+  is consumed at the loop top of `OpJob.advance`, `failTerminal` runs, and `releaseTickets()`
+  drops only the job's own refcounted shares — the column tickets of a co-located job are
+  untouched. An admin player cancelling OTHERS' jobs through a player command remains
+  recorded follow-up (the console covers the admin path today).
 - **Suggested design text (§21.15):** "Cooperative cancellation ends a job through the same
   release hook as completion and failure. Shared column tickets are refcounted, so a cancelled
   job releases only its own shares."
