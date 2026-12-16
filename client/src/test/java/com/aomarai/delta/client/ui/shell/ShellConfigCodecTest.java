@@ -1,0 +1,169 @@
+package com.aomarai.delta.client.ui.shell;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.aomarai.delta.client.ui.dock.DockNode;
+import com.google.gson.JsonObject;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * §32.16 shell config wire contract: versioned JSON round trip, embedded
+ * dock trees and keybind overrides, and the §32.15 fallback — every bad
+ * field degrades to defaults with a reason, never an exception.
+ */
+class ShellConfigCodecTest {
+
+    @Test
+    void defaultsRoundTrip() {
+        ShellConfig defaults = ShellConfig.defaults();
+        ShellConfigCodec.Result r =
+                ShellConfigCodec.parse(ShellConfigCodec.serialize(defaults));
+        assertFalse(r.fellBackToDefault(), r.reason());
+        assertEquals(defaults, r.config());
+    }
+
+    @Test
+    void syntheticConfigRoundTrips() {
+        ShellConfig config = new ShellConfig(
+                "light", true, 150, false, true, false, "terrain",
+                new DockNode.Split(DockNode.Split.Orientation.HORIZONTAL, 0.5,
+                        new DockNode.Panel("tool_settings"),
+                        new DockNode.TabGroup(List.of("history", "jobs"), 1)),
+                List.of(new FloatingWindow(12, 34, 200, 120, true,
+                        new DockNode.Panel("selection_info"))),
+                Map.of(DefaultKeybinds.UNDO,
+                        new Keybind(DefaultKeybinds.UNDO, 88, Keybind.MOD_CONTROL_NAME)));
+        ShellConfigCodec.Result r =
+                ShellConfigCodec.parse(ShellConfigCodec.serialize(config));
+        assertFalse(r.fellBackToDefault(), r.reason());
+        assertEquals(config, r.config());
+    }
+
+    @Test
+    void emptyDockRoundTripsAsNullRoot() {
+        // §32.4: every panel detached leaves a legitimate empty dock.
+        ShellConfig config = ShellConfig.defaults().withDock(null, List.of(), "build");
+        ShellConfigCodec.Result r =
+                ShellConfigCodec.parse(ShellConfigCodec.serialize(config));
+        assertFalse(r.fellBackToDefault(), r.reason());
+        assertNull(r.config().dockRoot());
+    }
+
+    @Test
+    void corruptJsonFallsBack() {
+        ShellConfigCodec.Result r = ShellConfigCodec.parse("{oops");
+        assertTrue(r.fellBackToDefault());
+        assertEquals(ShellConfig.defaults(), r.config());
+        assertTrue(r.reason().contains("not valid JSON"), r.reason());
+    }
+
+    @Test
+    void unknownVersionFallsBack() {
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        doc.addProperty("version", 99);
+        ShellConfigCodec.Result r = ShellConfigCodec.fromDocument(doc);
+        assertTrue(r.fellBackToDefault());
+        assertTrue(r.reason().contains("unsupported version 99"), r.reason());
+    }
+
+    @Test
+    void missingVersionFallsBack() {
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        doc.remove("version");
+        assertTrue(ShellConfigCodec.fromDocument(doc).fellBackToDefault());
+    }
+
+    @Test
+    void unknownPresetFallsBack() {
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        doc.addProperty("preset", "wobbly");
+        ShellConfigCodec.Result r = ShellConfigCodec.fromDocument(doc);
+        assertTrue(r.fellBackToDefault());
+        assertTrue(r.reason().contains("unknown preset"), r.reason());
+    }
+
+    @Test
+    void textScaleOutOfBoundsFallsBack() {
+        // §32.13: 75..200 — the record validates, the codec falls back.
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        doc.getAsJsonObject("settings").addProperty("textScalePct", 50);
+        ShellConfigCodec.Result r = ShellConfigCodec.fromDocument(doc);
+        assertTrue(r.fellBackToDefault());
+        assertTrue(r.reason().contains("textScalePct"), r.reason());
+    }
+
+    @Test
+    void missingThemeFallsBack() {
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        doc.remove("theme");
+        assertTrue(ShellConfigCodec.fromDocument(doc).fellBackToDefault());
+    }
+
+    @Test
+    void badEmbeddedDockFallsBack() {
+        // The dock document is validated by the UI0 codec; its failure
+        // surfaces through the shell config's own fallback.
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        doc.getAsJsonObject("dock").addProperty("version", 7);
+        ShellConfigCodec.Result r = ShellConfigCodec.fromDocument(doc);
+        assertTrue(r.fellBackToDefault());
+        assertTrue(r.reason().contains("dock:"), r.reason());
+    }
+
+    @Test
+    void badFloaterFallsBack() {
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        com.google.gson.JsonArray floaters = new com.google.gson.JsonArray();
+        JsonObject f = new JsonObject();
+        f.addProperty("x", 0);
+        f.addProperty("y", 0);
+        f.addProperty("w", 0); // invalid size
+        f.addProperty("h", 100);
+        f.addProperty("collapsed", false);
+        f.add("content", com.aomarai.delta.client.ui.dock.DockLayoutCodec
+                .treeToJson(new DockNode.Panel("x")));
+        floaters.add(f);
+        doc.add("floaters", floaters);
+        assertTrue(ShellConfigCodec.fromDocument(doc).fellBackToDefault());
+    }
+
+    @Test
+    void unknownKeybindActionFallsBack() {
+        JsonObject doc = ShellConfigCodec.toDocument(ShellConfig.defaults());
+        // Force an unknown action through the embedded keybind document.
+        JsonObject kb = new JsonObject();
+        kb.addProperty("version", KeybindCodec.CURRENT_VERSION);
+        JsonObject binds = new JsonObject();
+        JsonObject b = new JsonObject();
+        b.addProperty("key", 65);
+        b.addProperty("modifier", "NONE");
+        binds.add("ui.nope", b);
+        kb.add("binds", binds);
+        doc.add("keybinds", kb);
+        ShellConfigCodec.Result r = ShellConfigCodec.fromDocument(doc);
+        assertTrue(r.fellBackToDefault());
+        assertTrue(r.reason().contains("keybinds:"), r.reason());
+        assertTrue(r.reason().contains("ui.nope"), r.reason());
+    }
+
+    @Test
+    void defaultsRejectBadConstruction() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new ShellConfig("neon", false, 100, true, false, true,
+                        "build", null, List.of(), Map.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ShellConfig("dark", false, 300, true, false, true,
+                        "build", null, List.of(), Map.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ShellConfig("dark", false, 100, true, false, true,
+                        "build", null, List.of(),
+                        Map.of("ui.nope", new Keybind("ui.nope", 65, "NONE"))));
+    }
+
+}

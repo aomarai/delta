@@ -41,10 +41,18 @@ public final class DockLayoutCodec {
 
     /** Serialize a tree to the versioned wire form. */
     public static String serialize(DockNode root) {
+        return toDocument(root).toString();
+    }
+
+    /**
+     * The versioned wire document itself — public so the UI1 shell config
+     * (§32.16) can embed the dock arrangement without string round trips.
+     */
+    public static JsonObject toDocument(DockNode root) {
         JsonObject out = new JsonObject();
         out.addProperty("version", CURRENT_VERSION);
         out.add("root", treeToJson(root));
-        return out.toString();
+        return out;
     }
 
     /** Parse; corrupt or unknown-version input yields the default layout. */
@@ -55,6 +63,11 @@ public final class DockLayoutCodec {
         } catch (JsonParseException e) {
             return fallback("not valid JSON: " + e.getMessage());
         }
+        return fromDocument(rootEl);
+    }
+
+    /** Parse an already-parsed wire document; never throws (§32.15). */
+    public static DockLayout fromDocument(JsonElement rootEl) {
         if (rootEl == null || !rootEl.isJsonObject()) {
             return fallback("root is not a JSON object");
         }
@@ -85,7 +98,8 @@ public final class DockLayoutCodec {
         return new DockLayout(defaultLayout(), true, reason);
     }
 
-    private static JsonObject treeToJson(DockNode node) {
+    /** One tree node as its wire object (public for embedding in shells). */
+    public static JsonObject treeToJson(DockNode node) {
         JsonObject o = new JsonObject();
         switch (node) {
             case DockNode.Panel p -> {
@@ -111,6 +125,14 @@ public final class DockLayoutCodec {
             }
         }
         return o;
+    }
+
+    /**
+     * Parse one tree node (public for embedding); throws IllegalArgumentException
+     * on any violation — callers wrap it in their own fallback semantics.
+     */
+    public static DockNode treeFromJson(JsonElement e) {
+        return treeFromJson(e, 0);
     }
 
     private static DockNode treeFromJson(JsonElement e, int depth) {

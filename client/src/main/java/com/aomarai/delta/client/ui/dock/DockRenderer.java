@@ -1,0 +1,229 @@
+package com.aomarai.delta.client.ui.dock;
+
+import com.aomarai.delta.client.ui.icons.IconAtlas;
+import com.aomarai.delta.client.ui.layout.LayoutBox;
+import com.aomarai.delta.client.ui.layout.LayoutEngine;
+import com.aomarai.delta.client.ui.layout.LayoutNode;
+import com.aomarai.delta.client.ui.layout.LayoutResult;
+import com.aomarai.delta.client.ui.layout.SizeMeasurer;
+import com.aomarai.delta.client.ui.layout.SizeSpec;
+import com.aomarai.delta.client.ui.tokens.TokenTheme;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.resources.Identifier;
+
+/**
+ * The dock draw surface (§32.4 docks; §32.19 UI0→UI1 shared code):
+ * maps a dock tree through the layout engine and paints it with theme
+ * tokens. Extracted from the #148 spike screen for #149 — the spike and
+ * the editor shell (plus its floating-window overlay, which draws
+ * floaters as trees through the same methods) share one implementation.
+ *
+ * <p>Rules proven in the #148 capture review, kept verbatim:
+ * <ul>
+ *   <li>engine boxes are DOCK-LOCAL — every draw adds the (ox, oy)
+ *       origin;</li>
+ *   <li>the atlas identifier is the verbatim resource location carrying
+ *       {@code textures/} and {@code .png} (misses fail SILENTLY —
+ *       missingno magenta is the only symptom);</li>
+ *   <li>the raw 9-arg {@code blit} takes destination CORNERS and
+ *       NORMALIZED UVs (verified against the shipped bytecode).</li>
+ * </ul>
+ */
+public final class DockRenderer {
+
+    /** Mod-texture location of the build-time baked atlas (§32.5). */
+    public static final Identifier ATLAS_ID =
+            Identifier.parse("delta:textures/ui/icons/atlas.png");
+
+    private final TokenTheme theme;
+    private final Font font;
+    private final LayoutEngine engine = new LayoutEngine();
+    private final SizeMeasurer measurer;
+
+    public DockRenderer(TokenTheme theme, Font font) {
+        this.theme = theme;
+        this.font = font;
+        this.measurer = node -> theme.spacing().rowHeight();
+    }
+
+    /**
+     * The dock→layout mapping: panels are header + body, splits become
+     * weighted rows/columns (weights = the dock ratio, so
+     * largest-remainder rounding keeps the ratio px-identical on every
+     * platform), tab groups a strip + the active body.
+     */
+    public LayoutNode dockToLayout(DockNode node) {
+        int gap = theme.spacing().pad4();
+        return switch (node) {
+            case DockNode.Panel p -> LayoutNode.column(gap,
+                    new LayoutNode.Child(SizeSpec.fixed(theme.spacing().rowHeight()),
+                            LayoutNode.leaf()),
+                    new LayoutNode.Child(SizeSpec.grow(1, 0, 10000),
+                            LayoutNode.leaf()));
+            case DockNode.Split s -> {
+                double w1 = s.ratio() * 100.0;
+                double w2 = (1.0 - s.ratio()) * 100.0;
+                LayoutNode first = dockToLayout(s.first());
+                LayoutNode second = dockToLayout(s.second());
+                if (s.orientation() == DockNode.Split.Orientation.HORIZONTAL) {
+                    yield LayoutNode.row(gap,
+                            new LayoutNode.Child(SizeSpec.grow(w1, 80, 10000), first),
+                            new LayoutNode.Child(SizeSpec.grow(w2, 80, 10000), second));
+                }
+                yield LayoutNode.column(gap,
+                        new LayoutNode.Child(SizeSpec.grow(w1, 40, 10000), first),
+                        new LayoutNode.Child(SizeSpec.grow(w2, 40, 10000), second));
+            }
+            case DockNode.TabGroup t -> LayoutNode.column(gap,
+                    new LayoutNode.Child(SizeSpec.fixed(theme.spacing().rowHeight()),
+                            LayoutNode.leaf()),
+                    new LayoutNode.Child(SizeSpec.grow(1, 0, 10000),
+                            LayoutNode.leaf()));
+        };
+    }
+
+    /** Lay the tree out for (w, h) and draw it at the (ox, oy) origin. */
+    public void drawDock(GuiGraphics gui, DockNode root, int ox, int oy, int w, int h) {
+        LayoutResult result = engine.layout(dockToLayout(root), w, h, measurer);
+        drawDockNode(gui, root, result.boxes().iterator(), ox, oy);
+    }
+
+    /** One docked panel's on-screen rectangle (absolute, origin-adjusted). */
+    public record PanelBox(String id, int x, int y, int w, int h) {}
+
+    /**
+     * The panel rectangles under (ox, oy, w, h) in pre-order — the shell
+     * hit-tests panel headers against these. Same lockstep walk as
+     * {@link #drawDock}: every node consumes its own box(es), results are
+     * made absolute.
+     */
+    public List<PanelBox> panelBoxes(DockNode root, int ox, int oy, int w, int h) {
+        List<PanelBox> out = new ArrayList<>();
+        collectPanels(root, engine.layout(dockToLayout(root), w, h, measurer)
+                .boxes().iterator(), ox, oy, out);
+        return out;
+    }
+
+    private void collectPanels(DockNode node, Iterator<LayoutBox> boxes,
+            int ox, int oy, List<PanelBox> out) {
+        LayoutBox box = boxes.next();
+        switch (node) {
+            case DockNode.Panel p -> {
+                boxes.next(); // header leaf
+                boxes.next(); // body leaf
+                out.add(new PanelBox(p.id(), ox + box.x(), oy + box.y(),
+                        box.width(), box.height()));
+            }
+            case DockNode.Split s -> {
+                collectPanels(s.first(), boxes, ox, oy, out);
+                collectPanels(s.second(), boxes, ox, oy, out);
+            }
+            case DockNode.TabGroup t -> {
+                boxes.next(); // strip leaf
+                boxes.next(); // body leaf
+            }
+            default -> throw new IllegalStateException("unreachable");
+        }
+    }
+
+    /**
+     * Blits one square icon rect from the baked atlas — destination
+     * corners + normalized UVs, the raw-overload contract above.
+     */
+    public static void drawAtlasRect(GuiGraphics gui, IconAtlas.Atlas atlas,
+            int dx, int dy, IconAtlas.IconRect r) {
+        float aw = atlas.width();
+        float ah = atlas.height();
+        int size = r.w();
+        gui.blit(ATLAS_ID,
+                dx, dy, dx + size, dy + size,
+                r.x() / aw, (r.x() + r.w()) / aw,
+                r.y() / ah, (r.y() + r.h()) / ah);
+    }
+
+    /** Walks the dock tree in lockstep with the engine's pre-order boxes. */
+    private void drawDockNode(GuiGraphics gui, DockNode node,
+            Iterator<LayoutBox> boxes, int ox, int oy) {
+        LayoutBox box = boxes.next();
+        int x = ox + box.x();
+        int y = oy + box.y();
+        switch (node) {
+            case DockNode.Panel p -> {
+                // Engine boxes are dock-local; EVERY draw must add the
+                // dock origin (ox, oy) — run6's capture review caught the
+                // header/body/swatch drawing raw box coords.
+                LayoutBox header = boxes.next();
+                LayoutBox body = boxes.next();
+                int hx = ox + header.x();
+                int hy = oy + header.y();
+                int bx = ox + body.x();
+                int by = oy + body.y();
+                gui.fill(x, y, x + box.width(), y + box.height(),
+                        theme.colors().surface2());
+                gui.fill(hx, hy, hx + header.width(), hy + header.height(),
+                        theme.colors().surface1());
+                gui.drawString(font, "panel:" + p.id(),
+                        hx + theme.spacing().pad4(),
+                        hy + (header.height() - font.lineHeight) / 2,
+                        theme.colors().textPrimary());
+                gui.fill(bx + theme.spacing().pad4(),
+                        by + theme.spacing().pad4(),
+                        bx + theme.spacing().pad4() + 16,
+                        by + theme.spacing().pad4() + 16,
+                        theme.colors().accent());
+                gui.drawString(font, "elevation-1 body",
+                        bx + theme.spacing().pad4() + 24,
+                        by + theme.spacing().pad4() + 4,
+                        theme.colors().textSecondary());
+                gui.renderOutline(x, y, box.width(), box.height(),
+                        theme.colors().border());
+            }
+            case DockNode.Split s -> {
+                // The node's own box was consumed at the top of this method;
+                // it tiles into its children, and each child consumes its own
+                // box at the top of its recursive call (engine pre-order
+                // emits exactly one box per LayoutNode — LayoutEngine.place).
+                drawDockNode(gui, s.first(), boxes, ox, oy);
+                drawDockNode(gui, s.second(), boxes, ox, oy);
+            }
+            case DockNode.TabGroup t -> {
+                // Container box consumed above; strip and body are the two
+                // leaf children dockToLayout gives the tab group. Raw
+                // engine boxes are dock-local — add the (ox, oy) origin.
+                LayoutBox strip = boxes.next();
+                LayoutBox body = boxes.next();
+                int sx = ox + strip.x();
+                int sy = oy + strip.y();
+                int cx = sx;
+                for (int i = 0; i < t.panelIds().size(); i++) {
+                    String id = t.panelIds().get(i);
+                    int tw = font.width(id) + theme.spacing().pad8();
+                    boolean active = i == t.activeIndex();
+                    gui.fill(cx, sy, cx + tw, sy + strip.height(),
+                            active ? theme.colors().accent()
+                                    : theme.colors().surface1());
+                    gui.drawString(font, id, cx + theme.spacing().pad4(),
+                            sy + (strip.height() - font.lineHeight) / 2,
+                            active ? theme.colors().accentText()
+                                    : theme.colors().textSecondary());
+                    cx += tw + theme.spacing().pad4();
+                }
+                String activeId = t.panelIds().get(t.activeIndex());
+                int bx = ox + body.x();
+                int by = oy + body.y();
+                gui.fill(bx, by, bx + body.width(), by + body.height(),
+                        theme.colors().surface1());
+                gui.drawString(font, "tabs: active=" + activeId,
+                        bx + theme.spacing().pad4(),
+                        by + theme.spacing().pad4(),
+                        theme.colors().textPrimary());
+                gui.renderOutline(bx, by, body.width(), body.height(),
+                        theme.colors().border());
+            }
+        }
+    }
+}
