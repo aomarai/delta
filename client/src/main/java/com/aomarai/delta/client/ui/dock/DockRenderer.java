@@ -86,10 +86,50 @@ public final class DockRenderer {
         };
     }
 
+    /**
+     * A panel-body painter (#151 UI2): the shell decorates the dock with
+     * real content. {@link #drawPanelBody} returning true consumes the
+     * body — the renderer then skips the stub ("elevation-1 body");
+     * returning false keeps the stub. The box is the panel's BODY rect
+     * (absolute, origin-adjusted), below the header.
+     */
+    public interface PanelDecorator {
+
+        /** The panel's translated title; null → the stub "panel:&lt;id&gt;". */
+        default String panelTitle(String panelId) {
+            return null;
+        }
+
+        /** Draws the panel body; true = consumed (the stub is skipped). */
+        boolean drawPanelBody(GuiGraphics gui, String panelId,
+                int x, int y, int w, int h);
+
+        /**
+         * Flushes the popups the walk deferred (#151 UI2): called after
+         * every panel is drawn so an open dropdown floats above the
+         * panels drawn after its owner (§32.7 "windows and panels").
+         */
+        default void drawPopups(GuiGraphics gui) {
+        }
+    }
+
     /** Lay the tree out for (w, h) and draw it at the (ox, oy) origin. */
     public void drawDock(GuiGraphics gui, DockNode root, int ox, int oy, int w, int h) {
+        drawDock(gui, root, ox, oy, w, h, null);
+    }
+
+    /**
+     * {@link #drawDock} with a panel decorator (#151 UI2). The null
+     * decorator is the UI1 path: the spike and the shell's stub panels
+     * draw byte-identically to #149.
+     */
+    public void drawDock(GuiGraphics gui, DockNode root, int ox, int oy, int w, int h,
+            PanelDecorator decorator) {
         LayoutResult result = engine.layout(dockToLayout(root), w, h, measurer);
-        drawDockNode(gui, root, result.boxes().iterator(), ox, oy);
+        drawDockNode(gui, root, result.boxes().iterator(), ox, oy, decorator);
+        if (decorator != null) {
+            decorator.drawPopups(gui);
+        }
     }
 
     /** One docked panel's on-screen rectangle (absolute, origin-adjusted). */
@@ -147,7 +187,7 @@ public final class DockRenderer {
 
     /** Walks the dock tree in lockstep with the engine's pre-order boxes. */
     private void drawDockNode(GuiGraphics gui, DockNode node,
-            Iterator<LayoutBox> boxes, int ox, int oy) {
+            Iterator<LayoutBox> boxes, int ox, int oy, PanelDecorator decorator) {
         LayoutBox box = boxes.next();
         int x = ox + box.x();
         int y = oy + box.y();
@@ -166,19 +206,24 @@ public final class DockRenderer {
                         theme.colors().surface2());
                 gui.fill(hx, hy, hx + header.width(), hy + header.height(),
                         theme.colors().surface1());
-                gui.drawString(font, "panel:" + p.id(),
+                String title = decorator == null ? null : decorator.panelTitle(p.id());
+                gui.drawString(font, title != null ? title : "panel:" + p.id(),
                         hx + theme.spacing().pad4(),
                         hy + (header.height() - font.lineHeight) / 2,
                         theme.colors().textPrimary());
-                gui.fill(bx + theme.spacing().pad4(),
-                        by + theme.spacing().pad4(),
-                        bx + theme.spacing().pad4() + 16,
-                        by + theme.spacing().pad4() + 16,
-                        theme.colors().accent());
-                gui.drawString(font, "elevation-1 body",
-                        bx + theme.spacing().pad4() + 24,
-                        by + theme.spacing().pad4() + 4,
-                        theme.colors().textSecondary());
+                boolean bodyDrawn = decorator != null && decorator.drawPanelBody(
+                        gui, p.id(), bx, by, body.width(), body.height());
+                if (!bodyDrawn) {
+                    gui.fill(bx + theme.spacing().pad4(),
+                            by + theme.spacing().pad4(),
+                            bx + theme.spacing().pad4() + 16,
+                            by + theme.spacing().pad4() + 16,
+                            theme.colors().accent());
+                    gui.drawString(font, "elevation-1 body",
+                            bx + theme.spacing().pad4() + 24,
+                            by + theme.spacing().pad4() + 4,
+                            theme.colors().textSecondary());
+                }
                 gui.renderOutline(x, y, box.width(), box.height(),
                         theme.colors().border());
             }
@@ -187,8 +232,8 @@ public final class DockRenderer {
                 // it tiles into its children, and each child consumes its own
                 // box at the top of its recursive call (engine pre-order
                 // emits exactly one box per LayoutNode — LayoutEngine.place).
-                drawDockNode(gui, s.first(), boxes, ox, oy);
-                drawDockNode(gui, s.second(), boxes, ox, oy);
+                drawDockNode(gui, s.first(), boxes, ox, oy, decorator);
+                drawDockNode(gui, s.second(), boxes, ox, oy, decorator);
             }
             case DockNode.TabGroup t -> {
                 // Container box consumed above; strip and body are the two

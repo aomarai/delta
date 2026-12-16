@@ -1,6 +1,8 @@
 package com.aomarai.delta.client.preview;
 
-import com.aomarai.delta.core.FillOperation;
+import com.aomarai.delta.core.Selection;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -17,13 +19,14 @@ import java.util.Objects;
  */
 public final class PreviewSession {
 
-    private FillOperation operation;
+    private PreviewOp operation;
     private SelectionOutline outline;
+    private List<SelectionOutline> displayOutlines = List.of();
     private PreviewCounts.Counts counts;
     private boolean dirty;
 
     /** Starts (or replaces) the previewed operation; {@code null} clears. */
-    public void setOperation(FillOperation operation) {
+    public void setOperation(PreviewOp operation) {
         this.operation = operation;
         this.outline = operation == null ? null : SelectionOutline.of(operation.selection());
         this.counts = null;
@@ -31,8 +34,28 @@ public final class PreviewSession {
     }
 
     /** The previewed operation, or {@code null} when no preview is active. */
-    public FillOperation operation() {
+    public PreviewOp operation() {
         return operation;
+    }
+
+    /**
+     * Display-only outlines for the selection tool (#151, §32.6): the
+     * region itself, drawn through the same gizmo path as the op
+     * outline. Independent of the operation — a selection with no
+     * committed op yet still shows. Callers clear this on level change
+     * (the overlay does, alongside {@code setOperation(null)}).
+     */
+    public void setDisplayOutlines(List<Selection> regions) {
+        List<SelectionOutline> outlines = new ArrayList<>(regions.size());
+        for (Selection region : regions) {
+            outlines.add(SelectionOutline.of(region));
+        }
+        displayOutlines = List.copyOf(outlines);
+    }
+
+    /** The display-only outlines (#151), never null. */
+    public List<SelectionOutline> displayOutlines() {
+        return displayOutlines;
     }
 
     /** Outline geometry of the current operation, or {@code null}. */

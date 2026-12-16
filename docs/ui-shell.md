@@ -1,14 +1,16 @@
-# UI1 editor shell (#149)
+# UI shell and P0 tools (#149, #151)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
 §32.7), hint bar (§32.6), menus (§32.4), keybinds (§32.11), settings and
-accessibility (§32.13), persistence (§32.15). It ships the shell only —
-the P0 tools themselves land with UI2 (#151).
+accessibility (§32.13), persistence (§32.15). UI2 (#151) landed the P0
+tools on top of it: selection, fill, replace, move, the clipboard/undo
+command channel, the op feedback loop and the four real dock panels
+(tool settings, block palette, selection info, history).
 
 ## Architecture (§32.15 layering)
 
-Two layers, one package boundary:
+Layers, one package boundary each:
 
 - **Pure shell** — `client/src/main/java/com/aomarai/delta/client/ui/shell/`
   minus `EditorShellScreen`: zero Minecraft types, unit-testable without a
@@ -19,36 +21,62 @@ Two layers, one package boundary:
   (`HintBar`), Escape cascade (`EscapeCascade`), focus order (`FocusOrder`),
   dock drag surgery (`DockDragController`), live state (`ShellSession`),
   persistence (`ShellStore`, `FloatingWindow`, `EditorMode`).
-- **MC layer** — `EditorShellScreen` (the `Screen`), the dev-gated wiring
-  (`ui/dev/ShellKeybinds`, `ui/dev/ShellTick`), and the snapshot harness
-  lane (`dev/ClientSnapshotHarness`).
+- **Pure tool models** — `client/ui/tool/`: the selection box set
+  (`SelectionState`, capped at 16 boxes, add/subtract/intersect corner
+  pairs, translate, bounding box), the per-tool settings records
+  (`FillSettings`, `ReplaceSettings`, `PasteSettings`, `MoveSettings`
+  with the 16-block snap grid), the own-session edit history
+  (`OwnHistory`) and the feedback feed (`FeedbackFeed`). Pure: no MC
+  types, no bootstrap.
+- **Pure palette model** — `client/ui/palette/`: `PaletteEntry`,
+  `PaletteIndex` (search), `PaletteModel` (query, tag filter, favorites
+  cap 64, recents cap 24 LRU). The registry enumeration that FEEDS it is
+  screen-side (it needs the MC registries at first open).
+- **Panel content** — `client/ui/panels/`: `PanelRows` (the pure
+  composition half: title-key mapping, per-tool rows, history rows,
+  paste-settings ↔ dropdown mapping, locale-independent coordinate
+  formatting) and `PanelContent` (the game-facing half: `DockRenderer
+  .PanelDecorator` implementation drawing the four real panel bodies +
+  the mouse/key routing). MC imports allowed here; the pure logic stays
+  in `PanelRows`.
+- **MC layer** — `EditorShellScreen` (the `Screen`, implements
+  `PanelHost`), the tool senders (`client/edit/`: `OpSender` — C2S op
+  requests, `Commands` — command-channel emulation, `CursorPick` —
+  cursor-ray block pick), the world-pass `MoveGizmo`, the dev-gated
+  wiring (`ui/dev/ShellKeybinds`, `ui/dev/ShellTick`) and the snapshot
+  harness lanes (`dev/ClientSnapshotHarness`).
 
 Both layers build on the UI0 toolkit (ADR-22): design tokens, baked icon
-atlas, dock layout engine + renderer, keybind router, widgets, profiler.
-The dock renderer was extracted from the UI0 spike into
+atlas, dock layout engine + renderer, keybind router, widgets
+(`TextField`/`Toggle`/`ScrollList`/`Dropdown`/`Button`), profiler. The
+dock renderer was extracted from the UI0 spike into
 `client/ui/dock/DockRenderer` so the shell and the spike share ONE draw
-path (the spike capture re-verified byte-stable behavior after extraction).
+path; the UI2 `PanelDecorator` seam (7-arg `drawDock` overload) keeps the
+null-decorator path byte-identical to #149.
 
 `ShellSession` is a static-surviving live state holder: §32.3 "leaving
-editor mode keeps the tool and settings state" — closing and reopening the
-screen resumes the same session for the whole client run.
+editor mode keeps the tool and settings state" — closing and reopening
+the screen resumes the same session for the whole client run. The
+feedback feed (`FeedbackFeed`) and the open-screen handle ride the same
+statics; the palette is rebuilt per screen instance from the registry
+(session-only semantics).
 
 ## Keybinds (§32.11)
 
 Defaults (GLFW codes hardcoded — `org.lwjgl.glfw` is not on the client
 classpath; `Ctrl` means `MOD_CONTROL_OR_COMMAND`, i.e. Cmd on macOS):
 
-| Action | Default | Wiring in UI1 |
+| Action | Default | Wiring |
 | --- | --- | --- |
 | `ui.toggle_editor` | Right Shift | real — opens/closes the shell (dev-gated bind, `ShellKeybinds`) |
-| `ui.tool.select` / `fill` / `brush` / `replace` / `move` | S / F / B / R / M | real — selects the rail tool |
+| `ui.tool.select` / `fill` / `brush` / `replace` / `move` | S / F / B / R / M | real — selects the rail tool (brush is caption-only until UI3) |
 | `ui.axis_lock_x` / `y` / `z` | X / Y / Z | real — toggles the axis lock (mode indicator + hint bar) |
-| `ui.undo` / `redo` | Ctrl/Cmd+Z / Ctrl/Cmd+Y | feedback — `*_pending` status line until UI2 |
-| `ui.copy` / `cut` / `paste` | Ctrl/Cmd+C / X / V | feedback — until UI2/UI4 |
-| `ui.delete` | Del | feedback — until UI2 |
-| `ui.deselect` | Ctrl/Cmd+D | feedback — until UI2 |
-| `ui.confirm` | Enter | feedback — confirm flow until UI2 |
-| `ui.palette` | Ctrl/Cmd+K | feedback — palette UI is UI3 |
+| `ui.undo` / `redo` | Ctrl/Cmd+Z / Ctrl/Cmd+Y | undo real (command channel + feed correlation); redo pending until M9 (§22.2) |
+| `ui.copy` / `cut` / `paste` | Ctrl/Cmd+C / X / V | real — command channel (§8.1 grammar) |
+| `ui.delete` | Del | real — air-fill over the selection (C2S op path) |
+| `ui.deselect` | Ctrl/Cmd+D | real — clears boxes + pending gesture |
+| `ui.confirm` | Enter | status until the UI4 large-edit dialog |
+| `ui.palette` | Ctrl/Cmd+K | real — focuses the palette panel's search field |
 
 Every bind is real infrastructure from day one: registered in the router,
 remappable (overrides-only storage, `KeybindCodec` v1), conflict-checked
@@ -56,9 +84,97 @@ against vanilla bindings at registration (`KeybindConflicts`, logged,
 never silently rebound). The feedback statuses are the §32.11 "no hidden
 gestures" rule: a routed key always answers visibly.
 
-Escape is NOT a bind: §32.6 cascade — settings → menu → search text →
-tool pending → tool active, and it never closes the editor. Tab /
-Shift+Tab walk the focus order (§32.13, wrapping both ends).
+Escape is NOT a bind: §32.6 cascade — panel popups/search focus →
+settings → menu → rail search text → pending corner → tool active — and
+it never closes the editor. Tab / Shift+Tab walk the focus order
+(§32.13, wrapping both ends). A focused panel widget consumes its key
+set BEFORE the router runs (F favorites the selected palette row, Enter
+confirms a dropdown); the focused palette search field eats every key
+(the same contract as the rail search — a letter that is also a tool
+bind must type, never switch tools).
+
+## P0 tools (§32.6, §32.7)
+
+**Selection** — click-click or drag (§32.6 dual mode): the first
+viewport press arms the corner and a drag; a release past the threshold
+completes the pair at the release pick, a same-spot release stays
+pending for the second click. Shift/Ctrl at completion select the
+add/subtract/intersect mode (`SelectionState.modeFor`). The size
+readout tracks the cursor in the viewport (§32.6:4243-4249); the live
+corner-to-cursor outline is change-detected (L74). Right-click in the
+viewport CANCELS a pending gesture (never confirms). 16-box cap; the
+overflow status answers.
+
+**Commit paths** — two channels, deliberately split:
+
+- **Ops (C2S)**: fill, replace, delete go through `OpSender` as real
+  `C2SOpRequest`s (`FillOperation`/`ReplaceOperation` wire types; delete
+  = an air fill). A multi-box selection commits sequentially, one op per
+  box — the wire grammar carries a single `Selection` (documented). The
+  server rate limiter may refuse individual ops; each refusal answers as
+  a toast (below).
+- **Commands (chat channel)**: copy, cut, paste, undo emulate the §8.1
+  edit-command grammar (`edit copy|cut|paste`, `edit undo`) over
+  `ClientPacketListener.sendCommand`. The clipboard grammar carries ONE
+  box — a multi-box selection copies its bounding box (documented).
+  Undo correlation: the screen arms `expectUndo` before sending; the
+  feed pops the newest own-history entry when the completion arrives
+  with an unknown id (single-client assumption — documented).
+
+**Feedback loop** — the server's op outcomes reach the client through
+the in-JVM `DeltaFeedbackQueue` (network module; NO new wire payloads —
+the protocol schema snapshot proves the wire unchanged). `FeedbackFeed`
+turns the drained events into the status line (locale-formatted counts,
+§22.7 precedent from the preview HUD) and rejection toasts
+(message + hint + error code, `delta.op_rejected.*`/`delta.op_hint.*`
+keys; stacked top-right, TTL 6 s, cap 4). Statuses compose exactly once
+(`takeStatus` consumes — a re-delivered event would refresh the TTL
+forever).
+
+**Move gizmo** — world-space axis arrows at the bounding-box center
+(`MoveGizmo`, world render pass; the GUI pass cannot reach world
+gizmos). Click on an arrow = +1 on that axis, Shift+click = −1; arrow
+keys nudge camera-relative on XZ (§32.6 move row; Y rides the gizmo —
+P0 has no key for it). Snap-to-grid (panel toggle) moves the whole
+selection in whole 16-block deltas so the bounding-box minimum lands on
+the grid. Gizmo drag-resize is deferred (documented); sub-block steps
+are N/A for the integer grid.
+
+**Palette + panels** — the palette enumerates the block registry at
+first open (TECHNICAL-classified ids hidden per `BlockPolicy`; display
+names from each block's own lang key). A row activation records the use
+and applies the block to the active tool's slot (replace → the to-slot,
+otherwise → the fill target). The eyedropper buttons pick the block
+under the last cursor position (fill → target; replace → the FROM mask,
+seeding both slots when no mask exists yet). Favorites/recents are
+session-only (documented deferral). The four panel bodies draw through
+the `PanelDecorator` seam — including inside floaters (one draw path);
+panel routing rects are snapshotted per frame and shared by dock and
+floater-hosted panels.
+
+**Panel bodies are scrollable columns** — the dock gives each panel a
+fixed-height body: the Build preset's four nested 50/50 splits leave
+~24 GUI units of body at 1280×800 GUI scale 3 (one `rowHeight` row;
+bodies grow with screen height — ~66 units at 1080p). Content taller
+than the body is clipped by the body scissor and reached with the wheel
+over the panel — one row per notch. Scroll offsets are primitive int
+fields and content heights are measured during the draw; routing
+clamps against the previous frame's measurement (a one-frame lag is
+invisible; the draw path stays allocation-free, L74). The palette
+scrolls as ONE column (search + tags + result rows together): a
+24-unit body cannot host a fixed search plus a list, so the search
+field scrolls out of view — the documented compromise. Keyboard
+navigation in the results list follows the selection by moving the
+column; the widget's internal scroll offset stays pinned at 0 (one
+owner per axis). The tool panel's icon heads the content column, so a
+one-row body shows the icon at rest and the rows scroll into view.
+
+Open dropdown popups are deferred to a post-walk pass
+(`PanelDecorator.drawPopups`, flushed by `DockRenderer.drawDock` after
+the whole walk): a popup is never clipped by its owner panel's body
+scissor nor covered by panels drawn after it (§32.7 windows and
+panels). The null-decorator spike path skips the flush — byte-identical
+to #149.
 
 ## Config and persistence (§32.15)
 
@@ -93,6 +209,8 @@ Rules:
   preset's tree, clearing floaters; *reset all* restores full defaults.
 - **Export/import** (UI1): a fixed sibling file `<player>-export.json` —
   no file picker in UI1.
+- **Not persisted** (UI2, documented): tool state (selection, settings,
+  own-history), palette favorites/recents — session-scoped by design.
 
 ## Dock model and floaters (§32.4, §32.7)
 
@@ -114,48 +232,84 @@ Drag surgery (`DockDragController`, pure):
   into the first Panel/TabGroup in pre-order (dedup merge). Release
   outside commits the floater position (position memory).
 
+A detached panel keeps its real content in the floater (the decorator
+rides the floater's `drawDock` call; its body rects join the routing
+snapshot).
+
+## Viewport input ownership (§32.6)
+
+The screen consumes its own viewport area: tool acts go through the
+cursor-ray pick (`CursorPick`, REACH 8), never through the world's own
+input. Whether Minecraft forwards world input to the game behind an open
+screen is UNVERIFIED and now moot for the editor — while the shell is
+open, input belongs to it (the UI1 doc recorded this as an open question;
+#151 answered it by ownership). The world keeps RUNNING behind the
+screen (§32.3 non-modal); the move gizmo draws in the world pass.
+
 ## Accessibility (§32.13)
 
-- Deterministic Tab focus order (rail tools → search → rail toggle → hint
-  pin → enabled menu rows), wrapping both ends, with a visible focus ring.
+- Deterministic Tab focus order (rail tools → search → rail toggle →
+  hint pin → enabled menu rows), wrapping both ends, with a visible
+  focus ring. Panel widgets take focus by click; the focused widget's
+  key set runs before the router.
 - Hit-target floor: rows are ≥ 24 px (`controlMin`); the rail toggle and
   pin button honor it.
 - Disabled-with-reason everywhere: deferred menu items carry a tooltip
-  reason (UI2/UI3), never a silent no-op (§32.5).
+  reason, never a silent no-op (§32.5).
 - A missing icon draws a visible red block — atlas misses are defects,
   never silence.
 - Text scale (75–200%), reduce motion and HUD visibility persist and
   validate now; **pixel-level application is deferred** — font scaling
-  rides the Typography token hooks that land with UI2+.
+  rides the Typography token hooks that land with UI3+.
 - Themes are contrast-checked tokens (CI `ui-token-contrast` job, ADR-22).
 
 ## Deferred (recorded, not stubbed)
 
-- Split-ratio drag resize (drag handle UI) — UI2.
-- Quick menu, command palette UI, keybind EDITOR (remap UI) — UI3.
-- Operations menu content (fill/replace/move/ruler panels) — UI2/UI4;
-  jobs/blueprints panel ids are registered, content deferred.
-- `textScalePct` / `hudVisible` / `reduceMotion` pixel application — UI2+.
-- Undo/redo/copy/cut/paste/delete/palette action wiring — UI2/UI3
-  (binds and feedback are live; see the table above).
+- Split-ratio drag resize (drag handle UI) and panel collapse buttons —
+  §32.4 lists resize/collapse as dock capabilities ("docked, tabbed,
+  floated, collapsed and resized"); the P0 answer to small fixed panel
+  bodies is the scrollable column above. No milestone committed.
+- Quick menu, command palette chrome beyond the panel, keybind EDITOR
+  (remap UI) — UI3.
+- Brush (caption row only), ruler (gated), jobs/blueprints/layers/
+  heightmap panel bodies (stubs) — UI3/UI4.
+- Weighted palettes, palette drag-reorder, convert-to-shape, mask
+  editor, session-persistent favorites/recents — no milestone committed;
+  the P0 palette is search + tag filter + favorites + recents.
+- Paste ghost display (paste commits through the server clipboard; no
+  client-side ghost before commit), op progress chip — UI4.
+- Redo — M9 (§22.2). Confirm flow — UI4 large-edit dialog.
+- Multi-box commits are sequential C2S ops; the server rate limiter may
+  refuse individual ops (each refusal toasts). Copy/cut take the
+  bounding box (the grammar carries one box).
+- Delete renders no hatch overlay until #106 (remove-hatching).
+- Gizmo drag-resize; technical-classified blocks are hidden from the
+  palette; the preview seeds from the bounding box while commits are
+  per-box exact (approximation documented).
+- `textScalePct` / `hudVisible` / `reduceMotion` pixel application —
+  UI3+.
 - Flight has no server-side counterpart yet (ADR-24 revisit trigger:
   anti-cheat interference).
 
-**Viewport fall-through honesty**: the screen consumes no clicks over the
-open viewport (`mouseClicked` returns false there). Whether Minecraft
-forwards world input to the game behind an open screen is UNVERIFIED — if
-it does not, viewport interaction simply starts when UI2 tools open the
-selection flow. Recorded here and in the screen javadoc rather than
-guessed at.
-
 ## Verification
 
-- 107 new pure-shell unit tests (client module: 265 total, 0 failures);
-  codec round-trips, conflict detection, drag surgery, store fallbacks,
-  escape cascade, focus order, hint fades.
-- Nightly preview lane: `DELTA_DEV_UI_SHELL=1` third boot captures
-  `snapshot-ui-shell.png` with the `UI SHELL OK` proof line carrying the
-  §32.19 profiler token (non-comparing until UI2 lands stable tool
-  panels). UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3.
-- E2E server proof line unchanged (byte-identical) — UI1 touches no
-  server-side path.
+- UI1: 107 new pure-shell unit tests (client module: 265 total, 0
+  failures); codec round-trips, conflict detection, drag surgery, store
+  fallbacks, escape cascade, focus order, hint fades.
+- UI2 (#151): network feedback bridge (queue + key derivation, wire
+  schema snapshot unchanged), client tool models (selection/settings/
+  feed/history), widgets + palette (+98), panel composition
+  (`PanelRowsTest` 15), feed/status tests — client module: 399 total,
+  0 failures. Unit tests never bootstrap MC (no-bootstrap convention);
+  the MC-facing screen/gizmo/panel drawing is proven via the nightly
+  capture lanes, not unit tests. Capture-verified: the four panel bodies
+  render translated content inside the body scissors (pixel + vision
+  checks on the nightly shell capture), and the spike sha is unchanged
+  after the popup-flush hook.
+- Nightly lanes: the UI0 spike capture stays byte-identical (null
+  decorator = the UI1 draw path); the UI shell capture updates by design
+  (real panel bodies + translated titles replace the stubs); the E2E
+  server proof line stays byte-identical (the client commit paths ride
+  existing wire types). GUI scale 3 at 1280×800.
+- UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
+  profiler token in the proof line).

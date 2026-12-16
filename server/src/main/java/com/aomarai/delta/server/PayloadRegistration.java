@@ -10,6 +10,7 @@ import com.aomarai.delta.network.DeltaPayloads;
 import com.aomarai.delta.network.DeltaPayloads.PayloadSpec;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.HelloReplyHandler;
+import com.aomarai.delta.network.OpFeedbackHandler;
 import com.aomarai.delta.network.PayloadDirection;
 import com.aomarai.delta.network.S2CHelloReply;
 import com.aomarai.delta.network.S2COpAccepted;
@@ -44,7 +45,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  * #43 proved: server-bound payloads reach {@link HelloHandler} and
  * {@link OpRequestHandler} (server-only logic, §hard rule 2), client-bound
  * payloads reach the side-safe {@link HelloReplyHandler} /
- * {@link S2COpsLogger}.
+ * {@link OpFeedbackHandler} / {@link S2COpsLogger}.
  *
  * <p>Handlers are keyed by payload CLASS, not by table position: the table
  * in {@code :network} stays the single source of truth for wire facts, and
@@ -122,11 +123,18 @@ public final class PayloadRegistration {
             return (payload, context) ->
                     PermissionSummaryHandler.handle((S2CPermissionSummary) payload, context);
         }
+        // Op-lifecycle payloads carry the structured UI feedback bridge
+        // (#151, §32.12): the same debug line as the logger, plus a
+        // DeltaFeedbackQueue offer the client drains. The clipboard status
+        // stays dev-only logging — its UI consumer is the upload path
+        // (UI4), not the P0 tool surface.
         if (payloadClass == S2COpAccepted.class
                 || payloadClass == S2COpRejected.class
                 || payloadClass == S2CProgress.class
-                || payloadClass == S2COpCompleted.class
-                || payloadClass == S2CClipboardStatus.class) {
+                || payloadClass == S2COpCompleted.class) {
+            return OpFeedbackHandler::handle;
+        }
+        if (payloadClass == S2CClipboardStatus.class) {
             return S2COpsLogger::log;
         }
         throw new IllegalStateException(

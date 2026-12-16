@@ -1,15 +1,40 @@
 package com.aomarai.delta.client.ui.shell;
 
+import com.aomarai.delta.BlockStateResolver;
 import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.client.edit.Commands;
+import com.aomarai.delta.client.edit.CursorPick;
+import com.aomarai.delta.client.edit.MoveGizmo;
+import com.aomarai.delta.client.edit.OpSender;
+import com.aomarai.delta.client.preview.FillPreviewOp;
+import com.aomarai.delta.client.preview.PreviewOverlay;
+import com.aomarai.delta.client.preview.ReplacePreviewOp;
 import com.aomarai.delta.client.ui.dock.DockNode;
 import com.aomarai.delta.client.ui.dock.DockRenderer;
 import com.aomarai.delta.client.ui.dev.ShellKeybinds;
 import com.aomarai.delta.client.ui.icons.IconAtlas;
 import com.aomarai.delta.client.ui.input.KeybindRouter;
+import com.aomarai.delta.client.ui.palette.PaletteEntry;
+import com.aomarai.delta.client.ui.palette.PaletteIndex;
+import com.aomarai.delta.client.ui.palette.PaletteModel;
+import com.aomarai.delta.client.ui.panels.PanelContent;
+import com.aomarai.delta.client.ui.panels.PanelHost;
 import com.aomarai.delta.client.ui.profiler.UiProfiler;
 import com.aomarai.delta.client.ui.tokens.TokenTheme;
 import com.aomarai.delta.client.ui.tokens.ThemeStore;
+import com.aomarai.delta.client.ui.tool.FeedbackFeed;
+import com.aomarai.delta.client.ui.tool.MoveSettings;
+import com.aomarai.delta.client.ui.tool.ReplaceSettings;
+import com.aomarai.delta.client.ui.tool.SelectionState;
+import com.aomarai.delta.client.ui.tool.ToolState;
+import com.aomarai.delta.core.BlockClass;
+import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.BlockPolicy;
+import com.aomarai.delta.core.FillOperation;
+import com.aomarai.delta.core.ReplaceOperation;
+import com.aomarai.delta.core.Selection;
 import java.nio.file.Path;
+import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -20,7 +45,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Abilities;
 import net.neoforged.fml.loading.FMLPaths;
 
@@ -50,16 +78,34 @@ import net.neoforged.fml.loading.FMLPaths;
  * build; the camera is the player's body and movement stays subject to
  * the server. Previous ability values are restored on exit.
  *
+ * <p>UI2 (#151) tool wiring: selection corners pick through the cursor
+ * ray (click-click or drag), fill/replace commit through the C2S op
+ * path, clipboard/undo through the command channel, and the structured
+ * feedback (§32.12) folds into the status line and the toast stack.
+ * Panel CONTENT lands with the panel layer.
+ *
  * <p>Dev-gated: opened by {@link ShellKeybinds} (Right Shift) only when
  * {@code DELTA_DEV_UI_SHELL=1}, and by the snapshot harness lane.
  */
-public final class EditorShellScreen extends Screen {
+public final class EditorShellScreen extends Screen implements PanelHost {
 
     /**
      * §32.3 "leaving editor mode preserves tool and settings state":
      * one session survives close/reopen for the whole client run.
      */
     private static ShellSession SESSION;
+
+    /**
+     * The feedback feed (#151, §32.12): static with SESSION — status,
+     * toasts and the undo expectation survive mode exit within the run.
+     */
+    private static FeedbackFeed FEED;
+
+    /**
+     * The open shell instance, for the world-pass move gizmo
+     * ({@link MoveGizmo}); nulled on close.
+     */
+    private static EditorShellScreen openShell;
 
     /** Harness-facing per-frame panel timings (shell capture proof). */
     public final UiProfiler profiler = new UiProfiler();
@@ -70,6 +116,10 @@ public final class EditorShellScreen extends Screen {
     private static final int KEY_TAB = 251;
     private static final int KEY_ENTER = 257;
     private static final int KEY_BACKSPACE = 259;
+    private static final int KEY_LEFT = 263;
+    private static final int KEY_RIGHT = 262;
+    private static final int KEY_UP = 265;
+    private static final int KEY_DOWN = 264;
 
     private static final int RAIL_ROW = 22;
     private static final int RAIL_EXPANDED_W = 120;
@@ -91,6 +141,12 @@ public final class EditorShellScreen extends Screen {
     private TokenTheme theme;
     private IconAtlas.Atlas atlas;
     private DockRenderer dockRenderer;
+    // The block palette (#151 §32.7): built once from the registry at
+    // init, session-only — persistence is a documented deferral.
+    private PaletteModel palette;
+    // The dock panel content layer (#151 UI2): real panel bodies plus
+    // the input routing; constructed with the theme/font/atlas/session.
+    private PanelContent panelContent;
     private boolean initialized;
     private String saveError;
 
@@ -117,15 +173,46 @@ public final class EditorShellScreen extends Screen {
     private boolean prevMayfly;
     private boolean prevFlying;
 
-    // Status feedback (§32.6 last-action line, TTL).
-    private String statusKey;
+    // Status feedback (§32.6 last-action line, TTL). UI2 (#151): the
+    // feed's structured events compose into Components — numbers are
+    // locale-formatted at composition, never baked into lang keys.
+    private Component statusComponent;
     private long statusUntilNs;
+
+    // Toast stack (§32.12): op rejections surface as message + hint +
+    // error code, stacked top-right below the top bar, TTL'd.
+    private record ToastView(String message, String hint, String codeName,
+            long untilNs) {}
+
+    private static final long TOAST_TTL_NS = 6_000_000_000L;
+    private static final int MAX_TOASTS = 4;
+    private final List<ToastView> toasts = new ArrayList<>();
+
+    // Selection gesture (#151 §32.6): the first-corner press, resolved
+    // on release as a drag (complete the pair) or a click (stay pending).
+    private boolean selectDragArmed;
+    private double selectDragOriginX;
+    private double selectDragOriginY;
+
+    // Live-preview change detection (L74): the corner-to-cursor outline
+    // list is only re-set when the pick moves. Sentinel: none pending.
+    private long livePreviewX1 = Long.MIN_VALUE;
+    private long livePreviewY1;
+    private long livePreviewZ1;
+    private long livePreviewX2;
+    private long livePreviewY2;
+    private long livePreviewZ2;
 
     // Hit rectangles computed during render, consumed by the input handlers.
     private final List<int[]> menuRects = new ArrayList<>();
     private final List<MenuRow> dropdownRows = new ArrayList<>();
     private final List<SettingsRow> settingsRows = new ArrayList<>();
     private final List<ToolRow> toolRows = new ArrayList<>();
+    // Panel body rects for routing (#151 UI2): dock panels first, then
+    // floater-hosted panels; rebuilt every render frame. Input events
+    // between frames read the last draw's snapshot (empty pre-first-draw:
+    // the panel layer no-ops safely).
+    private final List<DockRenderer.PanelBox> panelRects = new ArrayList<>();
     private int searchX;
     private int searchY;
     private int searchH;
@@ -160,6 +247,7 @@ public final class EditorShellScreen extends Screen {
 
     public EditorShellScreen() {
         super(Component.literal("Delta Editor"));
+        openShell = this;
     }
 
     @Override
@@ -190,15 +278,47 @@ public final class EditorShellScreen extends Screen {
             SESSION = new ShellSession(config);
         }
         session = SESSION;
+        if (FEED == null) {
+            FEED = new FeedbackFeed(session.toolState().history());
+        }
+        if (palette == null) {
+            palette = buildPalette();
+        }
         session.applyLayout(config);
         session.hintFade().setPinned(config.hintPinned());
         theme = resolveTheme(config.theme());
         atlas = IconAtlas.loadBaked();
         dockRenderer = new DockRenderer(theme, font);
+        if (panelContent == null) {
+            panelContent = new PanelContent(theme, font, atlas, session,
+                    palette, this);
+        }
         menus = MenuModel.standardMenus(MenuModel.ShellFacts.none());
         registerRouter();
         rebuildFocusOrder();
         grantFlight();
+    }
+
+    /**
+     * The registry-derived palette (#151 §32.7): every non-TECHNICAL
+     * block id, display name from the block's own lang key. Tags are
+     * empty — the tag UI belongs to the panel layer. Built once per
+     * client run; favorites/recents are session-only (documented).
+     */
+    private static PaletteModel buildPalette() {
+        List<PaletteEntry> entries = new ArrayList<>();
+        for (Identifier id : BuiltInRegistries.BLOCK.keySet()) {
+            // Explicit namespace:path — the descriptor id convention
+            // (BlockStateResolver parses the same shape back).
+            String blockId = id.getNamespace() + ":" + id.getPath();
+            if (BlockPolicy.defaultClassify(blockId) == BlockClass.TECHNICAL) {
+                continue;
+            }
+            String name = Component.translatable("block." + id.getNamespace()
+                    + "." + id.getPath()).getString();
+            entries.add(new PaletteEntry(blockId, name, List.of()));
+        }
+        return new PaletteModel(PaletteIndex.build(entries));
     }
 
     private TokenTheme resolveTheme(String name) {
@@ -321,7 +441,13 @@ public final class EditorShellScreen extends Screen {
     }
 
     private void setStatus(String key) {
-        statusKey = key;
+        setStatusComponent(Component.translatable(key));
+    }
+
+    /** Status with composed content (#151): feed events compose with
+     * locale-formatted numbers and nested verb labels. */
+    private void setStatusComponent(Component component) {
+        statusComponent = component;
         statusUntilNs = System.nanoTime() + STATUS_TTL_NS;
     }
 
@@ -340,6 +466,9 @@ public final class EditorShellScreen extends Screen {
             saveConfig();
             restoreFlight();
         }
+        if (openShell == this) {
+            openShell = null;
+        }
         super.onClose();
     }
 
@@ -352,6 +481,7 @@ public final class EditorShellScreen extends Screen {
         ensureInit();
         mx = mouseX;
         my = mouseY;
+        drainFeedback();
         int w = width;
         int h = height;
         if (w < 240 || h < 140) {
@@ -388,6 +518,8 @@ public final class EditorShellScreen extends Screen {
             drawSettings(gui, w, h);
         }
         drawStatus(gui);
+        drawToasts(gui);
+        drawSelectionReadout(gui, mouseX, mouseY);
         profiler.endPanel();
         profiler.endFrame(frameStart);
     }
@@ -528,6 +660,7 @@ public final class EditorShellScreen extends Screen {
     }
 
     private void drawDockArea(GuiGraphics gui) {
+        panelRects.clear();
         DockNode root = session.dockRoot();
         if (root == null) {
             // §32.4: an empty dock is legitimate (everything detached) —
@@ -538,8 +671,10 @@ public final class EditorShellScreen extends Screen {
                     theme.colors().textSecondary(), theme.colors().surface0());
             return;
         }
+        panelRects.addAll(dockRenderer.panelBoxes(root, layDockX, layTopH,
+                layDockW, layBodyBottom - layTopH));
         dockRenderer.drawDock(gui, root, layDockX, layTopH, layDockW,
-                layBodyBottom - layTopH);
+                layBodyBottom - layTopH, panelContent);
     }
 
     private void drawDropHighlight(GuiGraphics gui) {
@@ -636,7 +771,9 @@ public final class EditorShellScreen extends Screen {
                 if (bodyH > 0) {
                     // Floaters host the same dock trees — one draw path.
                     dockRenderer.drawDock(gui, f.content(), f.x(), bodyY, f.w(),
-                            bodyH);
+                            bodyH, panelContent);
+                    panelRects.addAll(dockRenderer.panelBoxes(f.content(),
+                            f.x(), bodyY, f.w(), bodyH));
                 }
             }
             gui.renderOutline(f.x(), f.y(), f.w(), drawH, c.border());
@@ -852,12 +989,11 @@ public final class EditorShellScreen extends Screen {
     }
 
     private void drawStatus(GuiGraphics gui) {
-        if (statusKey == null || System.nanoTime() > statusUntilNs) {
+        if (statusComponent == null || System.nanoTime() > statusUntilNs) {
             return;
         }
-        String text = Component.translatable(statusKey).getString();
         int y = layBodyBottom - font.lineHeight - theme.spacing().pad4();
-        gui.drawStringWithBackdrop(font, Component.literal(text),
+        gui.drawStringWithBackdrop(font, statusComponent,
                 layRailW + theme.spacing().pad8(), y, theme.colors().textPrimary(),
                 theme.colors().surface0());
     }
@@ -929,6 +1065,16 @@ public final class EditorShellScreen extends Screen {
                 return true;
             }
             openMenu = -1;
+            return true;
+        }
+        // #151 UI2: panel widgets and open dropdown popups take the
+        // press before the chrome below — a popup can extend past its
+        // panel body, so this is not gated to the dock strip.
+        if (panelContent.mouseClicked(panelRects, x, y, event.button(),
+                event.modifiers())) {
+            // The press moved keyboard focus into the panel layer:
+            // release the rail search's stale focus.
+            searchFocused = false;
             return true;
         }
         if (event.button() != 0) {
@@ -1012,9 +1158,14 @@ public final class EditorShellScreen extends Screen {
             }
             return true; // the dock strip consumes non-header clicks
         }
-        // Viewport: the screen does not consume (§32.3 non-modal editor).
-        // Whether MC forwards world input behind an open screen is
-        // UNVERIFIED — recorded honestly in docs/ui-shell.md.
+        // Viewport (#151): the active tool acts through the cursor-ray
+        // pick — the shell consumes its own viewport area. The world
+        // keeps RUNNING behind the screen (§32.3 non-modal), but input
+        // belongs to the editor while it is open (docs/ui-shell.md).
+        if (y >= layTopH && y < layBodyBottom && x >= layRailW
+                && x < layDockX) {
+            return handleViewportClick(x, y, event);
+        }
         return false;
     }
 
@@ -1022,6 +1173,18 @@ public final class EditorShellScreen extends Screen {
     public boolean mouseReleased(MouseButtonEvent event) {
         if (!initialized) {
             return false;
+        }
+        if (selectDragArmed && event.button() == 0) {
+            // §32.6 dual mode: a drag past the threshold completes the
+            // pair at the release point; a same-spot release stays
+            // pending (click-click mode finishes on the next click).
+            selectDragArmed = false;
+            double dragDist = Math.abs(event.x() - selectDragOriginX)
+                    + Math.abs(event.y() - selectDragOriginY);
+            if (dragDist > DRAG_THRESHOLD) {
+                finishSelectionDrag(event);
+            }
+            return true;
         }
         if (dragFloatIndex >= 0) {
             int i = dragFloatIndex;
@@ -1048,6 +1211,12 @@ public final class EditorShellScreen extends Screen {
             moved = false;
             return true;
         }
+        // #151 UI2: a release completes (or drag-out cancels) a pending
+        // panel widget press — the broadcast reaches it wherever it lands.
+        if (panelContent.mouseReleased(panelRects, event.x(), event.y(),
+                event.button())) {
+            return true;
+        }
         return false;
     }
 
@@ -1058,6 +1227,9 @@ public final class EditorShellScreen extends Screen {
         }
         mx = x;
         my = y;
+        // #151 UI2: hover broadcast — each widget resets its own hover
+        // from its bounds (the only way a stale highlight clears).
+        panelContent.mouseMoved(x, y);
         if (dragFloatIndex >= 0) {
             moved = true;
             FloatingWindow f = session.floaters().get(dragFloatIndex);
@@ -1109,8 +1281,10 @@ public final class EditorShellScreen extends Screen {
         if (!initialized) {
             return false;
         }
-        // Dock scrolling (panel content) arrives with UI2; consume over the
-        // dock so a scroll wheel never leaks a world action behind the shell.
+        // #151 UI2: the palette results list scrolls under the cursor.
+        panelContent.mouseScrolled(panelRects, x, y, scrollX, scrollY);
+        // Consume over the dock so a scroll wheel never leaks a world
+        // action behind the shell.
         return x >= layDockX && y >= layTopH && y < layBodyBottom;
     }
 
@@ -1120,6 +1294,11 @@ public final class EditorShellScreen extends Screen {
         int key = event.key();
         if (key == KEY_ESCAPE) {
             // §32.6: Escape cancels layers, NEVER closes the editor.
+            // The panel layer's ESC (open popups, palette search focus)
+            // comes first — it owns those semantics (§32.13).
+            if (panelContent.keyPressed(key)) {
+                return true;
+            }
             if (settingsOpen) {
                 settingsOpen = false;
                 return true;
@@ -1130,6 +1309,12 @@ public final class EditorShellScreen extends Screen {
             }
             if (searchFocused && search.length() > 0) {
                 search.setLength(0);
+                return true;
+            }
+            if (session.toolState().selection().hasFirstCorner()) {
+                // §32.6:4249 — the pending corner cancels before the
+                // generic cascade steps.
+                cancelPendingGesture();
                 return true;
             }
             session.advanceEscape();
@@ -1147,6 +1332,12 @@ public final class EditorShellScreen extends Screen {
             }
             return true;
         }
+        // #151 UI2: a focused panel widget consumes its keys before the
+        // global router runs (F favorites the selected palette row,
+        // Enter confirms a dropdown, arrows walk the list).
+        if (panelContent.keyPressed(key)) {
+            return true;
+        }
         if (key == KEY_TAB) {
             // §32.13: deterministic Tab order, wrapping both ends.
             if ((event.modifiers() & Keybind.MOD_SHIFT) != 0) {
@@ -1161,6 +1352,15 @@ public final class EditorShellScreen extends Screen {
             handleAction(action.get());
             return true;
         }
+        if ("move".equals(session.activeToolId())) {
+            // Arrow keys nudge camera-relative on XZ (§32.6 move row);
+            // Y rides the gizmo arrows — P0 has no key for it.
+            long[] delta = arrowNudge(key);
+            if (delta != null) {
+                applyNudge(delta[0], 0, delta[1]);
+                return true;
+            }
+        }
         return super.keyPressed(event);
     }
 
@@ -1173,6 +1373,10 @@ public final class EditorShellScreen extends Screen {
                 search.append(s);
                 return true;
             }
+        }
+        // #151 UI2: the palette search field types characters.
+        if (panelContent.charTyped(event.codepoint())) {
+            return true;
         }
         return false;
     }
@@ -1226,26 +1430,651 @@ public final class EditorShellScreen extends Screen {
             case "ui.export_layout" -> exportLayout();
             case "ui.import_layout" -> importLayout();
             case "ui.about" -> setStatus("delta.ui.status.about");
-            // Binds whose feature has not landed: feedback, never silence
-            // (§32.11 "no hidden gestures"). The wiring lands with UI2/UI4.
-            case DefaultKeybinds.UNDO -> setStatus("delta.ui.status.undo_pending");
+            // #151: undo/clipboard/paste/delete carry real behavior
+            // (command channel + C2S op path); the palette bind focuses
+            // the panel layer's search field. Redo stays pending until
+            // M9 (§22.2), confirm until the UI4 large-edit dialog —
+            // feedback, never silence.
+            case DefaultKeybinds.UNDO -> undoSelection();
             case DefaultKeybinds.REDO -> setStatus("delta.ui.status.redo_pending");
-            case DefaultKeybinds.COPY -> setStatus("delta.ui.status.copy_pending");
-            case DefaultKeybinds.CUT -> setStatus("delta.ui.status.cut_pending");
-            case DefaultKeybinds.PASTE -> setStatus("delta.ui.status.paste_pending");
-            case DefaultKeybinds.DELETE -> setStatus("delta.ui.status.delete_pending");
-            case DefaultKeybinds.DESELECT -> setStatus("delta.ui.status.deselect");
+            case DefaultKeybinds.COPY -> clipboardCommand(true);
+            case DefaultKeybinds.CUT -> clipboardCommand(false);
+            case DefaultKeybinds.PASTE -> pasteAtCursor();
+            case DefaultKeybinds.DELETE -> deleteSelection();
+            case DefaultKeybinds.DESELECT -> deselectAll();
             case DefaultKeybinds.CONFIRM -> setStatus("delta.ui.status.confirm");
-            case DefaultKeybinds.PALETTE -> setStatus("delta.ui.status.palette_pending");
+            case DefaultKeybinds.PALETTE -> panelContent.focusSearch();
+            case "ui.op.fill" -> selectTool("fill");
+            case "ui.op.replace" -> selectTool("replace");
+            case "ui.op.move" -> selectTool("move");
             default -> {
                 // Rows without an action are not routed.
             }
         }
     }
 
+    // ------------------------------------------------------------------
+    // UI2 tool wiring (#151)
+    // ------------------------------------------------------------------
+
+    /** The delete op's fill target (§32.6: delete = an air fill). */
+    private static final BlockDescriptor AIR = BlockDescriptor.of("minecraft:air");
+
+    /** The open shell instance, for the world-pass move gizmo. */
+    public static EditorShellScreen openShell() {
+        return openShell;
+    }
+
+    /**
+     * The selection the move gizmo draws and hit-tests, or null when
+     * the move tool is not active (the world pass reads this per frame).
+     */
+    public Selection moveGizmoSelection() {
+        if (session == null || !"move".equals(session.activeToolId())) {
+            return null;
+        }
+        return session.toolState().selection().boundingBox().orElse(null);
+    }
+
+    /** The block palette, built at init from the registry (§32.7). */
+    public PaletteModel palette() {
+        return palette;
+    }
+
+    // --- PanelHost (#151 UI2: the dock panel content layer) ---
+
+    /**
+     * A palette row was activated (§32.7): record the use, then apply
+     * the block to the active tool's slot — the replace tool's to-slot,
+     * the fill target otherwise. The panel shows the result and the
+     * preview reseeds; the row activation is the feedback.
+     */
+    @Override
+    public void onPaletteEntryPicked(String entryId) {
+        BlockDescriptor desc = BlockDescriptor.of(entryId);
+        palette.recordUse(entryId);
+        ToolState state = session.toolState();
+        if ("replace".equals(session.activeToolId())) {
+            state.selectReplaceTarget(desc);
+        } else {
+            state.selectFillTarget(desc);
+        }
+        syncPreviewOp();
+        session.hintSuccess();
+    }
+
+    /**
+     * The eyedropper button (§32.7): pick the block under the last
+     * cursor position. Fill slot: the picked block becomes the target.
+     * Replace slot: the picked block becomes the FROM mask (the block
+     * being replaced); with no mask yet it seeds both slots.
+     */
+    @Override
+    public void onEyedropper(String targetSlot) {
+        Minecraft mc = Minecraft.getInstance();
+        Optional<BlockPos> hit = CursorPick.pickAtMouse(mc, mx, my,
+                width, height);
+        if (hit.isEmpty()) {
+            setStatus("delta.ui.status.pick_no_target");
+            return;
+        }
+        BlockDescriptor desc = BlockStateResolver
+                .descriptorOf(mc.level.getBlockState(hit.get()));
+        ToolState state = session.toolState();
+        if (PanelHost.SLOT_REPLACE.equals(targetSlot)) {
+            ReplaceSettings current = state.replace();
+            if (current == null) {
+                state.selectReplaceTarget(desc);
+            } else {
+                state.setReplace(new ReplaceSettings(desc, current.to()));
+            }
+        } else {
+            state.selectFillTarget(desc);
+        }
+        syncPreviewOp();
+        session.hintSuccess();
+    }
+
+    /** Undo the newest own-history entry (§32.6 undo row, §8.1). */
+    private void undoSelection() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.getConnection() == null) {
+            return;
+        }
+        FEED.setExpectUndo(true);
+        mc.getConnection().sendCommand(Commands.undo());
+        session.hintSuccess();
+    }
+
+    /**
+     * Copy or cut the selection (§32.6 clipboard rows) through the
+     * command channel. The grammar carries ONE box — a multi-box
+     * selection copies its bounding box (PR-body documented); air is
+     * not copied (grammar default).
+     */
+    private void clipboardCommand(boolean copy) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.getConnection() == null) {
+            return;
+        }
+        Optional<Selection> box = session.toolState().selection().boundingBox();
+        if (box.isEmpty()) {
+            setStatus("delta.ui.status.no_selection");
+            return;
+        }
+        Selection sel = box.get();
+        mc.getConnection().sendCommand(copy
+                ? Commands.copy(sel.minX(), sel.minY(), sel.minZ(),
+                        sel.maxX(), sel.maxY(), sel.maxZ())
+                : Commands.cut(sel.minX(), sel.minY(), sel.minZ(),
+                        sel.maxX(), sel.maxY(), sel.maxZ()));
+        session.hintSuccess();
+    }
+
+    /** Paste the clipboard at the cursor pick (§32.6 paste row). */
+    private void pasteAtCursor() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.getConnection() == null) {
+            return;
+        }
+        Optional<BlockPos> hit = CursorPick.pickAtMouse(mc, mx, my, width, height);
+        if (hit.isEmpty()) {
+            setStatus("delta.ui.status.paste_no_target");
+            return;
+        }
+        BlockPos pos = hit.get();
+        mc.getConnection().sendCommand(Commands.paste(pos.getX(), pos.getY(),
+                pos.getZ(), session.toolState().paste()));
+        session.hintSuccess();
+    }
+
+    /**
+     * Delete the selection (§32.6: delete = an air fill — the wire has
+     * no removal op, #106's deferral; removal previews as outline +
+     * counts, commits as an air-fill C2S op). Multi-box selections
+     * commit as sequential single-box ops; the rate limiter may
+     * refuse some (PR-body documented).
+     */
+    private void deleteSelection() {
+        List<Selection> boxes = session.toolState().selection().boxes();
+        if (boxes.isEmpty()) {
+            setStatus("delta.ui.status.no_selection");
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        for (Selection box : boxes) {
+            OpSender.sendFill(session.toolState(), FEED, AIR, box,
+                    "delta.ui.verb.delete");
+        }
+        session.hintSuccess();
+    }
+
+    /** Deselect everything and disarm pending gestures (§32.6). */
+    private void deselectAll() {
+        SelectionState selection = session.toolState().selection();
+        if (selection.isEmpty() && !selection.hasFirstCorner()) {
+            setStatus("delta.ui.status.deselect");
+            return;
+        }
+        selection.clear();
+        selection.clearCorner();
+        selectDragArmed = false;
+        session.setToolStatePending(false);
+        session.setGesturePending(false);
+        syncSelectionVisuals();
+        session.hintSuccess();
+    }
+
+    /**
+     * Sync the display layer with the selection (#151): display
+     * outlines = the selection's boxes; the ghost preview op follows
+     * the active tool. The preview seeds from the bounding box — an
+     * approximation of the per-box commit (PR-body documented).
+     */
+    private void syncSelectionVisuals() {
+        PreviewOverlay.session().setDisplayOutlines(
+                session.toolState().selection().boxes());
+        syncPreviewOp();
+    }
+
+    /** Seed or clear the ghost preview op for the active tool. */
+    private void syncPreviewOp() {
+        String tool = session.activeToolId();
+        Optional<Selection> bbox = session.toolState().selection().boundingBox();
+        if (tool == null || bbox.isEmpty()) {
+            PreviewOverlay.session().setOperation(null);
+            return;
+        }
+        ToolState tools = session.toolState();
+        if ("fill".equals(tool) && tools.fill() != null) {
+            PreviewOverlay.session().setOperation(new FillPreviewOp(
+                    new FillOperation(tools.fill().target(), bbox.get(), 0L)));
+        } else if ("replace".equals(tool) && tools.replace() != null) {
+            ReplaceSettings replace = tools.replace();
+            PreviewOverlay.session().setOperation(new ReplacePreviewOp(
+                    new ReplaceOperation(replace.from(), replace.to(),
+                            bbox.get(), 0L)));
+        } else {
+            PreviewOverlay.session().setOperation(null);
+        }
+    }
+
+    /**
+     * A viewport click (#151): the active tool acts through the
+     * cursor-ray pick; the right button CANCELS a pending gesture
+     * (§32.6:4245-4249), never confirms.
+     */
+    private boolean handleViewportClick(double x, double y, MouseButtonEvent event) {
+        if (event.button() == 1) {
+            cancelPendingGesture();
+            return true;
+        }
+        if (event.button() != 0) {
+            return false;
+        }
+        String tool = session.activeToolId();
+        if (tool == null) {
+            return false; // neutral: the viewport belongs to the world
+        }
+        switch (tool) {
+            case "fill" -> commitToolOp("fill");
+            case "replace" -> commitToolOp("replace");
+            case "move" -> moveGizmoClick(x, y, event);
+            case "select" -> {
+                Optional<BlockPos> hit = CursorPick.pickAtMouse(
+                        Minecraft.getInstance(), x, y, width, height);
+                hit.ifPresent(pos -> selectionClick(pos, event));
+            }
+            default -> {
+                // Unrouted tools (brush, ruler): consumed, no P0
+                // behavior — MenuModel gates their rows until they land.
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The select tool's click (§32.6 two-corner flow): the first click
+     * arms a corner and the drag gesture; the second completes the
+     * pair in the modifier mode (Shift adds, Ctrl subtracts,
+     * Shift+Ctrl intersects).
+     */
+    private void selectionClick(BlockPos pos, MouseButtonEvent event) {
+        SelectionState selection = session.toolState().selection();
+        if (!selection.hasFirstCorner()) {
+            selection.beginCorner(pos.getX(), pos.getY(), pos.getZ());
+            session.setToolStatePending(true);
+            selectDragArmed = true;
+            selectDragOriginX = event.x();
+            selectDragOriginY = event.y();
+            return;
+        }
+        finishCornerPair(selection, pos, event);
+    }
+
+    /** The drag gesture's release (§32.6): complete at the release pick. */
+    private void finishSelectionDrag(MouseButtonEvent event) {
+        SelectionState selection = session.toolState().selection();
+        if (!selection.hasFirstCorner()) {
+            return;
+        }
+        Optional<BlockPos> hit = CursorPick.pickAtMouse(Minecraft.getInstance(),
+                event.x(), event.y(), width, height);
+        if (hit.isPresent()) {
+            finishCornerPair(selection, hit.get(), event);
+        }
+        // A release over the sky leaves the corner pending (click-click).
+    }
+
+    /** Complete the pair at a pick, with the event's modifier mode. */
+    private void finishCornerPair(SelectionState selection, BlockPos pos,
+            MouseButtonEvent event) {
+        boolean ok = selection.addCornerPair(selection.firstCornerX(),
+                selection.firstCornerY(), selection.firstCornerZ(),
+                pos.getX(), pos.getY(), pos.getZ(),
+                SelectionState.modeFor(
+                        (event.modifiers() & Keybind.MOD_SHIFT) != 0,
+                        (event.modifiers() & Keybind.MOD_CONTROL) != 0));
+        session.setToolStatePending(false);
+        if (ok) {
+            syncSelectionVisuals();
+            session.hintSuccess();
+        } else {
+            setStatus("delta.ui.status.selection_cap");
+        }
+    }
+
+    /**
+     * Right-button cancel (§32.6:4249 "right-click or Escape
+     * cancels"): disarm the pending corner and the gesture state.
+     */
+    private void cancelPendingGesture() {
+        SelectionState selection = session.toolState().selection();
+        selection.clearCorner();
+        selectDragArmed = false;
+        session.setToolStatePending(false);
+        session.setGesturePending(false);
+        syncSelectionVisuals();
+    }
+
+    /**
+     * Commit the active tool's op (§32.6 fill/replace rows): every
+     * selected box is ONE sequential C2S op — the wire carries a
+     * single Selection; the rate limiter may refuse some (PR-body).
+     */
+    private void commitToolOp(String tool) {
+        List<Selection> boxes = session.toolState().selection().boxes();
+        if (boxes.isEmpty()) {
+            setStatus("delta.ui.status.no_selection");
+            return;
+        }
+        ToolState tools = session.toolState();
+        if ("fill".equals(tool)) {
+            if (tools.fill() == null) {
+                setStatus("delta.ui.status.fill_no_target");
+                return;
+            }
+            for (Selection box : boxes) {
+                OpSender.sendFill(tools, FEED, tools.fill().target(), box,
+                        "delta.ui.verb.fill");
+            }
+        } else {
+            if (tools.replace() == null) {
+                setStatus("delta.ui.status.replace_no_mask");
+                return;
+            }
+            for (Selection box : boxes) {
+                OpSender.sendReplace(tools, FEED, tools.replace().from(),
+                        tools.replace().to(), box, "delta.ui.verb.replace");
+            }
+        }
+        session.hintSuccess();
+    }
+
+    /**
+     * A viewport click while the move tool is active: hit-test the
+     * gizmo's arrow tips in screen space — click nudges +1 along the
+     * axis, Shift+click nudges −1. A miss is a no-op (§32.11: never a
+     * hidden gesture, never a guess).
+     */
+    private void moveGizmoClick(double x, double y, MouseButtonEvent event) {
+        Optional<Selection> bbox = session.toolState().selection().boundingBox();
+        if (bbox.isEmpty()) {
+            setStatus("delta.ui.status.no_selection");
+            return;
+        }
+        boolean shift = (event.modifiers() & Keybind.MOD_SHIFT) != 0;
+        Optional<String> axis = MoveGizmo.hitAxis(Minecraft.getInstance(),
+                bbox.get(), x, y, shift);
+        if (axis.isEmpty()) {
+            return;
+        }
+        String hit = axis.get();
+        long sign = hit.charAt(0) == '-' ? -1L : 1L;
+        long dx = hit.charAt(1) == 'X' ? sign : 0;
+        long dy = hit.charAt(1) == 'Y' ? sign : 0;
+        long dz = hit.charAt(1) == 'Z' ? sign : 0;
+        applyNudge(dx, dy, dz);
+    }
+
+    /**
+     * Translate the whole selection (gizmo clicks, arrow keys — §32.6
+     * move rows). Snap-to-grid snaps the bounding box's min corner to
+     * the 16-block section grid first; one delta moves every box,
+     * keeping the inter-box geometry.
+     */
+    private void applyNudge(long dx, long dy, long dz) {
+        if (dx == 0 && dy == 0 && dz == 0) {
+            return;
+        }
+        SelectionState selection = session.toolState().selection();
+        if (session.toolState().move().snapToGrid()) {
+            Optional<Selection> bbox = selection.boundingBox();
+            if (bbox.isPresent()) {
+                Selection box = bbox.get();
+                MoveSettings move = session.toolState().move();
+                dx += move.snap(box.minX()) - box.minX();
+                dy += move.snap(box.minY()) - box.minY();
+                dz += move.snap(box.minZ()) - box.minZ();
+            }
+        }
+        if (!selection.translate(dx, dy, dz)) {
+            setStatus("delta.ui.status.selection_cap");
+            return;
+        }
+        syncSelectionVisuals();
+        session.hintSuccess();
+    }
+
+    /**
+     * Camera-relative arrow nudge (§32.6 move row): the arrow maps to
+     * a cardinal XZ direction snapped to the camera yaw — UP is
+     * "away, facing-direction". {@code {dx, dz}} or null for other
+     * keys. Y has no key in P0 (the gizmo arrows own it).
+     */
+    private long[] arrowNudge(int key) {
+        int idx;
+        if (key == KEY_UP) {
+            idx = yawCardinal();
+        } else if (key == KEY_RIGHT) {
+            idx = (yawCardinal() + 1) % 4;
+        } else if (key == KEY_DOWN) {
+            idx = (yawCardinal() + 2) % 4;
+        } else if (key == KEY_LEFT) {
+            idx = (yawCardinal() + 3) % 4;
+        } else {
+            return null;
+        }
+        return switch (idx) {
+            case 0 -> new long[] {0, 1}; // +Z
+            case 1 -> new long[] {-1, 0}; // -X
+            case 2 -> new long[] {0, -1}; // -Z
+            default -> new long[] {1, 0}; // +X
+        };
+    }
+
+    /** The camera yaw snapped to the nearest 90° cardinal (0..3). */
+    private static int yawCardinal() {
+        float yaw = Minecraft.getInstance().gameRenderer.getMainCamera().yRot();
+        double normalized = ((yaw % 360) + 360) % 360;
+        return (int) Math.round(normalized / 90.0) % 4;
+    }
+
+    /**
+     * Fold the feedback queue into the UI (#151, §32.12): rejections
+     * push toasts; the newest status event composes into the status
+     * line. Main thread only (render pass) — the queue is thread-safe,
+     * the feed is not.
+     */
+    private void drainFeedback() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || FEED == null) {
+            return;
+        }
+        long now = System.nanoTime();
+        for (FeedbackFeed.Toast toast : FEED.drain(mc.player.getUUID())) {
+            toasts.add(new ToastView(
+                    Component.translatable(toast.messageKey()).getString(),
+                    toast.hintKey() == null ? null
+                            : Component.translatable(toast.hintKey()).getString(),
+                    toast.codeName(), now + TOAST_TTL_NS));
+        }
+        while (toasts.size() > MAX_TOASTS) {
+            toasts.remove(0); // the oldest goes first
+        }
+        FeedbackFeed.Status status = FEED.takeStatus();
+        if (status != null) {
+            setStatusComponent(composeStatus(status));
+        }
+    }
+
+    /**
+     * Compose a feed status into the status line: numbers are
+     * locale-formatted Strings (§22.7 — vanilla renders translatable
+     * arguments with plain toString, the PreviewOverlay HUD precedent);
+     * verb labels resolve through delta.ui.verb.*.
+     */
+    private Component composeStatus(FeedbackFeed.Status status) {
+        List<Object> args = status.args();
+        return switch (status.key()) {
+            case "delta.ui.status.op_accepted", "delta.ui.status.op_done",
+                 "delta.ui.status.undone" ->
+                    Component.translatable(status.key(), translatableArg(args.get(0)),
+                            formatCount((Long) args.get(1)));
+            case "delta.ui.status.command_done" ->
+                    Component.translatable(status.key(), formatCount((Long) args.get(0)));
+            case "delta.ui.status.clipboard_saved" ->
+                    Component.translatable(status.key(), verbLabel(args.get(0)),
+                            formatCount((Long) args.get(1)),
+                            coordinate((Long) args.get(2)),
+                            coordinate((Long) args.get(3)),
+                            coordinate((Long) args.get(4)));
+            case "delta.ui.status.clipboard_empty" ->
+                    Component.translatable(status.key(), verbLabel(args.get(0)));
+            default -> Component.translatable(status.key());
+        };
+    }
+
+    /** A pending verb label key → its translated name (empty → blank). */
+    private static Component translatableArg(Object label) {
+        String key = (String) label;
+        return key.isEmpty() ? Component.literal("") : Component.translatable(key);
+    }
+
+    /** The server's raw clipboard action word → the verb label. */
+    private static Component verbLabel(Object action) {
+        String word = String.valueOf(action);
+        return switch (word) {
+            case "copy", "cut", "paste" ->
+                    Component.translatable("delta.ui.verb." + word);
+            default -> Component.literal(word);
+        };
+    }
+
+    /** A raw coordinate — no grouping: "(1,234, …)" would read wrong. */
+    private static String coordinate(long value) {
+        return String.valueOf(value);
+    }
+
+    /** Locale-formatted count (§22.7; the PreviewOverlay HUD precedent). */
+    private static String formatCount(long count) {
+        String tag = Minecraft.getInstance().getLanguageManager().getSelected();
+        return NumberFormat.getInstance(Locale.forLanguageTag(tag.replace('_', '-')))
+                .format(count);
+    }
+
+    /**
+     * The toast stack (§32.12): rejections as message + hint + code,
+     * stacked top-right below the top bar, TTL'd, oldest dropped.
+     */
+    private void drawToasts(GuiGraphics gui) {
+        if (toasts.isEmpty()) {
+            return;
+        }
+        long now = System.nanoTime();
+        toasts.removeIf(toast -> now > toast.untilNs());
+        if (toasts.isEmpty()) {
+            return;
+        }
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int y = layTopH + s.pad8();
+        for (ToastView toast : toasts) {
+            int textW = font.width(toast.message());
+            int hintW = toast.hint() == null ? 0 : font.width(toast.hint());
+            int codeW = toast.codeName() == null ? 0
+                    : font.width("[" + toast.codeName() + "]");
+            int boxW = Math.max(textW, Math.max(hintW, codeW)) + 2 * s.pad8();
+            int lines = 1 + (toast.hint() == null ? 0 : 1)
+                    + (toast.codeName() == null ? 0 : 1);
+            int boxH = lines * font.lineHeight + 2 * s.pad4();
+            int boxX = width - s.pad8() - boxW;
+            gui.fill(boxX, y, boxX + boxW, y + boxH, withAlpha(c.surface0(), 90));
+            gui.renderOutline(boxX, y, boxW, boxH, c.border());
+            int ty = y + s.pad4();
+            gui.drawString(font, toast.message(), boxX + s.pad8(), ty,
+                    c.textPrimary());
+            ty += font.lineHeight;
+            if (toast.hint() != null) {
+                gui.drawString(font, toast.hint(), boxX + s.pad8(), ty,
+                        c.textSecondary());
+                ty += font.lineHeight;
+            }
+            if (toast.codeName() != null) {
+                gui.drawString(font, "[" + toast.codeName() + "]",
+                        boxX + s.pad8(), ty, c.textDisabled());
+            }
+            y += boxH + s.pad4();
+        }
+    }
+
+    /**
+     * The size readout near the cursor (§32.6:4245 "size is shown near
+     * the cursor") while a first corner is pending: the live
+     * corner-to-cursor box joins the display outlines, and the
+     * dimensions ride beside the mouse. Change-detected — the outline
+     * list is only re-set when the pick moves (L74).
+     */
+    private void drawSelectionReadout(GuiGraphics gui, int mouseX, int mouseY) {
+        SelectionState selection = session.toolState().selection();
+        boolean live = "select".equals(session.activeToolId())
+                && selection.hasFirstCorner()
+                && mouseX >= layRailW && mouseX < layDockX
+                && mouseY >= layTopH && mouseY < layBodyBottom;
+        Optional<BlockPos> hit = live
+                ? CursorPick.pickAtMouse(Minecraft.getInstance(), mouseX, mouseY,
+                        width, height)
+                : Optional.empty();
+        if (hit.isEmpty()) {
+            clearLivePreview();
+            return;
+        }
+        BlockPos p = hit.get();
+        long x1 = selection.firstCornerX();
+        long y1 = selection.firstCornerY();
+        long z1 = selection.firstCornerZ();
+        long x2 = p.getX();
+        long y2 = p.getY();
+        long z2 = p.getZ();
+        if (x1 != livePreviewX1 || y1 != livePreviewY1 || z1 != livePreviewZ1
+                || x2 != livePreviewX2 || y2 != livePreviewY2 || z2 != livePreviewZ2) {
+            livePreviewX1 = x1;
+            livePreviewY1 = y1;
+            livePreviewZ1 = z1;
+            livePreviewX2 = x2;
+            livePreviewY2 = y2;
+            livePreviewZ2 = z2;
+            List<Selection> outlines = new ArrayList<>(selection.boxes());
+            outlines.add(Selection.box(
+                    Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2),
+                    Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2)));
+            PreviewOverlay.session().setDisplayOutlines(outlines);
+        }
+        Component text = Component.translatable("delta.ui.status.selection_size",
+                formatCount(Math.abs(x2 - x1) + 1), formatCount(Math.abs(y2 - y1) + 1),
+                formatCount(Math.abs(z2 - z1) + 1));
+        gui.drawStringWithBackdrop(font, text, mouseX + 12,
+                mouseY - font.lineHeight - 4, theme.colors().textPrimary(),
+                theme.colors().surface0());
+    }
+
+    /** Drop the live corner-preview outline (nothing pending). */
+    private void clearLivePreview() {
+        if (livePreviewX1 != Long.MIN_VALUE) {
+            livePreviewX1 = Long.MIN_VALUE;
+            PreviewOverlay.session().setDisplayOutlines(
+                    session.toolState().selection().boxes());
+        }
+    }
+
     private void selectTool(String toolId) {
         session.setActiveToolId(toolId);
         focus.focus("tool:" + toolId);
+        // Display outlines and the preview op follow the tool (#151).
+        syncSelectionVisuals();
     }
 
     private void toggleRail() {

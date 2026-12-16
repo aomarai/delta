@@ -3,10 +3,10 @@ package com.aomarai.delta.client.dev;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.client.preview.GhostMeshEngine;
 import com.aomarai.delta.client.preview.PreviewCounts;
+import com.aomarai.delta.client.preview.PreviewOp;
 import com.aomarai.delta.client.preview.PreviewOverlay;
 import com.aomarai.delta.client.ui.ToolkitSpikeScreen;
 import com.aomarai.delta.client.ui.shell.EditorShellScreen;
-import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.Selection;
 import java.awt.image.BufferedImage;
 import java.io.File;
@@ -317,7 +317,7 @@ public final class ClientSnapshotHarness {
                 stable = 0;
                 // Cross-run variance attribution: the shooter state and the
                 // seeded box, straight from the session.
-                FillOperation op = PreviewOverlay.session().operation();
+                PreviewOp op = PreviewOverlay.session().operation();
                 LOGGER.info("Delta client smoke: diag shot pos={} yaw={} pitch={} counts={} job={} dayTime={}",
                         mc.player.blockPosition().toShortString(),
                         mc.player.getYRot(), mc.player.getXRot(),

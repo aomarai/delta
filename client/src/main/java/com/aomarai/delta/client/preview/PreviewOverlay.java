@@ -127,6 +127,7 @@ public final class PreviewOverlay {
             lastLevel = level;
             demoSeeded = false; // a new level gets a fresh dev-demo chance
             session.setOperation(null); // per-world state does not cross levels
+            session.setDisplayOutlines(List.of()); // selection display dies with the world
             lastMeshGeneration = -1L;
             meshEngine.cancel(); // in-flight meshes of the old level die here
             meshCache.clear(); // free the old level's meshes (§5.4)
@@ -134,7 +135,7 @@ public final class PreviewOverlay {
         if (session.operation() == null && DEV_PREVIEW_ENABLED && !demoSeeded) {
             seedDevDemoOperation();
         }
-        FillOperation operation = session.operation();
+        PreviewOp operation = session.operation();
         if (operation == null) {
             return;
         }
@@ -147,6 +148,13 @@ public final class PreviewOverlay {
         SelectionOutline outline = session.outline();
         for (int edge = 0; edge < SelectionOutline.edgeCount(); edge++) {
             Gizmos.line(outline.start(edge), outline.end(edge), OUTLINE_COLOR);
+        }
+        // Display-only outlines (selection tool, #151 §32.6): the region
+        // itself, drawn while no operation is committed yet.
+        for (SelectionOutline display : session.displayOutlines()) {
+            for (int edge = 0; edge < SelectionOutline.edgeCount(); edge++) {
+                Gizmos.line(display.start(edge), display.end(edge), OUTLINE_COLOR);
+            }
         }
     }
 
@@ -248,6 +256,7 @@ public final class PreviewOverlay {
     @SubscribeEvent
     static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         session.setOperation(null);
+        session.setDisplayOutlines(List.of());
         lastMeshGeneration = -1L;
         meshEngine.cancel();
         meshCache.clear();
@@ -281,8 +290,8 @@ public final class PreviewOverlay {
         int y = at.getY();
         int z = at.getZ();
         Selection selection = Selection.box(x - 8, y, z - 8, x + 7, y + 3, z + 7);
-        session.setOperation(new FillOperation(
-                BlockDescriptor.of("minecraft:stone"), selection, 0L));
+        session.setOperation(new FillPreviewOp(new FillOperation(
+                BlockDescriptor.of("minecraft:stone"), selection, 0L)));
         demoSeeded = true; // once per level: a rejected demo must not re-seed
     }
 
@@ -305,10 +314,25 @@ public final class PreviewOverlay {
      * (§5.2 steps 3–4; hard rule 3 — only immutable face records cross
      * the handoff).</p>
      */
-    private static void recompute(FillOperation operation) {
+    private static void recompute(PreviewOp operation) {
+        ClientLevel level = Minecraft.getInstance().level;
+        // Interned canonical states: reference equality is the identity
+        // (§20.2 — descriptors resolve to registry-canonical states).
+        PreviewWorldReader<BlockState> reader = PreviewWorldReader.forLevel(level);
+        BiPredicate<BlockState, BlockState> sameState =
+                (current, expected) -> current == expected;
+        Patch patch;
         BlockState target;
         try {
-            target = BlockStateResolver.resolve(operation.target());
+            // §6.5 approximation: replace reads old states through a
+            // client-side reader (unloaded → air descriptor — an air
+            // descriptor never matches a non-air from-mask, so unloaded
+            // regions contribute nothing, never garbage). Fill reads no
+            // old state; the reader is null there (contract).
+            patch = operation.toPatch(operation.kind() == PreviewOp.Kind.CHANGE
+                    ? new ClientOldStateReader(reader)
+                    : null);
+            target = BlockStateResolver.resolve(operation.previewTarget());
         } catch (DeltaException e) {
             DeltaMod.LOGGER.error("Delta preview rejected: code={} reason={}",
                     e.code(), e.getMessage());
@@ -318,13 +342,6 @@ public final class PreviewOverlay {
             meshCache.clear();
             return;
         }
-        ClientLevel level = Minecraft.getInstance().level;
-        Patch patch = operation.toPatch();
-        // Interned canonical states: reference equality is the identity
-        // (§20.2 — descriptors resolve to registry-canonical states).
-        PreviewWorldReader<BlockState> reader = PreviewWorldReader.forLevel(level);
-        BiPredicate<BlockState, BlockState> sameState =
-                (current, expected) -> current == expected;
         session.publishCounts(PreviewCounts.count(patch, reader, target, sameState));
         // §5.2 steps 1–2 + handoff: diff/cull on the client thread, the
         // immutable face snapshot goes to the mesh worker (§hard rule 3).
@@ -335,8 +352,14 @@ public final class PreviewOverlay {
         List<GhostFace> faces = target.is(Blocks.AIR)
                 ? List.of()
                 : GhostDiff.visibleFaces(patch, reader, target, sameState);
-        lastMeshGeneration = meshEngine.submit(faces, meshBudget(),
-                DeltaClientConfig.GHOST_TINT.getAsInt(),
+        // Per-kind tint (§26.2; #151): change previews carry a
+        // hue-and-luminance-distinct tint so fill and replace stay
+        // separable under color-vision deficiency; pattern mode remains
+        // the non-color mechanism (#142).
+        int tint = operation.kind() == PreviewOp.Kind.CHANGE
+                ? DeltaClientConfig.GHOST_TINT_CHANGE.getAsInt()
+                : DeltaClientConfig.GHOST_TINT.getAsInt();
+        lastMeshGeneration = meshEngine.submit(faces, meshBudget(), tint,
                 DeltaClientConfig.PATTERN_MODE.getAsInt());
     }
 
