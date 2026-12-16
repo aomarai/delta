@@ -1,4 +1,4 @@
-# UI shell, P0 tools, job lifecycle and keybind editor (#149, #151, #152, #162)
+# UI shell, P0 tools, job lifecycle, keybind editor and command palette (#149, #151, #152, #162, #163)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
@@ -80,7 +80,7 @@ classpath; `Ctrl` means `MOD_CONTROL_OR_COMMAND`, i.e. Cmd on macOS):
 | `ui.delete` | Del | real — air-fill over the selection (C2S op path) |
 | `ui.deselect` | Ctrl/Cmd+D | real — clears boxes + pending gesture |
 | `ui.confirm` | Enter | status — the large-edit confirmation is threshold-gated on the commit paths (#152), Enter itself stays a status |
-| `ui.palette` | Ctrl/Cmd+K | real — focuses the palette panel's search field |
+| `ui.palette` | Ctrl/Cmd+K | real — opens the command palette (#163 UI3b) |
 
 Every bind is real infrastructure from day one: registered in the router,
 remappable (overrides-only storage, `KeybindCodec` v1), conflict-checked
@@ -159,6 +159,40 @@ set BEFORE the router runs (F favorites the selected palette row, Enter
 confirms a dropdown); the focused palette search field eats every key
 (the same contract as the rail search — a letter that is also a tool
 bind must type, never switch tools).
+
+### Command palette (#163 UI3b, §32.2 :4020-4022, §32.3 :4500)
+
+Ctrl/Cmd+K opens the modal "search anything" overlay on top of the
+shell — §32.2: the palette "connects the two" input modes, and §32.3
+lists it among the shell's modals. The index is built once per open
+from the LIVE tables: the 18 keybind actions (tool descriptions +
+current shortcut displays — §32.9 item 7 "the command palette reveals
+them as people search", remaps included) plus every menu row the
+router accepts that is not already an entry (settings, layout
+export/import/reset, theme, HUD, motion, rail, the four presets,
+about, keybinds) — 32 entries. Skips: separators, disabled rows
+(§32.5) and ids whose activation duplicates a keybind action's route.
+
+- **Pure model** `client/ui/command/CommandPaletteModel` (zero MC
+  imports, unit-tested): labels/descriptions/shortcuts resolve to
+  strings at index build (L74 — the draw path allocates no
+  Components); ranking is label prefix > label substring >
+  description prefix > description substring > id substring, stable
+  within a tier; results cache until the query changes.
+- **Keyboard-first**: arrows walk the selection (wrapping both ends,
+  §32.13), Enter or a row click RUNS the entry through `handleAction`,
+  Backspace edits the query, the wheel pans the list, Escape closes the
+  palette before any layer beneath it (§32.6 — it draws topmost, last
+  modal opened wins). Rows are `rowHeight` (24 = `controlMin`, §32.13
+  hit targets) and the row window is HEIGHT-DRIVEN (#172 lesson
+  applied up front — the box fits by construction at every window
+  size).
+- **No results** (§32.9 item 3): the state names the query
+  ("No matches for …") and the purpose footer carries the keyboard
+  hint when the selection has no description to show.
+- The bind itself stays remappable in the keybind editor (its row
+  now reads "Command palette"); focusing the block palette's search
+  field remains reachable by click/Tab.
 
 ## P0 tools (§32.6, §32.7)
 
@@ -418,8 +452,8 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   §32.4 lists resize/collapse as dock capabilities ("docked, tabbed,
   floated, collapsed and resized"); the P0 answer to small fixed panel
   bodies is the scrollable column above. No milestone committed.
-- Quick menu (#164) and command palette chrome beyond the panel
-  (#163) — UI3. The keybind editor (remap UI) landed in #162.
+- Quick menu (#164) — UI3. The command palette landed in #163; the
+  keybind editor (remap UI) landed in #162.
 - Brush (caption row only), ruler (gated), blueprints/layers/heightmap
   panel bodies (stubs) — UI3/UI5. The jobs panel body landed in #152.
 - Weighted palettes, palette drag-reorder, convert-to-shape, mask
@@ -488,5 +522,14 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   against the mapped jar's vanilla `Options` bytecode — keyQuickActions
   G=71, keyLoadHotbarActivator X=88, keySwapOffhand F=70, keyRight
   D=68); the shell lane proof stays `UI SHELL OK`.
+- UI3b (#163): `CommandPaletteModel` (ranking tiers + stability,
+  case-insensitivity, selection walking, reset-on-search, entry
+  validation) (+14), client 442, total 879, 0 failures. The palette
+  overlay is capture-verified in the SHELL lane (seeded searched state
+  over the UI4 surfaces); spike sha unchanged. The palette capture also
+  caught a pre-existing `shortcutDisplay` rendering bug — a redundant
+  `"+"` concatenation rendered `Ctrl++K` / `+Del` in menu dropdowns,
+  hover tooltips and the palette (the keybind editor's bind column was
+  already correct); fixed in the same PR.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

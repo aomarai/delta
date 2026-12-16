@@ -10,6 +10,7 @@ import com.aomarai.delta.client.edit.OpSender;
 import com.aomarai.delta.client.preview.FillPreviewOp;
 import com.aomarai.delta.client.preview.PreviewOverlay;
 import com.aomarai.delta.client.preview.ReplacePreviewOp;
+import com.aomarai.delta.client.ui.command.CommandPaletteModel;
 import com.aomarai.delta.client.ui.dock.DockNode;
 import com.aomarai.delta.client.ui.dock.DockRenderer;
 import com.aomarai.delta.client.ui.dev.ShellKeybinds;
@@ -49,11 +50,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.text.NumberFormat;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
@@ -225,6 +228,43 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int KB_EDITOR_W = 460;
     private static final int KB_VISIBLE_ROWS = 8;
     private static final int KB_SEARCH_MAX = 32;
+
+    private static final int CP_PALETTE_W = 460;
+    private static final int CP_VISIBLE_ROWS = 7;
+    private static final int CP_SEARCH_MAX = 32;
+
+    // Command palette (#163 UI3b, §32.2 :4020-4022, §32.3 :4500): the
+    // modal "search anything" surface over the shell. The model is pure
+    // (CommandPaletteModel — ranking + selection); this layer resolves
+    // labels/descriptions/shortcut displays at index build (L74: the
+    // draw path allocates no Components) and routes activation through
+    // handleAction.
+    private boolean commandPaletteOpen;
+    private CommandPaletteModel cpModel;
+    private final StringBuilder cpQuery = new StringBuilder();
+    private int cpScroll;
+    /** The selection the last draw pulled into the window (pan gate). */
+    private int cpLastSel = -1;
+    /** The drawn row-window size (the wheel pans within it). */
+    private int cpVisible = CP_VISIBLE_ROWS;
+    private int cpBoxX;
+    private int cpBoxY;
+    private int cpBoxW;
+    private int cpBoxH;
+    private int cpCloseX;
+    private int cpCloseY;
+    private final List<CpRow> cpRows = new ArrayList<>();
+
+    private record CpRow(int x, int y, int w, int h, int index) {}
+
+    /**
+     * Menu rows the palette index skips: their activation is already an
+     * index entry — exit routes to the toggle-editor keybind action, the
+     * op rows to the tool-select keybind actions — so a second entry
+     * would duplicate the same route.
+     */
+    private static final Set<String> CP_MENU_SKIP = Set.of(
+            "ui.exit_editor", "ui.op.fill", "ui.op.replace", "ui.op.move");
 
     // ADR-24 flight grant/restore.
     private boolean flightGranted;
@@ -582,6 +622,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         drawChip(gui);
         drawToasts(gui);
         drawConfirmDialog(gui, w, h);
+        if (commandPaletteOpen) {
+            drawCommandPalette(gui, w, h); // topmost: last modal opened
+        }
         drawSelectionReadout(gui, mouseX, mouseY);
         profiler.endPanel();
         profiler.endFrame(frameStart);
@@ -1075,6 +1118,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         kbStop = 0;
         kbScroll = 0;
         openMenu = -1;
+        commandPaletteOpen = false; // one modal at a time (#163)
         keybindEditorOpen = true;
     }
 
@@ -1287,6 +1331,232 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 .getString();
     }
 
+    // ------------------------------------------------------------------
+    // Command palette (#163 UI3b, §32.2 :4020-4022, §32.3 :4500)
+    // ------------------------------------------------------------------
+
+    /**
+     * Open the palette: build the index ONCE per open — labels, tool
+     * descriptions and LIVE shortcut displays resolve here, so the draw
+     * path stays allocation-free (L74) — and take the modal. The
+     * keybind editor and settings close: one modal at a time (§32.3
+     * layering; the palette draws topmost).
+     */
+    private void openCommandPalette() {
+        panelContent.dismissPopups(); // the modal owns the screen (#152 precedent)
+        keybindEditorOpen = false;
+        settingsOpen = false;
+        openMenu = -1;
+        commandPaletteOpen = true;
+        cpQuery.setLength(0);
+        cpScroll = 0;
+        cpLastSel = -1;
+        cpModel = new CommandPaletteModel(buildCommandEntries());
+    }
+
+    /**
+     * The index (§32.2 "everything frequent"): the keybind actions —
+     * with their tool descriptions and live shortcut displays (§32.9
+     * item 7 "the command palette reveals them as people search") —
+     * then every menu row the router accepts that is not already an
+     * entry. Skips: separators, disabled rows (§32.5 — the cheat sheet
+     * and the ruler) and ids whose activation duplicates a keybind
+     * action's route ({@link #CP_MENU_SKIP}).
+     */
+    private List<CommandPaletteModel.Entry> buildCommandEntries() {
+        List<CommandPaletteModel.Entry> out = new ArrayList<>();
+        for (String action : DefaultKeybinds.actions()) {
+            ShellTools.ToolDef tool = ShellTools.byShortcutAction(action);
+            out.add(new CommandPaletteModel.Entry(action, labelOf(action),
+                    tool == null ? null
+                            : Component.translatable(tool.descriptionKey())
+                                    .getString(),
+                    shortcutDisplay(action)));
+        }
+        Set<String> seen = new HashSet<>(DefaultKeybinds.actions());
+        seen.addAll(CP_MENU_SKIP);
+        for (MenuModel.Menu menu : menus) {
+            for (MenuModel.Section section : menu.sections()) {
+                for (MenuModel.Item item : section.items()) {
+                    if (item.isSeparator() || !item.enabled()
+                            || item.actionId() == null
+                            || !seen.add(item.actionId())) {
+                        continue;
+                    }
+                    out.add(new CommandPaletteModel.Entry(item.actionId(),
+                            Component.translatable(item.labelKey()).getString(),
+                            null, null));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Run the selected entry: the palette closes, the action routes. */
+    private void activateCommandPalette() {
+        CommandPaletteModel.Entry entry =
+                cpModel == null ? null : cpModel.selected();
+        closeCommandPalette();
+        if (entry != null) {
+            handleAction(entry.id());
+        }
+    }
+
+    private void closeCommandPalette() {
+        commandPaletteOpen = false;
+        cpModel = null;
+    }
+
+    private void handleCommandPaletteClick(MouseButtonEvent event) {
+        double x = event.x();
+        double y = event.y();
+        if (x < cpBoxX || x >= cpBoxX + cpBoxW || y < cpBoxY
+                || y >= cpBoxY + cpBoxH) {
+            closeCommandPalette(); // outside the box closes (#162 precedent)
+            return;
+        }
+        if (x >= cpCloseX && x < cpCloseX + font.width("x") && y >= cpCloseY
+                && y < cpCloseY + font.lineHeight) {
+            closeCommandPalette();
+            return;
+        }
+        for (CpRow row : cpRows) {
+            if (x >= row.x() && x < row.x() + row.w() && y >= row.y()
+                    && y < row.y() + row.h()) {
+                if (cpModel != null) {
+                    cpModel.setSelection(row.index());
+                }
+                activateCommandPalette(); // a click RUNS the entry
+                return;
+            }
+        }
+        // Search-line and footer clicks change nothing — the query is
+        // edited by typing (§32.15 text priority), never by focus.
+    }
+
+    private boolean handleCommandPaletteKey(KeyEvent event) {
+        CommandPaletteModel model = cpModel;
+        if (model == null) {
+            closeCommandPalette();
+            return true;
+        }
+        int key = event.key();
+        if (key == KEY_UP || key == KEY_DOWN) {
+            model.moveSelection(key == KEY_UP ? -1 : 1);
+            return true; // the draw pulls the selection into the window
+        }
+        if (key == KEY_ENTER) {
+            activateCommandPalette();
+            return true;
+        }
+        if (key == KEY_BACKSPACE && cpQuery.length() > 0) {
+            cpQuery.deleteCharAt(cpQuery.length() - 1);
+            model.setSearch(cpQuery.toString());
+            cpScroll = 0;
+        }
+        return true; // the modal consumes everything else
+    }
+
+    private void drawCommandPalette(GuiGraphics gui, int w, int h) {
+        cpRows.clear();
+        CommandPaletteModel model = cpModel;
+        if (model == null) {
+            closeCommandPalette();
+            return;
+        }
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int rowH = s.rowHeight();
+        int lineH = font.lineHeight;
+        List<CommandPaletteModel.Entry> rows = model.results();
+        int sw = Math.min(CP_PALETTE_W, w - 2 * s.pad16());
+        // HEIGHT-DRIVEN window (#172 lesson applied up front): the
+        // chrome is fixed, the rows fit what is left — the box never
+        // clamps and the footer never overlaps a row.
+        int chrome = s.pad8() + lineH + s.pad4() // title
+                + lineH + s.pad4() // search / info slot
+                + s.pad4() // list gap
+                + lineH + s.pad8(); // purpose footer
+        int heightFit = clamp((h - layTopH - 2 * s.pad8() - chrome) / rowH, 1,
+                CP_VISIBLE_ROWS);
+        int visible = Math.min(heightFit, Math.max(rows.size(), 1));
+        int sh = chrome + visible * rowH; // fits by construction
+        int sx = (w - sw) / 2;
+        int sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
+        cpBoxX = sx;
+        cpBoxY = sy;
+        cpBoxW = sw;
+        cpBoxH = sh;
+        cpVisible = visible;
+        gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
+        gui.renderOutline(sx, sy, sw, sh, c.border());
+        gui.drawString(font,
+                Component.translatable("delta.ui.palette.title").getString(),
+                sx + s.pad8(), sy + s.pad8(), c.textPrimary());
+        cpCloseX = sx + sw - s.pad8() - font.width("x");
+        cpCloseY = sy + s.pad8();
+        gui.drawString(font, "x", cpCloseX, cpCloseY, c.textSecondary());
+        int y = sy + s.pad8() + lineH + s.pad4();
+        gui.drawString(font, Component.translatable("delta.ui.palette.search")
+                .getString() + ": " + cpQuery + "|", sx + s.pad8(), y,
+                c.textPrimary());
+        // Info slot: matches / index size — the palette counts what it
+        // found, the way the keybind editor counts its rows.
+        String info = rows.size() + "/" + model.all().size();
+        gui.drawString(font, info, sx + sw - s.pad8() - font.width(info), y,
+                c.textDisabled());
+        y += lineH + s.pad4();
+        // Pull the selection into the window WHEN IT MOVES; wheel panning
+        // persists until the next selection change (the cpLastSel gate).
+        int sel = model.selection();
+        if (sel != cpLastSel) {
+            cpLastSel = sel;
+            if (!rows.isEmpty()) {
+                if (sel < cpScroll) {
+                    cpScroll = sel;
+                } else if (sel >= cpScroll + visible) {
+                    cpScroll = sel - visible + 1;
+                }
+            }
+        }
+        cpScroll = clamp(cpScroll, 0, Math.max(0, rows.size() - visible));
+        for (int i = cpScroll; i < rows.size() && i < cpScroll + visible; i++) {
+            CommandPaletteModel.Entry e = rows.get(i);
+            int ry = y + (i - cpScroll) * rowH;
+            boolean focused = sel == i;
+            if (focused) {
+                gui.fill(sx + 2, ry, sx + sw - 2, ry + rowH, c.surface1());
+            }
+            gui.drawString(font, e.label(), sx + s.pad8(),
+                    ry + (rowH - lineH) / 2,
+                    focused ? c.textPrimary() : c.textSecondary());
+            if (e.shortcut() != null) {
+                int scW = font.width(e.shortcut());
+                gui.drawString(font, e.shortcut(),
+                        sx + sw - s.pad8() - scW, ry + (rowH - lineH) / 2,
+                        c.textDisabled());
+            }
+            cpRows.add(new CpRow(sx, ry, sw, rowH, i));
+            if (focused) {
+                gui.renderOutline(sx + 1, ry, sw - 2, rowH, c.focus());
+            }
+        }
+        if (rows.isEmpty()) {
+            // §32.9 item 3: a no-results state WITH the next action.
+            gui.drawString(font, Component.translatable(
+                    "delta.ui.palette.no_matches", cpQuery).getString(),
+                    sx + s.pad8(), y + (rowH - lineH) / 2, c.textDisabled());
+        }
+        // Purpose footer (§32.9 item 7): the selected entry's
+        // description; the keyboard hint when there is nothing to say.
+        CommandPaletteModel.Entry selected = model.selected();
+        String footer = selected == null || selected.description() == null
+                ? Component.translatable("delta.ui.palette.hint").getString()
+                : selected.description();
+        gui.drawString(font, footer, sx + s.pad8(),
+                sy + sh - s.pad8() - lineH, c.textSecondary());
+    }
+
     private void drawStatus(GuiGraphics gui) {
         if (statusComponent == null || System.nanoTime() > statusUntilNs) {
             return;
@@ -1493,8 +1763,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * Jobs board with one row per state shape, feeds the progress chip
      * through the REAL feedback queue (accepted + progress for a fourth
      * row), opens the Jobs floater and the confirm dialog in its
-     * measured-stats state — the UI4 surfaces in one deterministic
-     * frame. The shipping input path never reaches this; only
+     * measured-stats state, and opens the command palette over the top
+     * (#163 UI3b) with a searched query — the UI4 surfaces AND the
+     * palette overlay in one deterministic frame. The shipping input
+     * path never reaches this; only
      * {@code ClientSnapshotHarness} (env-gated) calls it.
      */
     public void seedUi4CaptureState() {
@@ -1541,6 +1813,14 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         confirmEstimate = new DeltaFeedback.EditEstimate(-1L, 12_480_000L, 3_072,
                 12, 3, 1_048_576L, 24_000L, List.of());
         confirmEstimateFailed = false;
+        // The command palette overlay (#163 UI3b): topmost modal over
+        // the UI4 surfaces, searched — the shell lane proves the
+        // composition (the confirm dialog draws beneath it). The query
+        // matches nearly the whole index, so the row window draws at
+        // its height-driven ceiling (CP_VISIBLE_ROWS).
+        openCommandPalette();
+        cpQuery.append("e");
+        cpModel.setSearch("e");
     }
 
     private static int withAlpha(int argb, int percent) {
@@ -1556,7 +1836,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private String shortcutDisplay(String token) {
         if (token.startsWith("ui.")) {
             Keybind bind = DefaultKeybinds.effective(token, config.keybindOverrides());
-            return modifierPrefix(bind.modifier()) + "+" + keyName(bind.keyCode());
+            // modifierPrefix already carries the trailing "+" — the
+            // editor's bind column (:1223) formats the same way; a
+            // second "+" here rendered "Ctrl++K" / "+Del" (the palette
+            // capture caught it, #163).
+            return modifierPrefix(bind.modifier()) + keyName(bind.keyCode());
         }
         return token;
     }
@@ -1620,6 +1904,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         double x = event.x();
         double y = event.y();
         moved = false;
+        // The command palette is the topmost modal (#163): it consumes
+        // every press, and a press outside its box closes it.
+        if (commandPaletteOpen) {
+            handleCommandPaletteClick(event);
+            return true;
+        }
         // The keybind editor is modal (#162): it consumes every press.
         if (keybindEditorOpen) {
             handleKeybindEditorClick(x, y, event);
@@ -1884,6 +2174,15 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (!initialized) {
             return false;
         }
+        // The palette's list pans under its own modal (#163).
+        if (commandPaletteOpen) {
+            if (cpModel != null) {
+                List<CommandPaletteModel.Entry> rows = cpModel.results();
+                cpScroll = clamp(cpScroll + (int) -scrollY, 0,
+                        Math.max(0, rows.size() - cpVisible));
+            }
+            return true;
+        }
         // The keybind editor's list scrolls under its own modal (#162).
         if (keybindEditorOpen) {
             if (kbModel != null) {
@@ -1907,9 +2206,15 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int key = event.key();
         if (key == KEY_ESCAPE) {
             // §32.6: Escape cancels layers, NEVER closes the editor.
-            // The modal confirm dialog's ESC cancels the dialog first
-            // (§31.14); then the panel layer's ESC (open popups, palette
-            // search focus) — it owns those semantics (§32.13).
+            // The command palette draws topmost (#163), so its ESC goes
+            // first; then the modal confirm dialog's ESC cancels the
+            // dialog (§31.14); then the panel layer's ESC (open popups,
+            // palette search focus) — it owns those semantics
+            // (§32.13).
+            if (commandPaletteOpen) {
+                closeCommandPalette();
+                return true;
+            }
             if (pendingConfirm != null) {
                 closeConfirmDialog();
                 return true;
@@ -1950,6 +2255,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         if (keybindEditorOpen) {
             return handleKeybindEditorKey(event);
+        }
+        if (commandPaletteOpen) {
+            return handleCommandPaletteKey(event);
         }
         if (searchFocused) {
             // §32.15 text priority: the focused field eats the keys.
@@ -2005,6 +2313,20 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 if (!s.isEmpty() && !s.chars().anyMatch(ch -> ch < 32 || ch == 127)) {
                     kbSearch.append(s);
                     kbScroll = 0;
+                }
+            }
+            return true;
+        }
+        if (commandPaletteOpen) {
+            // Typing lands in the palette's query field only (#163).
+            if (cpQuery.length() < CP_SEARCH_MAX) {
+                String s = event.codepointAsString();
+                if (!s.isEmpty() && !s.chars().anyMatch(ch -> ch < 32 || ch == 127)) {
+                    cpQuery.append(s);
+                    if (cpModel != null) {
+                        cpModel.setSearch(cpQuery.toString());
+                    }
+                    cpScroll = 0;
                 }
             }
             return true;
@@ -2076,10 +2398,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             case "ui.import_layout" -> importLayout();
             case "ui.about" -> setStatus("delta.ui.status.about");
             // #151: undo/clipboard/paste/delete carry real behavior
-            // (command channel + C2S op path); the palette bind focuses
-            // the panel layer's search field. Redo stays pending until
-            // M9 (§22.2), confirm until the UI4 large-edit dialog —
-            // feedback, never silence.
+            // (command channel + C2S op path); the palette bind opens
+            // the command palette (#163 UI3b — it used to focus the
+            // panel layer's search field, still reachable by click/Tab).
+            // Redo stays pending until M9 (§22.2), confirm until the
+            // UI4 large-edit dialog — feedback, never silence.
             case DefaultKeybinds.UNDO -> undoSelection();
             case DefaultKeybinds.REDO -> setStatus("delta.ui.status.redo_pending");
             case DefaultKeybinds.COPY -> clipboardCommand(true);
@@ -2088,7 +2411,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             case DefaultKeybinds.DELETE -> deleteSelection();
             case DefaultKeybinds.DESELECT -> deselectAll();
             case DefaultKeybinds.CONFIRM -> setStatus("delta.ui.status.confirm");
-            case DefaultKeybinds.PALETTE -> panelContent.focusSearch();
+            case DefaultKeybinds.PALETTE -> openCommandPalette();
             case "ui.op.fill" -> selectTool("fill");
             case "ui.op.replace" -> selectTool("replace");
             case "ui.op.move" -> selectTool("move");

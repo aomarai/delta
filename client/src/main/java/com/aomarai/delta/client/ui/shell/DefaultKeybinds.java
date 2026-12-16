@@ -13,11 +13,11 @@ import java.util.Map;
  * bindings; the keybind EDITOR (remap UI) is UI3 — UI1 ships the table,
  * the remap storage ({@link KeybindCodec}) and conflict detection.
  *
- * <p>Wiring status in UI1 (#149): every action below is registered by
- * the shell layer; the clipboard/history/palette actions resolve to
- * hint-bar feedback until their consuming feature lands (UI2 tools,
- * UI3 palette) — the binds themselves are real (remappable,
- * conflict-checked, context-scoped) from day one.
+ * <p>Wiring status: every action below is registered by the shell
+ * layer; the undo/clipboard actions resolve to real behavior (UI2
+ * #151 — redo stays a status until M9, §22.2) and the palette action
+ * opens the command palette (#163 UI3b) — the binds themselves are
+ * real (remappable, conflict-checked, context-scoped) from day one.
  */
 public final class DefaultKeybinds {
 
