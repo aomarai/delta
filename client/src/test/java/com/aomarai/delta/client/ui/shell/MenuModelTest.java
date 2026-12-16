@@ -54,12 +54,24 @@ class MenuModelTest {
     @Test
     void unlandedFeaturesAreDisabledWithMilestoneReasons() {
         List<MenuModel.Menu> menus = MenuModel.standardMenus(MenuModel.ShellFacts.none());
-        MenuModel.Item fill = MenuModel.find(menus, "ui.op.fill").orElseThrow();
-        assertFalse(fill.enabled());
-        assertEquals(MenuModel.UNAVAILABLE_UI2, fill.disabledReasonKey());
+        // The ruler is the only Operations row still deferred (#151 scope).
+        MenuModel.Item ruler = MenuModel.find(menus, "ui.op.ruler").orElseThrow();
+        assertFalse(ruler.enabled());
+        assertEquals(MenuModel.UNAVAILABLE_UI2, ruler.disabledReasonKey());
         MenuModel.Item keybinds = MenuModel.find(menus, "ui.keybinds").orElseThrow();
         assertFalse(keybinds.enabled());
         assertEquals(MenuModel.UNAVAILABLE_UI3, keybinds.disabledReasonKey());
+    }
+
+    @Test
+    void landedOperationsRowsAreEnabled() {
+        // UI2 (#151) landed fill/replace/move — the rows are actionable.
+        List<MenuModel.Menu> menus = MenuModel.standardMenus(MenuModel.ShellFacts.none());
+        for (String action : List.of("ui.op.fill", "ui.op.replace", "ui.op.move")) {
+            MenuModel.Item item = MenuModel.find(menus, action).orElseThrow();
+            assertTrue(item.enabled(), item.toString());
+            assertNull(item.disabledReasonKey());
+        }
     }
 
     @Test
@@ -73,10 +85,10 @@ class MenuModelTest {
         assertFalse(fill.enabled());
         assertEquals("delta.op_rejected.permission", fill.disabledReasonKey());
         // Sibling rows keep their default deferral reason.
-        MenuModel.Item move =
-                MenuModel.find(MenuModel.standardMenus(facts), "ui.op.move")
+        MenuModel.Item ruler =
+                MenuModel.find(MenuModel.standardMenus(facts), "ui.op.ruler")
                         .orElseThrow();
-        assertEquals(MenuModel.UNAVAILABLE_UI2, move.disabledReasonKey());
+        assertEquals(MenuModel.UNAVAILABLE_UI2, ruler.disabledReasonKey());
     }
 
     @Test

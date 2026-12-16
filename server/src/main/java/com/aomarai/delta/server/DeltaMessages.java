@@ -1,6 +1,7 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.core.ErrorCode;
+import com.aomarai.delta.network.OpFeedbackKeys;
 import java.text.NumberFormat;
 import java.util.Locale;
 import net.minecraft.server.level.ServerPlayer;
@@ -43,19 +44,23 @@ public final class DeltaMessages {
      */
     public static final String ORIENTATION_WARNING_KEY = "delta.op_warning.orientation_unsupported";
 
-    /** Translation key for a rejection code's player-facing message. */
+    /**
+     * Translation key for a rejection code's player-facing message —
+     * delegates to {@link OpFeedbackKeys} (#151): the client UI derives
+     * the same keys from the shared single source (§22.7 CL-10, no
+     * drift; identical output).
+     */
     public static String messageKey(ErrorCode code) {
-        return "delta.op_rejected." + code.name().toLowerCase(Locale.ROOT);
+        return OpFeedbackKeys.messageKey(code);
     }
 
     /**
-     * Translation key for a rejection code's hint, or {@code null} when the
-     * code has none (currently only {@link ErrorCode#E_MALFORMED}).
+     * Translation key for a rejection code's hint, or {@code null} when
+     * the code has none (currently only {@link ErrorCode#E_MALFORMED}) —
+     * delegates to {@link OpFeedbackKeys} (#151).
      */
     public static String hintKey(ErrorCode code) {
-        return code == ErrorCode.E_MALFORMED
-                ? null
-                : "delta.op_hint." + code.name().toLowerCase(Locale.ROOT);
+        return OpFeedbackKeys.hintKey(code);
     }
 
     /**

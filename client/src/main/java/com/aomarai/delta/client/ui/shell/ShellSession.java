@@ -1,6 +1,7 @@
 package com.aomarai.delta.client.ui.shell;
 
 import com.aomarai.delta.client.ui.dock.DockNode;
+import com.aomarai.delta.client.ui.tool.ToolState;
 import java.util.List;
 
 /**
@@ -15,7 +16,9 @@ import java.util.List;
  * floaters, overrides) lives in {@link ShellConfig}; this class holds
  * the live editing state derived from it plus the volatile session
  * facts (mode, active tool, axis lock, held modifiers, gesture
- * state, hint fade, last action).
+ * state, hint fade, last action) and the tool state (#151: selection
+ * region, per-tool settings, own-session history — §32.3 preserves it
+ * across mode exits like everything else here).
  */
 public final class ShellSession {
 
@@ -31,6 +34,7 @@ public final class ShellSession {
     private DockNode dockRoot;
     private List<FloatingWindow> floaters;
     private String preset;
+    private final ToolState toolState = new ToolState();
     private final HintBar.Fade hintFade = new HintBar.Fade();
     private String lastAction;
 
@@ -39,6 +43,15 @@ public final class ShellSession {
         this.dockRoot = config.dockRoot();
         this.floaters = config.floaters();
         this.preset = config.preset();
+    }
+
+    /**
+     * The tool state (#151): selection region, per-tool settings and the
+     * own-session history. Lives here so mode exit preserves it (§32.3);
+     * never persisted to disk (ShellConfig owns persistence).
+     */
+    public ToolState toolState() {
+        return toolState;
     }
 
     public EditorMode mode() {

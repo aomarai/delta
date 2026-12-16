@@ -1,0 +1,261 @@
+package com.aomarai.delta.client.ui.panels;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.aomarai.delta.client.ui.palette.PaletteEntry;
+import com.aomarai.delta.client.ui.shell.LayoutPresets;
+import com.aomarai.delta.client.ui.tool.OwnHistory;
+import com.aomarai.delta.client.ui.tool.ReplaceSettings;
+import com.aomarai.delta.client.ui.tool.SelectionState;
+import com.aomarai.delta.client.ui.tool.ToolState;
+import com.aomarai.delta.core.BlockDescriptor;
+import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.Selection;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The pure composition half of the panel content layer (#151 UI2):
+ * title-key mapping over the full §32.4 panel-id registry, tool_settings
+ * row composition per tool, selection/history row composition, the paste
+ * settings ↔ dropdown-option index mapping in both directions, and the
+ * locale-independent coordinate formatting. No Minecraft bootstrap.
+ */
+class PanelRowsTest {
+
+    private static final BlockDescriptor STONE =
+            BlockDescriptor.of("minecraft:stone");
+    private static final BlockDescriptor DIRT =
+            BlockDescriptor.of("minecraft:dirt");
+
+    // --- title-key mapping (all 8 registered panel ids) ---
+
+    @Test
+    void titleKeysCoverTheRealPanelsAndStubOutTheRest() {
+        assertEquals(PanelRows.KEY_TITLE_TOOL_SETTINGS,
+                PanelRows.titleKey(LayoutPresets.PANEL_TOOL_SETTINGS));
+        assertEquals(PanelRows.KEY_TITLE_BLOCK_PALETTE,
+                PanelRows.titleKey(LayoutPresets.PANEL_BLOCK_PALETTE));
+        assertEquals(PanelRows.KEY_TITLE_SELECTION_INFO,
+                PanelRows.titleKey(LayoutPresets.PANEL_SELECTION_INFO));
+        assertEquals(PanelRows.KEY_TITLE_HISTORY,
+                PanelRows.titleKey(LayoutPresets.PANEL_HISTORY));
+        // The stub panels keep the renderer's "panel:<id>" title.
+        assertNull(PanelRows.titleKey(LayoutPresets.PANEL_JOBS));
+        assertNull(PanelRows.titleKey(LayoutPresets.PANEL_BLUEPRINTS));
+        assertNull(PanelRows.titleKey(LayoutPresets.PANEL_LAYERS));
+        assertNull(PanelRows.titleKey(LayoutPresets.PANEL_HEIGHTMAP));
+        assertNull(PanelRows.titleKey("something_else"));
+        assertNull(PanelRows.titleKey(null));
+    }
+
+    // --- tool_settings row composition per tool id ---
+
+    @Test
+    void selectRowsComposeCountVolumeAndLegend() {
+        ToolState ts = new ToolState();
+        assertTrue(ts.selection().addBox(Selection.box(0, 0, 0, 1, 1, 1)));
+        assertTrue(ts.selection().addBox(Selection.box(10, 10, 10, 11, 11, 11)));
+        List<PanelRows.PanelRow> rows = PanelRows.toolSettingsRows("select", ts);
+        assertEquals(5, rows.size());
+        assertEquals(PanelRows.KEY_BOX_COUNT, rows.get(0).key());
+        assertEquals(List.of(2), rows.get(0).args());
+        assertEquals(PanelRows.KEY_VOLUME, rows.get(1).key());
+        assertEquals(List.of(16L), rows.get(1).args()); // 8 + 8
+        assertEquals(PanelRows.KEY_LEGEND_ADD, rows.get(2).key());
+        assertEquals(PanelRows.KEY_LEGEND_SUBTRACT, rows.get(3).key());
+        assertEquals(PanelRows.KEY_LEGEND_INTERSECT, rows.get(4).key());
+        assertTrue(rows.get(2).caption());
+        assertFalse(rows.get(0).caption());
+    }
+
+    @Test
+    void fillRowsShowTheTargetNameOrTheNoneCaption() {
+        ToolState ts = new ToolState();
+        List<PanelRows.PanelRow> unset = PanelRows.toolSettingsRows("fill", ts);
+        assertEquals(1, unset.size());
+        assertEquals(PanelRows.KEY_NONE, unset.get(0).key());
+        assertTrue(unset.get(0).caption());
+
+        ts.selectFillTarget(STONE);
+        List<PanelRows.PanelRow> set = PanelRows.toolSettingsRows("fill", ts);
+        assertEquals(PanelRows.KEY_FILL_TARGET, set.get(0).key());
+        assertEquals(List.of("minecraft:stone"), set.get(0).args());
+    }
+
+    @Test
+    void replaceRowsShowBothSlotsOrBothNone() {
+        ToolState ts = new ToolState();
+        List<PanelRows.PanelRow> unset = PanelRows.toolSettingsRows("replace", ts);
+        assertEquals(2, unset.size());
+        assertEquals(PanelRows.KEY_NONE, unset.get(0).key());
+        assertEquals(PanelRows.KEY_NONE, unset.get(1).key());
+
+        ts.setReplace(new ReplaceSettings(STONE, DIRT));
+        List<PanelRows.PanelRow> set = PanelRows.toolSettingsRows("replace", ts);
+        assertEquals(PanelRows.KEY_REPLACE_FROM, set.get(0).key());
+        assertEquals(List.of("minecraft:stone"), set.get(0).args());
+        assertEquals(PanelRows.KEY_REPLACE_TO, set.get(1).key());
+        assertEquals(List.of("minecraft:dirt"), set.get(1).args());
+    }
+
+    @Test
+    void moveRowsShowTheBoundsOrTheEmptyCaption() {
+        ToolState ts = new ToolState();
+        List<PanelRows.PanelRow> empty = PanelRows.toolSettingsRows("move", ts);
+        assertEquals(PanelRows.KEY_SELECTION_EMPTY, empty.get(0).key());
+
+        ts.selection().addBox(Selection.box(1, 2, 3, 4, 5, 6));
+        List<PanelRows.PanelRow> bounds = PanelRows.toolSettingsRows("move", ts);
+        assertEquals(PanelRows.KEY_MOVE_BOUNDS, bounds.get(0).key());
+        assertEquals(List.of("1 2 3 .. 4 5 6"), bounds.get(0).args());
+    }
+
+    @Test
+    void brushUndoRedoAndNeutralRowsAreCaptions() {
+        ToolState ts = new ToolState();
+        assertEquals(PanelRows.KEY_BRUSH_UNAVAILABLE,
+                PanelRows.toolSettingsRows("brush", ts).get(0).key());
+        assertEquals(PanelRows.KEY_HISTORY_POINTER,
+                PanelRows.toolSettingsRows("undo", ts).get(0).key());
+        assertEquals(PanelRows.KEY_HISTORY_POINTER,
+                PanelRows.toolSettingsRows("redo", ts).get(0).key());
+        assertEquals(PanelRows.KEY_NEUTRAL,
+                PanelRows.toolSettingsRows("select_neutral_check", ts).get(0).key());
+        assertEquals(PanelRows.KEY_NEUTRAL,
+                PanelRows.toolSettingsRows(null, ts).get(0).key());
+    }
+
+    // --- selection_info rows ---
+
+    @Test
+    void selectionInfoRowsComposePerBoxAndTotal() {
+        SelectionState sel = new SelectionState();
+        sel.addBox(Selection.box(0, 0, 0, 1, 1, 1)); // 8 blocks
+        sel.addBox(Selection.box(4, 4, 4, 4, 4, 4)); // 1 block
+        List<PanelRows.PanelRow> rows = PanelRows.selectionInfoRows(sel);
+        assertEquals(5, rows.size());
+        assertEquals(PanelRows.KEY_BOX, rows.get(0).key());
+        assertEquals(List.of(1, "0 0 0 .. 1 1 1"), rows.get(0).args());
+        assertEquals(PanelRows.KEY_BOX_VOLUME, rows.get(1).key());
+        assertEquals(List.of(8L), rows.get(1).args());
+        assertEquals(PanelRows.KEY_BOX, rows.get(2).key());
+        assertEquals(List.of(2, "4 4 4 .. 4 4 4"), rows.get(2).args());
+        assertEquals(PanelRows.KEY_BOX_VOLUME, rows.get(3).key());
+        assertEquals(List.of(1L), rows.get(3).args());
+        assertEquals(PanelRows.KEY_VOLUME, rows.get(4).key());
+        assertEquals(List.of(9L), rows.get(4).args());
+    }
+
+    @Test
+    void selectionInfoEmptyStateIsACaption() {
+        List<PanelRows.PanelRow> rows =
+                PanelRows.selectionInfoRows(new SelectionState());
+        assertEquals(1, rows.size());
+        assertEquals(PanelRows.KEY_SELECTION_EMPTY, rows.get(0).key());
+        assertTrue(rows.get(0).caption());
+    }
+
+    // --- history rows ---
+
+    @Test
+    void historyRowsAreNewestFirstWithPendingAndCompletedCounts() {
+        OwnHistory history = new OwnHistory();
+        history.add(1L, "delta.ui.menu.op_fill", 100L);
+        history.add(2L, "delta.ui.menu.op_move", 50L);
+        assertTrue(history.markCompleted(1L, 97L));
+        List<PanelRows.HistoryRow> rows = PanelRows.historyRows(history);
+        assertEquals(2, rows.size());
+        // Newest first: the move entry (id 2) leads.
+        assertEquals("delta.ui.menu.op_move", rows.get(0).labelKey());
+        assertEquals(50L, rows.get(0).estimatedBlocks());
+        assertFalse(rows.get(0).completed());
+        assertEquals(OwnHistory.Entry.PENDING, rows.get(0).actualBlocks());
+        assertEquals("delta.ui.menu.op_fill", rows.get(1).labelKey());
+        assertEquals(100L, rows.get(1).estimatedBlocks());
+        assertTrue(rows.get(1).completed());
+        assertEquals(97L, rows.get(1).actualBlocks());
+    }
+
+    @Test
+    void historyRowsEmptyWhenNothingRecorded() {
+        assertTrue(PanelRows.historyRows(new OwnHistory()).isEmpty());
+    }
+
+    // --- paste settings ↔ dropdown option index mapping ---
+
+    @Test
+    void rotateMappingIsTheIdentityOnTheValidatedDomain() {
+        for (int turns = 0; turns <= 3; turns++) {
+            assertEquals(turns, PanelRows.rotateIndex(turns));
+            assertEquals(turns, PanelRows.rotateQuarterTurns(
+                    PanelRows.rotateIndex(turns)));
+        }
+        assertEquals(4, PanelRows.ROTATE_OPTIONS.size());
+        assertEquals(PanelRows.KEY_ROTATE_0, PanelRows.ROTATE_OPTIONS.get(0));
+        assertEquals(PanelRows.KEY_ROTATE_3, PanelRows.ROTATE_OPTIONS.get(3));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.rotateIndex(-1));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.rotateIndex(4));
+        assertThrows(IllegalArgumentException.class,
+                () -> PanelRows.rotateQuarterTurns(4));
+    }
+
+    @Test
+    void mirrorMappingRoundTripsThroughTheNoneOption() {
+        assertEquals(0, PanelRows.mirrorIndex(null));
+        assertEquals(1, PanelRows.mirrorIndex(Patch.MirrorAxis.X));
+        assertEquals(2, PanelRows.mirrorIndex(Patch.MirrorAxis.Y));
+        assertEquals(3, PanelRows.mirrorIndex(Patch.MirrorAxis.Z));
+        assertNull(PanelRows.mirrorAxis(0));
+        assertEquals(Patch.MirrorAxis.X, PanelRows.mirrorAxis(1));
+        assertEquals(Patch.MirrorAxis.Y, PanelRows.mirrorAxis(2));
+        assertEquals(Patch.MirrorAxis.Z, PanelRows.mirrorAxis(3));
+        // Round trip through the index.
+        for (Patch.MirrorAxis axis : Patch.MirrorAxis.values()) {
+            assertEquals(axis, PanelRows.mirrorAxis(PanelRows.mirrorIndex(axis)));
+        }
+        assertEquals(4, PanelRows.MIRROR_OPTIONS.size());
+        assertEquals(PanelRows.KEY_MIRROR_NONE, PanelRows.MIRROR_OPTIONS.get(0));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.mirrorAxis(-1));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.mirrorAxis(4));
+    }
+
+    // --- palette row vocabulary ---
+
+    @Test
+    void rowLabelPrefixesFavoritesWithTheStar() {
+        PaletteEntry entry = new PaletteEntry("minecraft:stone", "Stone", List.of());
+        assertEquals("* Stone", PanelRows.rowLabel(entry, true));
+        assertEquals("Stone", PanelRows.rowLabel(entry, false));
+    }
+
+    @Test
+    void tagOptionsPutNoneFirstAndCapAtTheLimit() {
+        List<String> three = List.of("#a", "#b", "#c");
+        assertEquals(List.of(PanelRows.KEY_TAG_NONE, "#a", "#b", "#c"),
+                PanelRows.tagOptions(three));
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 35; i++) {
+            many.add("#tag" + i);
+        }
+        List<String> options = PanelRows.tagOptions(many);
+        assertEquals(PanelRows.TAG_LIMIT + 1, options.size());
+        assertEquals(PanelRows.KEY_TAG_NONE, options.get(0));
+        assertEquals("#tag29", options.get(PanelRows.TAG_LIMIT));
+    }
+
+    // --- coordinate formatting ---
+
+    @Test
+    void formatCornersIsFixedDecimalAndLocaleIndependent() {
+        assertEquals("1 -2 3 .. 10 20 30",
+                PanelRows.formatCorners(Selection.box(1, -2, 3, 10, 20, 30)));
+        assertEquals("0 0 0 .. 0 0 0",
+                PanelRows.formatCorners(Selection.box(0, 0, 0, 0, 0, 0)));
+    }
+}

@@ -61,6 +61,15 @@ public final class DeltaClientConfig {
     public static final ModConfigSpec.IntValue GHOST_TINT;
 
     /**
+     * Change (replace) ghost tint as ARGB (§26.2 {@code
+     * preview.tint_change}; #151): default 0x66F5A623 — amber, distinct
+     * from {@link #GHOST_TINT} in hue AND luminance, so fill and replace
+     * previews stay separable under color-vision deficiency even before
+     * the pattern mode (AGENTS L192; #142). Read at use (AGENTS L86).
+     */
+    public static final ModConfigSpec.IntValue GHOST_TINT_CHANGE;
+
+    /**
      * Ghost cue mode (§26.2 {@code preview.pattern_mode}; AGENTS L192
      * accessibility, #117 item 3, #142): 0 = color — the single {@link
      * #GHOST_TINT} tint, the §5.4 v1 rendering and the default (the
@@ -93,6 +102,9 @@ public final class DeltaClientConfig {
         GHOST_TINT = builder
                 .comment("Ghost tint ARGB (§26.2 preview.tint); default 0x6638B6FF — outline hue at ~40% alpha.")
                 .defineInRange("tint", 0x6638B6FF, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        GHOST_TINT_CHANGE = builder
+                .comment("Replace/change ghost tint ARGB (§26.2 preview.tint_change); default 0x66F5A623 — amber, hue- and luminance-distinct from the fill tint (AGENTS L192).")
+                .defineInRange("tint_change", 0x66F5A623, Integer.MIN_VALUE, Integer.MAX_VALUE);
         PATTERN_MODE = builder
                 .comment("Ghost cue mode (§26.2 preview.pattern_mode, AGENTS L192): 0=color tint, 1=non-color checkerboard pattern.")
                 .defineInRange("pattern_mode", 0, 0, 1);

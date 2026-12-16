@@ -12,6 +12,8 @@ import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SOpRequest;
+import com.aomarai.delta.network.DeltaFeedback;
+import com.aomarai.delta.network.DeltaFeedbackQueue;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpCompleted;
@@ -764,6 +766,7 @@ public final class EditCommands {
                 DeltaMod.LOGGER.info("Delta copy refused (command): actor={} ({}) "
                         + "reason=empty-region", actorId(source), source.getTextName());
                 source.sendFailure(Component.translatable("delta.command.copy.empty"));
+                offerFeedback(source, new DeltaFeedback.ClipboardEmpty("copy"));
                 return 0;
             }
             ServerPlayer player = playerOf(source);
@@ -787,6 +790,9 @@ public final class EditCommands {
                         DeltaMessages.number(player, capture.originX()),
                         DeltaMessages.number(player, capture.originY()),
                         DeltaMessages.number(player, capture.originZ())), false);
+                offerFeedback(source, new DeltaFeedback.ClipboardSaved("copy",
+                        capture.cellCount(), capture.originX(), capture.originY(),
+                        capture.originZ()));
                 return 1;
             }
             // §21.14 backpressure: typed E_TOO_LARGE, previous clipboard intact.
@@ -836,6 +842,7 @@ public final class EditCommands {
                 DeltaMod.LOGGER.info("Delta cut refused (command): actor={} ({}) "
                         + "reason=empty-region", actorId(source), source.getTextName());
                 source.sendFailure(Component.translatable("delta.command.cut.empty"));
+                offerFeedback(source, new DeltaFeedback.ClipboardEmpty("cut"));
                 return 0;
             }
             ServerPlayer player = playerOf(source);
@@ -860,6 +867,9 @@ public final class EditCommands {
                     + "bytes={} origin=[{}, {}, {}]", actor, source.getTextName(),
                     capture.cellCount(), size, capture.originX(), capture.originY(),
                     capture.originZ());
+            offerFeedback(source, new DeltaFeedback.ClipboardSaved("cut",
+                    capture.cellCount(), capture.originX(), capture.originY(),
+                    capture.originZ()));
             // Remove the source: one air descriptor over the captured
             // positions, through the policy-gated pipeline (§33.9 gates it
             // like any forward edit; the air entry refuses only if an
@@ -909,6 +919,7 @@ public final class EditCommands {
             DeltaMod.LOGGER.info("Delta paste refused (command): actor={} ({}) "
                     + "reason=empty-clipboard", actor, source.getTextName());
             source.sendFailure(Component.translatable("delta.command.paste.empty"));
+            offerFeedback(source, new DeltaFeedback.ClipboardEmpty("paste"));
             return 0;
         }
         ClipboardStore.Clipboard clip = found.get();
@@ -1153,6 +1164,8 @@ public final class EditCommands {
         if (hintKey != null) {
             source.sendFailure(Component.translatable(hintKey));
         }
+        offerFeedback(source, new DeltaFeedback.OpRejected(
+                DeltaFeedback.COMMAND_REQUEST_ID, rejection.code()));
     }
 
     /**
@@ -1168,14 +1181,21 @@ public final class EditCommands {
         if (reply instanceof S2COpAccepted accepted) {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "accepted",
                     DeltaMessages.number(player, accepted.estimatedCostBlocks())), false);
+            offerFeedback(source, new DeltaFeedback.OpAccepted(
+                    accepted.requestId(), accepted.estimatedCostBlocks()));
         } else if (reply instanceof S2CProgress progress) {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "progress",
                     DeltaMessages.number(player, progress.blocksDone()),
                     DeltaMessages.number(player, progress.blocksTotal())), false);
+            offerFeedback(source, new DeltaFeedback.OpProgress(
+                    progress.requestId(), progress.blocksDone(), progress.blocksTotal()));
         } else if (reply instanceof S2COpCompleted completed) {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "completed",
                     DeltaMessages.number(player, completed.blocksChanged()),
                     DeltaMessages.number(player, completed.elapsedMillis())), false);
+            offerFeedback(source, new DeltaFeedback.OpCompleted(
+                    completed.requestId(), completed.blocksChanged(),
+                    completed.elapsedMillis()));
         } else if (reply instanceof S2COpRejected rejected) {
             // Protocol v3 (§6.1 CL-10): the wire carries the typed code
             // only; the keys derive from it here at render time (§22.7) —
@@ -1187,6 +1207,21 @@ public final class EditCommands {
             if (hintKey != null) {
                 source.sendFailure(Component.translatable(hintKey));
             }
+            offerFeedback(source, new DeltaFeedback.OpRejected(
+                    rejected.requestId(), rejected.errorCode()));
+        }
+    }
+
+    /**
+     * The structured UI-feedback projection (#151, §32.12): enqueue onto
+     * the in-JVM bridge for the actor's client to drain. Console (no
+     * entity) has no client — skipped. Chat text is never altered by this
+     * bridge, so the E2E proof lines stay byte-identical.
+     */
+    private static void offerFeedback(CommandSourceStack source, DeltaFeedback event) {
+        ServerPlayer player = playerOf(source);
+        if (player != null) {
+            DeltaFeedbackQueue.offer(player.getUUID(), event);
         }
     }
 
