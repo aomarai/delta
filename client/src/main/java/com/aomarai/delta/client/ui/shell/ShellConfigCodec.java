@@ -64,6 +64,7 @@ public final class ShellConfigCodec {
         settings.addProperty("hintPinned", c.hintPinned());
         settings.addProperty("hudVisible", c.hudVisible());
         settings.addProperty("mouseSwapButtons", c.mouseSwapButtons());
+        settings.addProperty("quickMenuMode", c.quickMenuMode());
         out.add("settings", settings);
         out.addProperty("preset", c.preset());
         out.add("dock", c.dockRoot() == null
@@ -120,10 +121,15 @@ public final class ShellConfigCodec {
             boolean railExpanded = requireBool(settings, "railExpanded");
             boolean hintPinned = requireBool(settings, "hintPinned");
             boolean hudVisible = requireBool(settings, "hudVisible");
-            // Additive field (#162): parsed LENIENTLY so a v1 document
-            // written before the swap setting existed still loads — this
-            // is the additive-compat path ahead of any version bump.
+            // Additive fields (#162 swap, #164 quick menu mode): parsed
+            // LENIENTLY so a v1 document written before the setting
+            // existed still loads — this is the additive-compat path
+            // ahead of any version bump. An unknown mode VALUE is not
+            // lenient: the record's validation rejects it into the
+            // fallback path, like an unknown preset.
             boolean mouseSwapButtons = optBool(settings, "mouseSwapButtons");
+            String quickMenuMode = optString(settings, "quickMenuMode",
+                    ShellConfig.QM_MODE_HOLD);
             String preset = requireString(o, "preset");
             if (LayoutPresets.Preset.fromWire(preset) == null) {
                 return fallback("unknown preset '" + preset + "'");
@@ -158,8 +164,8 @@ public final class ShellConfigCodec {
                 return fallback("keybinds: " + binds.reason());
             }
             ShellConfig config = new ShellConfig(theme, reduceMotion, textScalePct,
-                    railExpanded, hintPinned, hudVisible, mouseSwapButtons, preset,
-                    dockRoot, floaters, binds.overrides());
+                    railExpanded, hintPinned, hudVisible, mouseSwapButtons,
+                    quickMenuMode, preset, dockRoot, floaters, binds.overrides());
             return new Result(config, false, "");
         } catch (IllegalArgumentException | IllegalStateException e) {
             return fallback(e.getMessage());
@@ -209,6 +215,15 @@ public final class ShellConfigCodec {
             return false;
         }
         return el.getAsBoolean();
+    }
+
+    /** An optional string: absent OR wrong-typed both default (additive fields). */
+    private static String optString(JsonObject o, String field, String fallback) {
+        JsonElement el = o.get(field);
+        if (el == null || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isString()) {
+            return fallback;
+        }
+        return el.getAsString();
     }
 
     private static int requireInt(JsonObject o, String field) {

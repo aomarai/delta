@@ -23,6 +23,7 @@ import com.aomarai.delta.client.ui.panels.PanelContent;
 import com.aomarai.delta.client.ui.panels.PanelHost;
 import com.aomarai.delta.client.ui.panels.PanelRows;
 import com.aomarai.delta.client.ui.profiler.UiProfiler;
+import com.aomarai.delta.client.ui.quick.QuickMenuModel;
 import com.aomarai.delta.client.ui.tokens.TokenTheme;
 import com.aomarai.delta.client.ui.tokens.ThemeStore;
 import com.aomarai.delta.client.ui.tool.FeedbackFeed;
@@ -148,7 +149,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int SEARCH_W = 110;
     private static final int SEARCH_MAX = 32;
     private static final int SETTINGS_W = 280;
-    private static final int SETTINGS_ROWS = 8;
+    private static final int SETTINGS_ROWS = 9;
     private static final long STATUS_TTL_NS = 5_000_000_000L;
     private static final int DRAG_THRESHOLD = 4;
 
@@ -175,6 +176,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     // UI state
     private int openMenu = -1;
     private boolean settingsOpen;
+    /** The settings modal's drawn row window (#164: height-driven now). */
+    private int settingsScroll;
+    private int settingsVisible = SETTINGS_ROWS;
     private boolean searchFocused;
     private final StringBuilder search = new StringBuilder();
     private double mx;
@@ -233,6 +237,25 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int CP_VISIBLE_ROWS = 7;
     private static final int CP_SEARCH_MAX = 32;
 
+    private static final int QM_W = 220;
+    private static final int QM_VISIBLE_ROWS = 12;
+
+    /**
+     * The frequent-action subset (§32.19 "All frequent actions
+     * reachable by mouse, shortcut and search"): the five tool
+     * selects, history, selection cleanup and the axis locks. Every
+     * id is a keybind action — labels resolve through {@link
+     * #labelOf(String)} and activation routes through {@link
+     * #handleAction(String)} like every other entry.
+     */
+    private static final List<String> QM_ENTRY_ACTIONS = List.of(
+            DefaultKeybinds.TOOL_SELECT, DefaultKeybinds.TOOL_FILL,
+            DefaultKeybinds.TOOL_BRUSH, DefaultKeybinds.TOOL_REPLACE,
+            DefaultKeybinds.TOOL_MOVE, DefaultKeybinds.UNDO,
+            DefaultKeybinds.REDO, DefaultKeybinds.DESELECT,
+            DefaultKeybinds.DELETE, DefaultKeybinds.AXIS_LOCK_X,
+            DefaultKeybinds.AXIS_LOCK_Y, DefaultKeybinds.AXIS_LOCK_Z);
+
     // Command palette (#163 UI3b, §32.2 :4020-4022, §32.3 :4500): the
     // modal "search anything" surface over the shell. The model is pure
     // (CommandPaletteModel — ranking + selection); this layer resolves
@@ -265,6 +288,24 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      */
     private static final Set<String> CP_MENU_SKIP = Set.of(
             "ui.exit_editor", "ui.op.fill", "ui.op.replace", "ui.op.move");
+
+    // Quick menu (#164 UI3c, §32.3 :4064-4066, :4495, :4498-4499): the
+    // hold-to-open quick actions menu with its toggle alternative. The
+    // model is pure (QuickMenuModel — the hold/toggle state machine);
+    // this layer resolves labels and live shortcut displays at open
+    // (L74: the draw path allocates no Components), anchors the menu
+    // at the tracked cursor in hold mode / centered in toggle mode,
+    // and routes activation through handleAction.
+    private boolean quickMenuOpen;
+    private QuickMenuModel qmModel;
+    private int qmScroll;
+    /** The selection the last draw pulled into the window (pan gate). */
+    private int qmLastSel = -1;
+    /** The drawn row-window size (the wheel pans within it). */
+    private int qmVisible = QM_VISIBLE_ROWS;
+    private final List<QmRow> qmRows = new ArrayList<>();
+
+    private record QmRow(int x, int y, int w, int h, int index) {}
 
     // ADR-24 flight grant/restore.
     private boolean flightGranted;
@@ -624,6 +665,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         drawConfirmDialog(gui, w, h);
         if (commandPaletteOpen) {
             drawCommandPalette(gui, w, h); // topmost: last modal opened
+        }
+        if (quickMenuOpen) {
+            // Topmost: the hold menu floats over everything (#164).
+            drawQuickMenu(gui, w, h);
         }
         drawSelectionReadout(gui, mouseX, mouseY);
         profiler.endPanel();
@@ -1026,11 +1071,22 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         int rowH = s.rowHeight();
+        int lineH = font.lineHeight;
         int sw = Math.min(SETTINGS_W, w - 2 * s.pad16());
-        int sh = s.pad8() + font.lineHeight + s.pad4() + SETTINGS_ROWS * rowH
-                + s.pad8();
+        // HEIGHT-DRIVEN window (#172 lesson, #164): the quick-menu-mode
+        // row pushed the modal past the fixed height — rows now fit
+        // what is left and the wheel pans, like the palette and the
+        // keybind editor.
+        int chrome = s.pad8() + lineH + s.pad4() + s.pad8();
+        int heightFit = clamp((h - layTopH - 2 * s.pad8() - chrome) / rowH, 1,
+                SETTINGS_ROWS);
+        int visible = Math.min(heightFit, SETTINGS_ROWS);
+        int sh = chrome + visible * rowH; // fits by construction
         int sx = (w - sw) / 2;
         int sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
+        settingsVisible = visible;
+        settingsScroll = clamp(settingsScroll, 0,
+                Math.max(0, SETTINGS_ROWS - visible));
         gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
         gui.renderOutline(sx, sy, sw, sh, c.border());
         gui.drawString(font,
@@ -1039,43 +1095,68 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         settingsCloseX = sx + sw - s.pad8() - font.width("x");
         settingsCloseY = sy + s.pad8();
         gui.drawString(font, "x", settingsCloseX, settingsCloseY, c.textSecondary());
-        int y = sy + s.pad8() + font.lineHeight + s.pad4();
-        addSettingsRow(gui, c, s, sx, y, sw, rowH, "theme",
-                Component.translatable("delta.ui.settings.theme").getString(),
-                theme.name(), SUB_NONE);
-        addSettingsRow(gui, c, s, sx, y + rowH, sw, rowH, "reduce_motion",
-                Component.translatable("delta.ui.settings.reduce_motion").getString(),
-                onOff(config.reduceMotion()), SUB_NONE);
-        addSettingsRow(gui, c, s, sx, y + 2 * rowH, sw, rowH, "text_scale",
-                Component.translatable("delta.ui.settings.text_scale").getString(),
-                config.textScalePct() + "%", SUB_MINUS, SUB_PLUS);
-        addSettingsRow(gui, c, s, sx, y + 3 * rowH, sw, rowH, "hint_pin",
-                Component.translatable("delta.ui.settings.hint_pin").getString(),
-                onOff(config.hintPinned()), SUB_NONE);
-        addSettingsRow(gui, c, s, sx, y + 4 * rowH, sw, rowH, "rail",
-                Component.translatable("delta.ui.settings.rail").getString(),
-                onOff(config.railExpanded()), SUB_NONE);
-        addSettingsRow(gui, c, s, sx, y + 5 * rowH, sw, rowH, "hud",
-                Component.translatable("delta.ui.settings.hud").getString(),
-                onOff(config.hudVisible()), SUB_NONE);
-        addSettingsRow(gui, c, s, sx, y + 6 * rowH, sw, rowH, "mouse_swap",
-                Component.translatable("delta.ui.settings.mouse_swap").getString(),
-                onOff(config.mouseSwapButtons()), SUB_NONE);
-        // §32.3 "a keybind editor (Help and Settings)": this row opens
-        // the editor modal (§32.3 :4490) — the Help menu row does too.
-        addSettingsRow(gui, c, s, sx, y + 7 * rowH, sw, rowH, "keybinds",
-                Component.translatable("delta.ui.settings.keybinds").getString(),
-                "", SUB_NONE);
+        int y = sy + s.pad8() + lineH + s.pad4();
+        // §32.3 "a keybind editor (Help and Settings)": the keybinds
+        // row opens the editor modal (§32.3 :4490) — the Help menu row
+        // does too. The quick-menu row carries the invocation mode
+        // (#164, §32.3 :4495/:4498-4499): clicking it cycles
+        // hold ↔ toggle and persists through ShellConfig.
+        List<SettingsDef> defs = List.of(
+                new SettingsDef("theme",
+                        Component.translatable("delta.ui.settings.theme").getString(),
+                        theme.name(), SUB_NONE, SUB_NONE),
+                new SettingsDef("reduce_motion",
+                        Component.translatable("delta.ui.settings.reduce_motion")
+                                .getString(),
+                        onOff(config.reduceMotion()), SUB_NONE, SUB_NONE),
+                new SettingsDef("text_scale",
+                        Component.translatable("delta.ui.settings.text_scale")
+                                .getString(),
+                        config.textScalePct() + "%", SUB_MINUS, SUB_PLUS),
+                new SettingsDef("hint_pin",
+                        Component.translatable("delta.ui.settings.hint_pin")
+                                .getString(),
+                        onOff(config.hintPinned()), SUB_NONE, SUB_NONE),
+                new SettingsDef("rail",
+                        Component.translatable("delta.ui.settings.rail").getString(),
+                        onOff(config.railExpanded()), SUB_NONE, SUB_NONE),
+                new SettingsDef("hud",
+                        Component.translatable("delta.ui.settings.hud").getString(),
+                        onOff(config.hudVisible()), SUB_NONE, SUB_NONE),
+                new SettingsDef("mouse_swap",
+                        Component.translatable("delta.ui.settings.mouse_swap")
+                                .getString(),
+                        onOff(config.mouseSwapButtons()), SUB_NONE, SUB_NONE),
+                new SettingsDef("quick_menu_mode",
+                        Component.translatable("delta.ui.settings.quick_menu_mode")
+                                .getString(),
+                        quickMenuModeName(), SUB_NONE, SUB_NONE),
+                new SettingsDef("keybinds",
+                        Component.translatable("delta.ui.settings.keybinds")
+                                .getString(),
+                        "", SUB_NONE, SUB_NONE));
+        for (int i = settingsScroll; i < defs.size() && i < settingsScroll + visible;
+                i++) {
+            SettingsDef d = defs.get(i);
+            addSettingsRow(gui, c, s, sx, y + (i - settingsScroll) * rowH, sw, rowH,
+                    d.id(), d.label(), d.value(), d.subMinus(), d.subPlus());
+        }
+    }
+
+    /** One settings row's display data (drawSettings builds these per frame). */
+    private record SettingsDef(String id, String label, String value,
+            int subMinus, int subPlus) {}
+
+    /** The invocation mode's display name (#164). */
+    private String quickMenuModeName() {
+        return Component.translatable(
+                ShellConfig.QM_MODE_TOGGLE.equals(config.quickMenuMode())
+                        ? "delta.ui.quickmenu.mode.toggle"
+                        : "delta.ui.quickmenu.mode.hold").getString();
     }
 
     private static String onOff(boolean value) {
         return value ? "on" : "off";
-    }
-
-    private void addSettingsRow(GuiGraphics gui, TokenTheme.Colors c,
-            TokenTheme.Spacing s, int sx, int y, int sw, int rowH, String rowId,
-            String label, String value, int sub) {
-        addSettingsRow(gui, c, s, sx, y, sw, rowH, rowId, label, value, sub, SUB_NONE);
     }
 
     private void addSettingsRow(GuiGraphics gui, TokenTheme.Colors c,
@@ -1557,6 +1638,232 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 sy + sh - s.pad8() - lineH, c.textSecondary());
     }
 
+    // ------------------------------------------------------------------
+    // Quick menu (#164 UI3c, §32.3 :4064-4066, :4495, :4498-4499)
+    // ------------------------------------------------------------------
+
+    /** The quick menu's bind key (live override — §32.11 remap storage). */
+    private int quickMenuKeyCode() {
+        return DefaultKeybinds.effective(DefaultKeybinds.QUICK_MENU,
+                config.keybindOverrides()).keyCode();
+    }
+
+    /**
+     * Open the quick menu: build the frequent-action subset ONCE per
+     * open — labels and LIVE shortcut displays resolve here, so the
+     * draw path stays allocation-free (L74) — and take the modal.
+     * Everything else closes: one modal at a time (§32.3 layering;
+     * the quick menu draws topmost).
+     */
+    private void openQuickMenu() {
+        panelContent.dismissPopups(); // the modal owns the screen (#152 precedent)
+        keybindEditorOpen = false;
+        settingsOpen = false;
+        openMenu = -1;
+        commandPaletteOpen = false;
+        qmScroll = 0;
+        qmLastSel = -1;
+        QuickMenuModel.Mode mode =
+                QuickMenuModel.Mode.fromWire(config.quickMenuMode());
+        qmModel = new QuickMenuModel(
+                mode == null ? QuickMenuModel.Mode.HOLD : mode,
+                buildQuickMenuEntries());
+        qmModel.press();
+        quickMenuOpen = true;
+    }
+
+    /**
+     * The action route (palette row, Help menu): §32.3 :4493 "no
+     * hidden gestures" — the menu's contents and both invocation
+     * modes stay queryable: every entry is a keybind action the
+     * editor lists with its live bind, and the mode is a settings
+     * row. The raw hold key never reaches the router (the
+     * keyPressed intercept owns it).
+     */
+    private void toggleQuickMenu() {
+        if (quickMenuOpen) {
+            if (qmModel != null) {
+                qmModel.escape();
+            }
+            closeQuickMenu();
+        } else {
+            openQuickMenu();
+        }
+    }
+
+    private void closeQuickMenu() {
+        quickMenuOpen = false;
+        qmModel = null; // the next open rebuilds (live mode + overrides)
+        qmScroll = 0;
+        qmLastSel = -1;
+        qmVisible = QM_VISIBLE_ROWS;
+    }
+
+    /** The frequent-action subset — see {@link #QM_ENTRY_ACTIONS}. */
+    private List<QuickMenuModel.Entry> buildQuickMenuEntries() {
+        List<QuickMenuModel.Entry> out = new ArrayList<>();
+        for (String action : QM_ENTRY_ACTIONS) {
+            out.add(new QuickMenuModel.Entry(action, labelOf(action),
+                    shortcutDisplay(action)));
+        }
+        return out;
+    }
+
+    /**
+     * Quick-menu keys while open: toggle mode walks the selection and
+     * runs with Enter; hold mode consumes everything else (the
+     * release is the only activation path while the key is down —
+     * arrows must not fire actions mid-gesture). Escape is handled by
+     * the cascade above it.
+     */
+    private boolean handleQuickMenuKey(KeyEvent event) {
+        QuickMenuModel model = qmModel;
+        if (model == null) {
+            closeQuickMenu();
+            return true;
+        }
+        int key = event.key();
+        if (model.mode() == QuickMenuModel.Mode.TOGGLE) {
+            if (key == KEY_UP || key == KEY_DOWN) {
+                model.moveSelection(key == KEY_UP ? -1 : 1);
+                return true; // the draw pulls the selection into the window
+            }
+            if (key == KEY_ENTER) {
+                QuickMenuModel.Entry ran = model.activateSelected();
+                if (ran != null) {
+                    closeQuickMenu();
+                    handleAction(ran.id());
+                }
+                return true;
+            }
+        }
+        return true; // the modal consumes everything else
+    }
+
+    /**
+     * Quick-menu clicks (#164): hold mode ignores them — the release
+     * owns activation there (the key is still down, and running on
+     * click would beat the release to it); toggle mode runs the
+     * clicked row and closes, and a press outside the rows closes.
+     */
+    private void handleQuickMenuClick(double x, double y) {
+        QuickMenuModel model = qmModel;
+        if (model == null) {
+            closeQuickMenu();
+            return;
+        }
+        if (model.mode() != QuickMenuModel.Mode.TOGGLE) {
+            return;
+        }
+        int row = qmRowAt((int) x, (int) y);
+        if (row >= 0) {
+            QuickMenuModel.Entry ran = model.click(row);
+            if (ran != null) {
+                closeQuickMenu();
+                handleAction(ran.id());
+            }
+        } else {
+            model.outsideClick();
+            closeQuickMenu();
+        }
+    }
+
+    /** The row index under a point, or -1 (the drawn window decides). */
+    private int qmRowAt(int x, int y) {
+        for (QmRow r : qmRows) {
+            if (x >= r.x() && x < r.x() + r.w() && y >= r.y() && y < r.y() + r.h()) {
+                return r.index();
+            }
+        }
+        return -1;
+    }
+
+    private void drawQuickMenu(GuiGraphics gui, int w, int h) {
+        qmRows.clear();
+        QuickMenuModel model = qmModel;
+        if (model == null) {
+            closeQuickMenu();
+            return;
+        }
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int rowH = s.rowHeight();
+        int lineH = font.lineHeight;
+        List<QuickMenuModel.Entry> rows = model.entries();
+        int sw = Math.min(QM_W, w - 2 * s.pad16());
+        // HEIGHT-DRIVEN window (#172 lesson applied up front, #163
+        // precedent): the chrome is fixed — no title, no footer, the
+        // compact list IS the menu — and the rows fit what is left.
+        int chrome = 2 * s.pad4();
+        int heightFit = clamp((h - layTopH - 2 * s.pad8() - chrome) / rowH, 1,
+                QM_VISIBLE_ROWS);
+        int visible = Math.min(heightFit, Math.max(rows.size(), 1));
+        int sh = chrome + visible * rowH; // fits by construction
+        boolean hold = model.mode() == QuickMenuModel.Mode.HOLD;
+        int sx;
+        int sy;
+        if (hold) {
+            // Anchored at the cursor (§32.3 :4498 — the menu appears
+            // where the gesture is), clamped into the body area so the
+            // box never leaves the screen.
+            sx = clamp((int) mx, s.pad8(), w - sw - s.pad8());
+            sy = clamp((int) my, layTopH + s.pad4(), h - s.pad8() - sh);
+        } else {
+            sx = (w - sw) / 2;
+            sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
+        }
+        qmVisible = visible;
+        // Pull the selection into the window WHEN IT MOVES (toggle);
+        // wheel panning persists until the next selection change.
+        int sel = model.selected();
+        if (sel != qmLastSel) {
+            qmLastSel = sel;
+            if (sel >= 0 && !rows.isEmpty()) {
+                if (sel < qmScroll) {
+                    qmScroll = sel;
+                } else if (sel >= qmScroll + visible) {
+                    qmScroll = sel - visible + 1;
+                }
+            }
+        }
+        qmScroll = clamp(qmScroll, 0, Math.max(0, rows.size() - visible));
+        gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
+        gui.renderOutline(sx, sy, sw, sh, c.border());
+        int y = sy + s.pad4();
+        // Hold mode highlights the row under the cursor (the release
+        // will run it — computed arithmetically so it does not depend
+        // on this frame's half-built hit rects); toggle mode
+        // highlights the keyboard selection.
+        int hover = -1;
+        if (hold && (int) mx >= sx && (int) mx < sx + sw) {
+            int rel = (int) my - y;
+            if (rel >= 0 && rel < visible * rowH) {
+                hover = qmScroll + rel / rowH;
+            }
+        }
+        for (int i = qmScroll; i < rows.size() && i < qmScroll + visible; i++) {
+            QuickMenuModel.Entry e = rows.get(i);
+            int ry = y + (i - qmScroll) * rowH;
+            boolean lit = hold ? hover == i : sel == i;
+            if (lit) {
+                gui.fill(sx + 2, ry, sx + sw - 2, ry + rowH, c.surface1());
+            }
+            gui.drawString(font, e.label(), sx + s.pad8(),
+                    ry + (rowH - lineH) / 2,
+                    lit ? c.textPrimary() : c.textSecondary());
+            if (e.shortcut() != null) {
+                int scW = font.width(e.shortcut());
+                gui.drawString(font, e.shortcut(),
+                        sx + sw - s.pad8() - scW, ry + (rowH - lineH) / 2,
+                        c.textDisabled());
+            }
+            qmRows.add(new QmRow(sx, ry, sw, rowH, i));
+            if (lit) {
+                gui.renderOutline(sx + 1, ry, sw - 2, rowH, c.focus());
+            }
+        }
+    }
+
     private void drawStatus(GuiGraphics gui) {
         if (statusComponent == null || System.nanoTime() > statusUntilNs) {
             return;
@@ -1904,6 +2211,13 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         double x = event.x();
         double y = event.y();
         moved = false;
+        // The quick menu is topmost (#164): in hold mode a click never
+        // activates (the release owns it — the key is still down); in
+        // toggle mode a click runs the row and an outside press closes.
+        if (quickMenuOpen) {
+            handleQuickMenuClick(x, y);
+            return true;
+        }
         // The command palette is the topmost modal (#163): it consumes
         // every press, and a press outside its box closes it.
         if (commandPaletteOpen) {
@@ -2174,6 +2488,14 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (!initialized) {
             return false;
         }
+        // The quick menu's list pans under its own modal (#164).
+        if (quickMenuOpen) {
+            if (qmModel != null) {
+                qmScroll = clamp(qmScroll + (int) -scrollY, 0,
+                        Math.max(0, qmModel.entries().size() - qmVisible));
+            }
+            return true;
+        }
         // The palette's list pans under its own modal (#163).
         if (commandPaletteOpen) {
             if (cpModel != null) {
@@ -2193,6 +2515,14 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             return true;
         }
+        // The settings modal scrolls when its rows outgrow the window
+        // (#164: the quick-menu-mode row pushed it past the fixed
+        // height — the same height-driven window as the palette).
+        if (settingsOpen) {
+            settingsScroll = clamp(settingsScroll + (int) -scrollY, 0,
+                    Math.max(0, SETTINGS_ROWS - settingsVisible));
+            return true;
+        }
         // #151 UI2: the palette results list scrolls under the cursor.
         panelContent.mouseScrolled(panelRects, x, y, scrollX, scrollY);
         // Consume over the dock so a scroll wheel never leaks a world
@@ -2206,11 +2536,18 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int key = event.key();
         if (key == KEY_ESCAPE) {
             // §32.6: Escape cancels layers, NEVER closes the editor.
-            // The command palette draws topmost (#163), so its ESC goes
-            // first; then the modal confirm dialog's ESC cancels the
-            // dialog (§31.14); then the panel layer's ESC (open popups,
-            // palette search focus) — it owns those semantics
-            // (§32.13).
+            // The quick menu draws topmost (#164), so its ESC goes
+            // first; then the command palette (#163); then the modal
+            // confirm dialog's ESC cancels the dialog (§31.14); then
+            // the panel layer's ESC (open popups, palette search
+            // focus) — it owns those semantics (§32.13).
+            if (quickMenuOpen) {
+                if (qmModel != null) {
+                    qmModel.escape();
+                }
+                closeQuickMenu();
+                return true;
+            }
             if (commandPaletteOpen) {
                 closeCommandPalette();
                 return true;
@@ -2259,6 +2596,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (commandPaletteOpen) {
             return handleCommandPaletteKey(event);
         }
+        if (quickMenuOpen) {
+            return handleQuickMenuKey(event);
+        }
         if (searchFocused) {
             // §32.15 text priority: the focused field eats the keys.
             if (key == KEY_BACKSPACE && search.length() > 0) {
@@ -2286,6 +2626,23 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             return true;
         }
+        // #164 §32.3 :4064-4066: the quick menu's bind key IS the hold
+        // gesture — pressed, it arms the menu (hold mode) or toggles
+        // it (toggle mode). Consumed HERE so the router never
+        // double-fires the action on the same press. v1 intercepts the
+        // key code only (modifiers ignored); a mouse-button remap
+        // still routes through the router (click-select, no hold
+        // semantics — a documented v1 limitation).
+        if (key == quickMenuKeyCode()) {
+            if (!quickMenuOpen) {
+                openQuickMenu();
+            } else if (qmModel != null
+                    && qmModel.mode() == QuickMenuModel.Mode.TOGGLE) {
+                qmModel.escape();
+                closeQuickMenu();
+            }
+            return true;
+        }
         Optional<String> action = router.dispatch(key, event.modifiers());
         if (action.isPresent()) {
             handleAction(action.get());
@@ -2301,6 +2658,28 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
         }
         return super.keyPressed(event);
+    }
+
+    /**
+     * #164: the hold gesture's other half — the quick menu's bind key
+     * coming up. In hold mode the row under the cursor runs (the
+     * release is the ONLY activation path while the key is down);
+     * releasing anywhere else cancels. Toggle mode has no release
+     * semantics. {@code mx}/{@code my} track the cursor every frame
+     * (render), so the release hits the row the user sees.
+     */
+    @Override
+    public boolean keyReleased(KeyEvent event) {
+        if (event.key() == quickMenuKeyCode() && quickMenuOpen && qmModel != null
+                && qmModel.mode() == QuickMenuModel.Mode.HOLD) {
+            QuickMenuModel.Entry ran = qmModel.release(qmRowAt((int) mx, (int) my));
+            if (ran != null) {
+                handleAction(ran.id());
+            }
+            closeQuickMenu();
+            return true;
+        }
+        return super.keyReleased(event);
     }
 
     @Override
@@ -2412,6 +2791,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             case DefaultKeybinds.DESELECT -> deselectAll();
             case DefaultKeybinds.CONFIRM -> setStatus("delta.ui.status.confirm");
             case DefaultKeybinds.PALETTE -> openCommandPalette();
+            // #164: palette/menu routes land here — the raw hold key is
+            // intercepted in keyPressed before the router sees it.
+            case DefaultKeybinds.QUICK_MENU -> toggleQuickMenu();
             case "ui.op.fill" -> selectTool("fill");
             case "ui.op.replace" -> selectTool("replace");
             case "ui.op.move" -> selectTool("move");
@@ -3291,6 +3673,17 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     saveConfig();
                     setStatus("delta.ui.status.mouse_swap");
                 }
+                // #164: the invocation mode cycles hold ↔ toggle and
+                // persists (§32.3 :4495 "hold-to-open interactions
+                // always have a toggle alternative"). The row redraws
+                // with the new value — that IS the feedback.
+                case "quick_menu_mode" -> {
+                    config = config.withQuickMenuMode(
+                            ShellConfig.QM_MODE_TOGGLE.equals(config.quickMenuMode())
+                                    ? ShellConfig.QM_MODE_HOLD
+                                    : ShellConfig.QM_MODE_TOGGLE);
+                    saveConfig();
+                }
                 case "keybinds" -> {
                     settingsOpen = false;
                     openKeybindEditor();
@@ -3597,5 +3990,32 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         kbStop = 0;
         kbScroll = 0;
         kbSearch.setLength(0);
+    }
+
+    /**
+     * DEV-ONLY capture-lane seed (#164): composites the settings modal
+     * BELOW and the quick menu ABOVE in TOGGLE mode. The mode's
+     * centered box + first-row selection are cursor-independent (the
+     * lane has no mouse, and render() tracks the real cursor every
+     * frame), so the crop is deterministic; runtime mutual exclusion
+     * means only one modal is ever open — the seed proves both
+     * renderings (the height-driven settings window with the mode
+     * row, and the quick menu) in one capture. The hold-mode anchor
+     * and release semantics are covered by QuickMenuModelTest. NEVER
+     * called from a release path; NEVER saves config. Mirrors
+     * {@code seedKeybindEditorCaptureState}.
+     */
+    public void seedQuickMenuCaptureState() {
+        if (session == null) {
+            return;
+        }
+        settingsOpen = true;
+        settingsScroll = 0;
+        qmModel = new QuickMenuModel(QuickMenuModel.Mode.TOGGLE,
+                buildQuickMenuEntries());
+        qmModel.press();
+        quickMenuOpen = true;
+        qmScroll = 0;
+        qmLastSel = -1;
     }
 }

@@ -1,4 +1,4 @@
-# UI shell, P0 tools, job lifecycle, keybind editor and command palette (#149, #151, #152, #162, #163)
+# UI shell, P0 tools, job lifecycle, keybind editor, command palette and quick menu (#149, #151, #152, #162, #163, #164)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
@@ -81,6 +81,7 @@ classpath; `Ctrl` means `MOD_CONTROL_OR_COMMAND`, i.e. Cmd on macOS):
 | `ui.deselect` | Ctrl/Cmd+D | real — clears boxes + pending gesture |
 | `ui.confirm` | Enter | status — the large-edit confirmation is threshold-gated on the commit paths (#152), Enter itself stays a status |
 | `ui.palette` | Ctrl/Cmd+K | real — opens the command palette (#163 UI3b) |
+| `ui.quick_menu` | Left Alt | real — hold-to-open quick menu; toggle alternative in settings (#164 UI3c) |
 
 Every bind is real infrastructure from day one: registered in the router,
 remappable (overrides-only storage, `KeybindCodec` v1), conflict-checked
@@ -93,7 +94,7 @@ gestures" rule: a routed key always answers visibly.
 The Help → Keybinds menu row and the settings modal's "Keybinds…" row
 (§32.3 "a keybind editor (Help and Settings)") open a modal over the
 shell, backed by the pure `KeybindEditorModel` (zero MC imports,
-unit-tested): the searchable 18-action table (search matches action id
+unit-tested): the searchable 19-action table (search matches action id
 and label key, case-insensitive), press-to-capture, per-key reset,
 reset-all and import/export. Entry rebuilds nothing — the screen
 harvests the vanilla `KeyMapping` codes once (the same conservative
@@ -165,12 +166,12 @@ bind must type, never switch tools).
 Ctrl/Cmd+K opens the modal "search anything" overlay on top of the
 shell — §32.2: the palette "connects the two" input modes, and §32.3
 lists it among the shell's modals. The index is built once per open
-from the LIVE tables: the 18 keybind actions (tool descriptions +
+from the LIVE tables: the 19 keybind actions (tool descriptions +
 current shortcut displays — §32.9 item 7 "the command palette reveals
 them as people search", remaps included) plus every menu row the
 router accepts that is not already an entry (settings, layout
 export/import/reset, theme, HUD, motion, rail, the four presets,
-about, keybinds) — 32 entries. Skips: separators, disabled rows
+about, keybinds) — 33 entries. Skips: separators, disabled rows
 (§32.5) and ids whose activation duplicates a keybind action's route.
 
 - **Pure model** `client/ui/command/CommandPaletteModel` (zero MC
@@ -193,6 +194,40 @@ about, keybinds) — 32 entries. Skips: separators, disabled rows
 - The bind itself stays remappable in the keybind editor (its row
   now reads "Command palette"); focusing the block palette's search
   field remains reachable by click/Tab.
+
+### Quick menu (#164 UI3c, §32.3 :4064-4066, :4495, :4498-4499)
+
+Left Alt — remappable (`ui.quick_menu`, the left-Alt default §32.3
+:4064-4066 proposes) — arms the compact quick-actions menu: a fixed
+frequent-action subset (the five tool selects, undo/redo, deselect/
+delete, the three axis locks) in a height-driven row window. Every
+entry is a keybind action, so the editor lists it with its live bind
+and the palette indexes it (§32.3 :4493 "no hidden gestures").
+
+- **Pure model** `client/ui/quick/QuickMenuModel` (zero MC imports,
+  unit-tested): the hold/toggle state machine — press while open is a
+  no-op (key repeat cannot re-arm or double-fire), Escape cancels from
+  either mode and never activates (§32.6), and a mode switch always
+  lands closed (no stuck-open state — structural, not a patch).
+- **Hold mode (default)**: the bind key arms the menu on press,
+  anchored at the cursor (§32.3 :4498); the row under the cursor
+  highlights; releasing over a row RUNS it through `handleAction`,
+  releasing anywhere else cancels. A click never activates mid-hold —
+  the release is the only path while the key is down.
+- **Toggle alternative** (§32.3 :4495 accessibility): the settings
+  row "Quick menu mode" cycles hold ↔ toggle (persisted, additive v1
+  codec field, default hold — §32.16 round-trip). Toggle mode opens
+  centered: arrows walk the selection, Enter or a click runs it,
+  Escape or an outside press closes it; the bind key toggles it.
+- **The raw key is intercepted before the router** — the router still
+  registers the action (conflict scan, editor row, palette entry), and
+  the palette/Help routes call the same `toggleQuickMenu`. v1
+  limitation (documented): the intercept is key-code-only, so a
+  MOUSE-BUTTON remap degrades to click-select with no hold semantics.
+- The settings modal itself went height-driven in the same PR: the
+  ninth row pushed it past the fixed height — rows now fit and the
+  wheel pans, the #172 pattern applied to the last fixed-height
+  modal.
 
 ## P0 tools (§32.6, §32.7)
 
@@ -363,7 +398,8 @@ Per-player file: `<configDir>/delta/ui/<sanitized-player>-shell.json`
   "theme": "dark",
   "settings": {
     "reduceMotion": false, "textScalePct": 100, "railExpanded": true,
-    "hintPinned": false, "hudVisible": true, "mouseSwapButtons": false
+    "hintPinned": false, "hudVisible": true, "mouseSwapButtons": false,
+    "quickMenuMode": "hold"
   },
   "preset": "build",
   "dock": { "...": "DockLayoutCodec document, or null for an empty dock" },
@@ -381,9 +417,12 @@ Rules:
   `version != 1` is the migration dispatch point ("unsupported version N").
 - Caps: `textScalePct` clamped 75–200 (§32.13); theme validated against
   the bundled theme list on entry (a broken bundle falls back, logged).
-- **Additive settings fields** (#162 `mouseSwapButtons`): parsed
-  leniently — absent OR wrong-typed reads as `false` — so a pre-#162 v1
-  document loads with no migration and the version stays 1.
+- **Additive settings fields** (#162 `mouseSwapButtons`, #164
+  `quickMenuMode`): parsed leniently — absent OR wrong-typed reads as
+  the default (`false` / `"hold"`) — so a pre-#162 v1 document loads
+  with no migration and the version stays 1. An unknown
+  `quickMenuMode` VALUE is rejected into the fallback path like an
+  unknown preset.
 - **Reset levels**: *reset layout* keeps settings and restores the current
   preset's tree, clearing floaters; *reset all* restores full defaults.
 - **Export/import** (UI1): a fixed sibling file `<player>-export.json` —
@@ -531,5 +570,15 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   `"+"` concatenation rendered `Ctrl++K` / `+Del` in menu dropdowns,
   hover tooltips and the palette (the keybind editor's bind column was
   already correct); fixed in the same PR.
+- UI3c (#164): `QuickMenuModel` (hold arming, release-runs/release-
+  cancels, repeat no-op, toggle selection walking + clamps, click/
+  Enter activation, escape semantics, mode-switch-lands-closed, wire
+  round-trip, validation) (+20), the additive `quickMenuMode` codec
+  legs (+1: round-trip + legacy-doc leniency, unknown value rejected)
+  and the settings modal's height-driven window — client 463, total
+  900, 0 failures. Capture-verified via the new
+  `DELTA_DEV_UI_QUICKMENU=1` lane (the settings modal with the armed
+  quick menu in one frame); spike sha unchanged; the shell lane proof
+  stays `UI SHELL OK`.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

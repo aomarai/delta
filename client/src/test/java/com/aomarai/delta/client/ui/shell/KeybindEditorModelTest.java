@@ -29,7 +29,7 @@ class KeybindEditorModelTest {
     void entriesCoverTheDefaultTableInOrder() {
         KeybindEditorModel model = fresh();
         List<KeybindEditorModel.Entry> entries = model.entries();
-        assertEquals(18, entries.size());
+        assertEquals(19, entries.size());
         assertEquals(DefaultKeybinds.actions(), entries.stream()
                 .map(KeybindEditorModel.Entry::actionId).toList());
         // §32.3 :4491 — every row carries its label + category key.
@@ -42,6 +42,12 @@ class KeybindEditorModelTest {
                 fill.effective());
         assertFalse(fill.overridden());
         assertTrue(fill.conflicts().isEmpty());
+        // #164: the quick menu's row — label key + category wiring.
+        KeybindEditorModel.Entry quickMenu = entries.stream()
+                .filter(e -> e.actionId().equals(DefaultKeybinds.QUICK_MENU))
+                .findFirst().orElseThrow();
+        assertEquals("delta.ui.keybind.quick_menu", quickMenu.labelKey());
+        assertEquals("delta.ui.keybind.cat.tools", quickMenu.categoryKey());
     }
 
     @Test
@@ -56,7 +62,7 @@ class KeybindEditorModelTest {
         model.setSearch("nope");
         assertTrue(model.filtered().isEmpty());
         model.setSearch(null);
-        assertEquals(18, model.filtered().size());
+        assertEquals(19, model.filtered().size());
     }
 
     @Test
