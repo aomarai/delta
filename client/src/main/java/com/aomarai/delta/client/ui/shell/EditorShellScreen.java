@@ -1,6 +1,7 @@
 package com.aomarai.delta.client.ui.shell;
 
 import com.aomarai.delta.BlockStateResolver;
+import com.aomarai.delta.DeltaClientConfig;
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.client.edit.Commands;
 import com.aomarai.delta.client.edit.CursorPick;
@@ -19,10 +20,12 @@ import com.aomarai.delta.client.ui.palette.PaletteIndex;
 import com.aomarai.delta.client.ui.palette.PaletteModel;
 import com.aomarai.delta.client.ui.panels.PanelContent;
 import com.aomarai.delta.client.ui.panels.PanelHost;
+import com.aomarai.delta.client.ui.panels.PanelRows;
 import com.aomarai.delta.client.ui.profiler.UiProfiler;
 import com.aomarai.delta.client.ui.tokens.TokenTheme;
 import com.aomarai.delta.client.ui.tokens.ThemeStore;
 import com.aomarai.delta.client.ui.tool.FeedbackFeed;
+import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.MoveSettings;
 import com.aomarai.delta.client.ui.tool.ReplaceSettings;
 import com.aomarai.delta.client.ui.tool.SelectionState;
@@ -31,8 +34,13 @@ import com.aomarai.delta.core.BlockClass;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.BlockPolicy;
 import com.aomarai.delta.core.FillOperation;
+import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.ReplaceOperation;
+import com.aomarai.delta.core.ReplaceParameters;
 import com.aomarai.delta.core.Selection;
+import com.aomarai.delta.network.DeltaFeedback;
+import com.aomarai.delta.network.DeltaFeedbackQueue;
+import com.aomarai.delta.network.S2CEditEstimate;
 import java.nio.file.Path;
 import java.text.NumberFormat;
 import java.util.ArrayList;
@@ -291,7 +299,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         dockRenderer = new DockRenderer(theme, font);
         if (panelContent == null) {
             panelContent = new PanelContent(theme, font, atlas, session,
-                    palette, this);
+                    palette, this, FEED.board());
         }
         menus = MenuModel.standardMenus(MenuModel.ShellFacts.none());
         registerRouter();
@@ -518,7 +526,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             drawSettings(gui, w, h);
         }
         drawStatus(gui);
+        drawChip(gui);
         drawToasts(gui);
+        drawConfirmDialog(gui, w, h);
         drawSelectionReadout(gui, mouseX, mouseY);
         profiler.endPanel();
         profiler.endFrame(frameStart);
@@ -784,9 +794,13 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
     }
 
-    private static String floaterTitle(DockNode content) {
+    private String floaterTitle(DockNode content) {
         if (content instanceof DockNode.Panel p) {
-            return "panel:" + p.id();
+            // The translated panel title when the content layer knows
+            // the panel (§32.14); the raw id only for unknown panels.
+            String title = panelContent == null ? null
+                    : panelContent.panelTitle(p.id());
+            return title != null ? title : "panel:" + p.id();
         }
         if (content instanceof DockNode.TabGroup g) {
             return "tabs: " + String.join(",", g.panelIds());
@@ -998,6 +1012,252 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 theme.colors().surface0());
     }
 
+    /**
+     * #152 UI4 progress chip (§32.12): the live job's measured progress
+     * as a bar + counts, bottom-right of the viewport; the click
+     * expands it into the Jobs panel floater. The modal dialog consumes
+     * every press while open, so the chip stays VISIBLE underneath it
+     * (passive indicator, no click path) instead of blinking out.
+     */
+    private void drawChip(GuiGraphics gui) {
+        chipRect = null;
+        if (FEED == null) {
+            return;
+        }
+        Optional<FeedbackFeed.Progress> progress = FEED.progress();
+        if (progress.isEmpty()) {
+            return;
+        }
+        FeedbackFeed.Progress p = progress.get();
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        String text = Component.translatable("delta.ui.chip.progress",
+                formatCount(p.blocksDone()), formatCount(p.blocksTotal())).getString();
+        int lineH = font.lineHeight;
+        int barW = 64;
+        int chipW = 2 * s.pad8() + barW + s.pad8() + font.width(text);
+        int chipH = lineH + 2 * s.pad4();
+        // Bottom band, right-aligned: clamped into the viewport, and one
+        // status band ABOVE the status line — the chip (live surface)
+        // and the status line (history surface) never overlap (§32.12).
+        int chipX = Math.max(s.pad4(), layDockX - s.pad8() - chipW);
+        int chipY = layBodyBottom - s.pad4() - chipH - lineH - s.pad4();
+        gui.fill(chipX, chipY, chipX + chipW, chipY + chipH,
+                withAlpha(c.surface0(), 90));
+        gui.renderOutline(chipX, chipY, chipW, chipH, c.border());
+        // The bar: track + proportional fill — measured, never guessed.
+        int barX = chipX + s.pad8();
+        int barY = chipY + (chipH - 6) / 2;
+        gui.fill(barX, barY, barX + barW, barY + 6, c.surface1());
+        double frac = p.blocksTotal() > 0
+                ? Math.min(1.0, (double) p.blocksDone() / p.blocksTotal())
+                : 0.0;
+        int filled = (int) Math.round(barW * frac);
+        gui.fill(barX, barY, barX + filled, barY + 6, c.accent());
+        gui.drawString(font, text, barX + barW + s.pad8(),
+                chipY + (chipH - lineH) / 2, c.textPrimary());
+        chipRect = new int[] {chipX, chipY, chipW, chipH};
+        if (mx >= chipX && mx < chipX + chipW && my >= chipY
+                && my < chipY + chipH) {
+            gui.drawStringWithBackdrop(font,
+                    Component.translatable("delta.ui.hint.jobs_panel"),
+                    chipX, chipY - lineH - 4, c.textPrimary(), c.surface0());
+        }
+    }
+
+    /**
+     * The large-edit confirm dialog (#152 UI4, §31.14 + §32.12): the
+     * heading carries the exact client-side block count, then the
+     * measured stats — or the labeled measuring state / the in-place
+     * estimate failure — then [Cancel][verb]. Modal: {@link
+     * #mouseClicked} consumes every press while it is open, Escape
+     * cancels (§32.6's cancel-a-layer precedent).
+     */
+    private void drawConfirmDialog(GuiGraphics gui, int w, int h) {
+        confirmButtons.clear();
+        PendingConfirm pending = pendingConfirm;
+        if (pending == null) {
+            return;
+        }
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int lineH = font.lineHeight;
+        List<String> bodyLines = new ArrayList<>(6);
+        if (confirmEstimateFailed) {
+            bodyLines.add(Component
+                    .translatable("delta.ui.confirm.estimate_failed").getString());
+        } else if (confirmEstimate == null) {
+            // §32.12: a labeled measuring state, never an unexplained blank.
+            bodyLines.add(Component.translatable("delta.ui.confirm.pending")
+                    .getString() + DOT_PHASES[(int) ((System.nanoTime()
+                    / 400_000_000L) & 3L)]);
+        } else {
+            DeltaFeedback.EditEstimate est = confirmEstimate;
+            bodyLines.add(Component.translatable("delta.ui.confirm.sections",
+                    formatCount(est.sectionCount())).getString());
+            bodyLines.add(Component.translatable("delta.ui.confirm.chunks",
+                    formatCount(est.chunksToLoad())).getString());
+            bodyLines.add(Component.translatable("delta.ui.confirm.block_entities",
+                    formatCount(est.blockEntities())).getString());
+            bodyLines.add(Component.translatable("delta.ui.confirm.undo_space",
+                    PanelRows.formatBytes(est.undoSpaceBytes())).getString());
+            bodyLines.add(est.etaMillis() == S2CEditEstimate.ETA_UNKNOWN
+                    ? Component.translatable("delta.ui.confirm.eta_unknown")
+                            .getString()
+                    : Component.translatable("delta.ui.confirm.eta",
+                            PanelRows.formatDuration(est.etaMillis())).getString());
+        }
+        // §32.12 (:4561-4562): the dialog ALWAYS states how to undo —
+        // every branch commits through the same undoable path.
+        bodyLines.add(Component.translatable("delta.ui.confirm.undo").getString());
+        int sw = Math.min(CONFIRM_W, w - 2 * s.pad16());
+        int sh = s.pad8() + lineH + s.pad8()
+                + bodyLines.size() * (lineH + s.pad4()) + lineH + 2 * s.pad8();
+        int sx = (w - sw) / 2;
+        int sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
+        gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
+        gui.renderOutline(sx, sy, sw, sh, c.border());
+        String heading = Component.translatable("delta.ui.confirm.heading",
+                Component.translatable(pending.verbKey()).getString(),
+                formatCount(pending.blocks())).getString();
+        gui.drawString(font, heading, sx + s.pad8(), sy + s.pad8(),
+                c.textPrimary());
+        int y = sy + 2 * s.pad8() + lineH;
+        for (String line : bodyLines) {
+            gui.drawString(font, line, sx + s.pad8(), y,
+                    confirmEstimateFailed ? c.textPrimary() : c.textSecondary());
+            y += lineH + s.pad4();
+        }
+        // Buttons bottom-right: [Cancel][verb] (§32.12's example layout).
+        int by = sy + sh - s.pad8() - lineH - 4;
+        String confirmLabel = Component.translatable(pending.verbKey()).getString();
+        String cancelLabel = Component
+                .translatable("delta.ui.panels.jobs.cancel").getString();
+        int bx = sx + sw - s.pad8();
+        int cw = font.width(confirmLabel) + 2 * s.pad8();
+        bx -= cw;
+        gui.fill(bx, by - 4, bx + cw, by + lineH + 4, c.surface1());
+        gui.renderOutline(bx, by - 4, cw, lineH + 8, c.accent());
+        gui.drawString(font, confirmLabel, bx + s.pad8(), by, c.textPrimary());
+        confirmButtons.add(new ConfirmButton(bx, by - 4, cw, lineH + 8,
+                CONFIRM_ACTION_COMMIT));
+        int kw = font.width(cancelLabel) + 2 * s.pad8();
+        bx -= s.pad8() + kw;
+        gui.fill(bx, by - 4, bx + kw, by + lineH + 4, c.surface1());
+        gui.renderOutline(bx, by - 4, kw, lineH + 8, c.border());
+        gui.drawString(font, cancelLabel, bx + s.pad8(), by, c.textSecondary());
+        confirmButtons.add(new ConfirmButton(bx, by - 4, kw, lineH + 8,
+                CONFIRM_ACTION_CANCEL));
+    }
+
+    /** The dialog's recorded button rects: commit runs, cancel dismisses. */
+    private boolean handleConfirmClick(double x, double y) {
+        for (ConfirmButton b : confirmButtons) {
+            if (x < b.x() || x >= b.x() + b.w() || y < b.y() || y >= b.y() + b.h()) {
+                continue;
+            }
+            if (b.action() == CONFIRM_ACTION_COMMIT) {
+                // §31.14: the confirm press is the only path to the send.
+                pendingConfirm.commit().run();
+                pendingConfirm = null;
+                confirmEstimate = null;
+                confirmEstimateFailed = false;
+                confirmButtons.clear();
+            } else {
+                closeConfirmDialog();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * §32.12: the chip expands into the Jobs panel — a floater hosts it
+     * in every preset (Build's dock carries no jobs panel of its own;
+     * the floater is the §32.7-sanctioned route and rides the persisted
+     * layout like any drag-detached panel).
+     */
+    private void toggleJobsFloater() {
+        List<FloatingWindow> floaters = session.floaters();
+        for (int i = 0; i < floaters.size(); i++) {
+            if (floaters.get(i).content() instanceof DockNode.Panel p
+                    && LayoutPresets.PANEL_JOBS.equals(p.id())) {
+                List<FloatingWindow> next = new ArrayList<>(floaters);
+                next.remove(i);
+                session.setFloaters(next);
+                syncConfig();
+                saveConfig();
+                return;
+            }
+        }
+        TokenTheme.Spacing s = theme.spacing();
+        int fx = Math.max(0, layDockX - FloatingWindow.DEFAULT_W - s.pad8());
+        int fy = Math.max(layTopH + s.pad4(),
+                layBodyBottom - FloatingWindow.DEFAULT_H - 2 * s.pad8());
+        List<FloatingWindow> next = new ArrayList<>(floaters);
+        next.add(new FloatingWindow(fx, fy, FloatingWindow.DEFAULT_W,
+                FloatingWindow.DEFAULT_H, false,
+                new DockNode.Panel(LayoutPresets.PANEL_JOBS)));
+        session.setFloaters(next);
+        syncConfig();
+        saveConfig();
+    }
+
+    /**
+     * Dev-only capture seeding (#152 UI4, nightly shell lane): fills the
+     * Jobs board with one row per state shape, feeds the progress chip
+     * through the REAL feedback queue (accepted + progress for a fourth
+     * row), opens the Jobs floater and the confirm dialog in its
+     * measured-stats state — the UI4 surfaces in one deterministic
+     * frame. The shipping input path never reaches this; only
+     * {@code ClientSnapshotHarness} (env-gated) calls it.
+     */
+    public void seedUi4CaptureState() {
+        if (FEED == null || session == null) {
+            return;
+        }
+        JobBoard board = FEED.board();
+        // Running row: one progress sample → the labeled "measuring"
+        // state before a second sample can derive a rate (§32.12).
+        board.onAccepted(9001L, "delta.ui.verb.fill", 250_000L);
+        board.onProgress(9001L, 90_000L, 250_000L);
+        // Paused row: §31.14's first-class pause, ack-driven.
+        board.onAccepted(9002L, "delta.ui.verb.replace", 80_000L);
+        board.onJobControl(9002L, true);
+        // Completed row: terminal, frozen, no controls.
+        board.onAccepted(9003L, "delta.ui.verb.fill", 1_000L);
+        board.onCompleted(9003L);
+        // The chip rides the REAL drain path: queue accepted + progress
+        // for the local player, folded by the next render's drain. (No
+        // pending label was registered: the fourth row reads KEY_NONE.)
+        Minecraft mc = Minecraft.getInstance();
+        DeltaFeedbackQueue.offer(mc.player.getUUID(),
+                new DeltaFeedback.OpAccepted(9004L, 500_000L));
+        DeltaFeedbackQueue.offer(mc.player.getUUID(),
+                new DeltaFeedback.OpProgress(9004L, 250_000L, 500_000L));
+        // The Jobs floater (§32.7 route) — only if no panel hosts it.
+        boolean hosted = false;
+        for (FloatingWindow floater : session.floaters()) {
+            if (floater.content() instanceof DockNode.Panel panel
+                    && LayoutPresets.PANEL_JOBS.equals(panel.id())) {
+                hosted = true;
+                break;
+            }
+        }
+        if (!hosted) {
+            toggleJobsFloater();
+        }
+        // The modal dialog in its measured-stats state: a synthetic
+        // estimate with an id no real request can collide with (-1;
+        // real ids start at 1), so the drain correlation stays inert.
+        panelContent.dismissPopups();
+        pendingConfirm = new PendingConfirm("delta.ui.verb.fill", 12_480_000L, -1L,
+                () -> { });
+        confirmEstimate = new DeltaFeedback.EditEstimate(-1L, 12_480_000L, 3_072,
+                12, 3, 1_048_576L, 24_000L, List.of());
+        confirmEstimateFailed = false;
+    }
+
     private static int withAlpha(int argb, int percent) {
         if (percent >= 100) {
             return argb;
@@ -1065,6 +1325,18 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 return true;
             }
             openMenu = -1;
+            return true;
+        }
+        // #152 UI4: the confirm dialog is modal (§31.14) — it consumes
+        // every press; the chip toggles the Jobs floater above panels.
+        if (pendingConfirm != null) {
+            handleConfirmClick(x, y);
+            return true;
+        }
+        if (chipRect != null && x >= chipRect[0]
+                && x < chipRect[0] + chipRect[2] && y >= chipRect[1]
+                && y < chipRect[1] + chipRect[3]) {
+            toggleJobsFloater();
             return true;
         }
         // #151 UI2: panel widgets and open dropdown popups take the
@@ -1294,8 +1566,13 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int key = event.key();
         if (key == KEY_ESCAPE) {
             // §32.6: Escape cancels layers, NEVER closes the editor.
-            // The panel layer's ESC (open popups, palette search focus)
-            // comes first — it owns those semantics (§32.13).
+            // The modal confirm dialog's ESC cancels the dialog first
+            // (§31.14); then the panel layer's ESC (open popups, palette
+            // search focus) — it owns those semantics (§32.13).
+            if (pendingConfirm != null) {
+                closeConfirmDialog();
+                return true;
+            }
             if (panelContent.keyPressed(key)) {
                 return true;
             }
@@ -1535,6 +1812,40 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         session.hintSuccess();
     }
 
+    /**
+     * Jobs panel row buttons (#152 UI4, §32.7): the command channel
+     * carries them — §31.14's pause is a first-class state, §21.15's
+     * cancel is user-initiated cooperative cancellation.
+     */
+    @Override
+    public void onJobPause(long requestId) {
+        sendJobCommand(Commands.pause(requestId));
+    }
+
+    @Override
+    public void onJobResume(long requestId) {
+        sendJobCommand(Commands.resume(requestId));
+    }
+
+    @Override
+    public void onJobCancel(long requestId) {
+        sendJobCommand(Commands.cancel(requestId));
+        // Optimistic (§31.14): the row shows Cancelling now; the job's
+        // terminal record corrects it — E_CANCELLED confirms, a record
+        // the cancel raced (e.g. it already completed) rewrites.
+        FEED.board().markCancelling(requestId);
+    }
+
+    /** Send one job-control command through the connection. */
+    private void sendJobCommand(String command) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.getConnection() == null) {
+            return;
+        }
+        mc.getConnection().sendCommand(command);
+        session.hintSuccess();
+    }
+
     /** Undo the newest own-history entry (§32.6 undo row, §8.1). */
     private void undoSelection() {
         Minecraft mc = Minecraft.getInstance();
@@ -1605,12 +1916,91 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (mc.player == null) {
             return;
         }
-        for (Selection box : boxes) {
-            OpSender.sendFill(session.toolState(), FEED, AIR, box,
-                    "delta.ui.verb.delete");
-        }
-        session.hintSuccess();
+        ToolState tools = session.toolState();
+        Selection bbox = tools.selection().boundingBox().orElseThrow();
+        gateConfirm("delta.ui.verb.delete", boxes, bbox,
+                FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillParameters.of(AIR).toBytes(), () -> {
+                    for (Selection box : boxes) {
+                        OpSender.sendFill(tools, FEED, AIR, box,
+                                "delta.ui.verb.delete");
+                    }
+                    session.hintSuccess();
+                });
     }
+
+    /**
+     * §31.2 tier M + §31.14: above the configured threshold an edit
+     * confirms FIRST — the estimate round trip fills the dialog and the
+     * commit runs only on the confirm press. Below it the send is
+     * direct. The threshold total is the exact per-box sum (what the
+     * commit sends); the ESTIMATE covers the bounding box — a
+     * documented approximation consistent with the preview seeding
+     * (single-box selections, the common case, are exact).
+     */
+    private void gateConfirm(String verbKey, List<Selection> boxes,
+            Selection bbox, int operationTypeId, int operationSchemaVersion,
+            byte[] parameters, Runnable commit) {
+        long total = 0;
+        for (Selection box : boxes) {
+            total += box.volumeUpperBound();
+        }
+        if (total <= DeltaClientConfig.CONFIRM_THRESHOLD_BLOCKS.get()) {
+            commit.run();
+            return;
+        }
+        openConfirmDialog(verbKey, total, bbox, operationTypeId,
+                operationSchemaVersion, parameters, commit);
+    }
+
+    /** Open the confirm dialog and fire the estimate request (§31.14). */
+    private void openConfirmDialog(String verbKey, long totalBlocks,
+            Selection estimateRegion, int operationTypeId,
+            int operationSchemaVersion, byte[] parameters, Runnable commit) {
+        panelContent.dismissPopups(); // the modal owns the screen
+        long estimateId = OpSender.sendEstimate(estimateRegion, operationTypeId,
+                operationSchemaVersion, parameters);
+        FEED.registerEstimatePending(estimateId);
+        pendingConfirm = new PendingConfirm(verbKey, totalBlocks, estimateId,
+                commit);
+        confirmEstimate = null;
+        confirmEstimateFailed = false;
+        confirmButtons.clear();
+    }
+
+    /** §31.14: dismiss — Escape or the Cancel button. */
+    private void closeConfirmDialog() {
+        pendingConfirm = null;
+        confirmEstimate = null;
+        confirmEstimateFailed = false;
+        confirmButtons.clear();
+        setStatus("delta.ui.status.confirm_cancelled");
+    }
+
+    /** The confirm dialog's buttons, recorded at draw (§32.13 honesty). */
+    private record ConfirmButton(int x, int y, int w, int h, int action) {}
+
+    /** The modal dialog's action ids. */
+    private static final int CONFIRM_ACTION_CANCEL = 0;
+    private static final int CONFIRM_ACTION_COMMIT = 1;
+
+    /** The measuring spinner's dot phases (L74: static, zero-alloc). */
+    private static final String[] DOT_PHASES = {"", ".", "..", "..."};
+
+    /** The dialog's button row width cap. */
+    private static final int CONFIRM_W = 320;
+
+    /** The pending large-edit confirmation (#152 UI4, §31.14). */
+    private record PendingConfirm(String verbKey, long blocks, long estimateId,
+            Runnable commit) {}
+
+    private PendingConfirm pendingConfirm;
+    /** The server's estimate for the open dialog (null = measuring). */
+    private DeltaFeedback.EditEstimate confirmEstimate;
+    private boolean confirmEstimateFailed;
+    private final List<ConfirmButton> confirmButtons = new ArrayList<>();
+    /** The progress chip's rect (recorded at draw; click = Jobs floater). */
+    private int[] chipRect;
 
     /** Deselect everything and disarm pending gestures (§32.6). */
     private void deselectAll() {
@@ -1764,6 +2154,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * Commit the active tool's op (§32.6 fill/replace rows): every
      * selected box is ONE sequential C2S op — the wire carries a
      * single Selection; the rate limiter may refuse some (PR-body).
+     * Above the confirm threshold (§31.2 tier M) the send routes
+     * through the dialog first (§31.14).
      */
     private void commitToolOp(String tool) {
         List<Selection> boxes = session.toolState().selection().boxes();
@@ -1772,26 +2164,39 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             return;
         }
         ToolState tools = session.toolState();
+        Selection bbox = tools.selection().boundingBox().orElseThrow();
         if ("fill".equals(tool)) {
             if (tools.fill() == null) {
                 setStatus("delta.ui.status.fill_no_target");
                 return;
             }
-            for (Selection box : boxes) {
-                OpSender.sendFill(tools, FEED, tools.fill().target(), box,
-                        "delta.ui.verb.fill");
-            }
+            FillParameters parameters = FillParameters.of(tools.fill().target());
+            gateConfirm("delta.ui.verb.fill", boxes, bbox,
+                    FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                    parameters.toBytes(), () -> {
+                        for (Selection box : boxes) {
+                            OpSender.sendFill(tools, FEED, parameters.target(),
+                                    box, "delta.ui.verb.fill");
+                        }
+                        session.hintSuccess();
+                    });
         } else {
             if (tools.replace() == null) {
                 setStatus("delta.ui.status.replace_no_mask");
                 return;
             }
-            for (Selection box : boxes) {
-                OpSender.sendReplace(tools, FEED, tools.replace().from(),
-                        tools.replace().to(), box, "delta.ui.verb.replace");
-            }
+            ReplaceParameters parameters = ReplaceParameters.of(
+                    tools.replace().from(), tools.replace().to());
+            gateConfirm("delta.ui.verb.replace", boxes, bbox,
+                    ReplaceOperation.TYPE_ID, ReplaceOperation.SCHEMA_VERSION,
+                    parameters.toBytes(), () -> {
+                        for (Selection box : boxes) {
+                            OpSender.sendReplace(tools, FEED, parameters.from(),
+                                    parameters.to(), box, "delta.ui.verb.replace");
+                        }
+                        session.hintSuccess();
+                    });
         }
-        session.hintSuccess();
     }
 
     /**
@@ -1908,6 +2313,19 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         FeedbackFeed.Status status = FEED.takeStatus();
         if (status != null) {
             setStatusComponent(composeStatus(status));
+        }
+        // #152 UI4: the estimate round trip feeds the confirm dialog —
+        // its rejection routes to the dialog in place, never the toast
+        // stack (§31.14). Stale estimates (dialog closed first) drop.
+        DeltaFeedback.EditEstimate estimate = FEED.takeEstimate();
+        if (estimate != null && pendingConfirm != null
+                && estimate.requestId() == pendingConfirm.estimateId()) {
+            confirmEstimate = estimate;
+        }
+        FeedbackFeed.EstimateRejection rejection = FEED.takeEstimateRejection();
+        if (rejection != null && pendingConfirm != null
+                && rejection.requestId() == pendingConfirm.estimateId()) {
+            confirmEstimateFailed = true;
         }
     }
 

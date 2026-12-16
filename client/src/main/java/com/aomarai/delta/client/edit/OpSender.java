@@ -8,6 +8,7 @@ import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.ReplaceOperation;
 import com.aomarai.delta.core.ReplaceParameters;
 import com.aomarai.delta.core.Selection;
+import com.aomarai.delta.network.C2SEditEstimate;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
 import java.util.concurrent.atomic.AtomicLong;
@@ -73,6 +74,30 @@ public final class OpSender {
         ClientPacketDistributor.sendToServer(request);
         tools.history().add(requestId, labelKey, estimate);
         feed.registerPending(requestId, labelKey);
+        return requestId;
+    }
+
+    /**
+     * Request the server-side estimate for the confirm dialog (#152
+     * UI4, §31.14): read-only — no history entry, no pending label, no
+     * board row; the caller arms the feed's estimate-pending set so the
+     * rejection routes to the dialog instead of the toast stack. The id
+     * shares {@link #NEXT_REQUEST_ID}: ids stay globally unique, and an
+     * estimate never creates a server job.
+     *
+     * @return the estimate request id, for the caller's correlation
+     */
+    public static long sendEstimate(Selection selection, int operationTypeId,
+            int operationSchemaVersion, byte[] parameters) {
+        long requestId = NEXT_REQUEST_ID.getAndIncrement();
+        ClientPacketDistributor.sendToServer(new C2SEditEstimate(
+                DeltaProtocol.PROTOCOL_VERSION,
+                requestId,
+                operationTypeId,
+                operationSchemaVersion,
+                selection,
+                parameters,
+                SEED));
         return requestId;
     }
 

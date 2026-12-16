@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -64,9 +65,10 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  * Operator commands (§19.5): the server-side, client-mod-free surface —
  * {@code /edit fill}, {@code /edit status}, {@code /edit cancel},
  * {@code /edit undo}, the clipboard trio {@code /edit copy}, {@code
- * /edit cut}, {@code /edit paste} (#135) and the admin row {@code
- * /edit admin} (#146) — registered on the server so players without the
- * client mod and the server console can use the permitted ones.
+ * /edit cut}, {@code /edit paste} (#135), the job-control row {@code
+ * /edit pause} / {@code /edit resume} (#152 UI4, §31.14) and the admin
+ * row {@code /edit admin} (#146) — registered on the server so players
+ * without the client mod and the server console can use the permitted ones.
  * Every command works from the console, with audit entries attributed to
  * the console (§19.5, §25.3) — except {@code undo}: the console has no
  * own history to undo, so it is refused (CL-1, #61 review); the admin
@@ -127,8 +129,9 @@ public final class EditCommands {
      * cut|paste}, plus {@code save|load} (#137 — blueprint persistence,
      * beyond the table) and {@code /edit admin} (#146 — the operator
      * tooling row). The surface grows per milestone — fill/status/cancel
-     * (M2), undo (M3, #61), copy/cut/paste (M7, #135), admin (M8, #146);
-     * the redo and dry-run rows of the §19.5 table stay deferred.
+     * (M2), undo (M3, #61), copy/cut/paste (M7, #135), admin (M8, #146),
+     * job control pause/resume (#152 UI4, §31.14); the redo and dry-run
+     * rows of the §19.5 table stay deferred.
      *
      * <p>Positional-optionals convention: an optional argument can only
      * follow the options before it, so {@code /edit copy} takes the air
@@ -161,6 +164,16 @@ public final class EditCommands {
                         .executes(ctx -> cancel(ctx, null))
                         .then(Commands.argument("job", IntegerArgumentType.integer())
                                 .executes(ctx -> cancel(ctx,
+                                        IntegerArgumentType.getInteger(ctx, "job")))))
+                .then(Commands.literal("pause")
+                        .executes(ctx -> pause(ctx, null))
+                        .then(Commands.argument("job", IntegerArgumentType.integer())
+                                .executes(ctx -> pause(ctx,
+                                        IntegerArgumentType.getInteger(ctx, "job")))))
+                .then(Commands.literal("resume")
+                        .executes(ctx -> resume(ctx, null))
+                        .then(Commands.argument("job", IntegerArgumentType.integer())
+                                .executes(ctx -> resume(ctx,
                                         IntegerArgumentType.getInteger(ctx, "job")))))
                 .then(Commands.literal("undo")
                         .executes(ctx -> undo(ctx, 1))
@@ -508,11 +521,20 @@ public final class EditCommands {
     }
 
     /**
-     * {@code /edit cancel [job]} (§19.5): still a stub — cooperative
-     * cancellation (§21.15) is deferred (CL-8 in
-     * docs/design-clarifications.md), so the job id is parsed, audited
-     * (outcome=not-implemented) and ignored; the player gets the noop
-     * message (delta.command.cancel.noop).
+     * {@code /edit cancel [job]} (§19.5, §21.15, #152 UI4): cooperative
+     * cancellation of a running or queued job. The job id is the request
+     * id the admin queue row displays; without one, the actor's newest
+     * active job. Scope (§21.15 "Owner or admin"): a player acts on
+     * their own jobs only — an admin player canceling OTHERS' jobs
+     * through a player command is recorded follow-up — and the console
+     * (the trusted operator channel) reaches any job. The flag is
+     * consumed at the job's next loop top: the current unit finishes,
+     * applied work stays undoable through the partial capture (§21.15
+     * "keep or roll back" — rolling back is the existing {@code /edit
+     * undo}), and the job fails terminally with the typed {@link
+     * ErrorCode#E_CANCELLED}, distinct from a §19.4 revocation.
+     * Audited like any administrative action (§25.3); the job's own
+     * terminal line carries the cancellation outcome.
      */
     private static int cancel(CommandContext<CommandSourceStack> ctx, Integer job) {
         CommandSourceStack source = ctx.getSource();
@@ -521,11 +543,105 @@ public final class EditCommands {
             feedback(source, denial);
             return 0;
         }
+        ServerPlayer player = playerOf(source);
+        OpJob target = resolveJobControlTarget(player, job);
+        if (target == null) {
+            return jobControlNoJob(source);
+        }
         // Cancellation is an administrative action: always audited (§25.3).
+        // The terminal audit rides the job's own failTerminal line (the
+        // cancelRequested flag); this line records the request itself.
         DeltaMod.LOGGER.info("Delta job cancel requested (command): actor={} jobId={} "
-                + "outcome=not-implemented", source.getTextName(), job);
-        source.sendSuccess(() -> Component.translatable("delta.command.cancel.noop"), false);
+                + "outcome=requested", source.getTextName(), target.requestId);
+        target.requestCancel(ErrorCode.E_CANCELLED);
+        source.sendSuccess(() -> Component.translatable("delta.command.cancel.requested",
+                DeltaMessages.number(player, target.requestId)), false);
         return 1;
+    }
+
+    /**
+     * {@code /edit pause [job]} (§31.14, #152 UI4): "a pause is a
+     * first-class state, not a cancel" — the job keeps its slot and chunk
+     * tickets and stops consuming budget at its next loop top; {@code
+     * /edit resume} (or a cancel — a cancel always wins over a pause)
+     * ends it. Same scope as {@code /edit cancel}. The client's Jobs
+     * panel learns the state through the {@link DeltaFeedback.OpJobControl}
+     * projection; the chat line stays the server's own record.
+     */
+    private static int pause(CommandContext<CommandSourceStack> ctx, Integer job) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = queryDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        ServerPlayer player = playerOf(source);
+        OpJob target = resolveJobControlTarget(player, job);
+        if (target == null) {
+            return jobControlNoJob(source);
+        }
+        DeltaMod.LOGGER.info("Delta job pause requested (command): actor={} jobId={} "
+                + "outcome=requested", source.getTextName(), target.requestId);
+        target.requestPause();
+        source.sendSuccess(() -> Component.translatable("delta.command.pause.requested",
+                DeltaMessages.number(player, target.requestId)), false);
+        offerFeedback(source, new DeltaFeedback.OpJobControl(target.requestId, true));
+        return 1;
+    }
+
+    /**
+     * {@code /edit resume [job]} (§31.14, #152 UI4): lifts a pause — the
+     * job resumes at its next loop top, same cursor, same tickets. A
+     * stray resume (the job is not paused) clears harmlessly.
+     */
+    private static int resume(CommandContext<CommandSourceStack> ctx, Integer job) {
+        CommandSourceStack source = ctx.getSource();
+        Rejection denial = queryDenial(source);
+        if (denial != null) {
+            feedback(source, denial);
+            return 0;
+        }
+        ServerPlayer player = playerOf(source);
+        OpJob target = resolveJobControlTarget(player, job);
+        if (target == null) {
+            return jobControlNoJob(source);
+        }
+        DeltaMod.LOGGER.info("Delta job resume requested (command): actor={} jobId={} "
+                + "outcome=requested", source.getTextName(), target.requestId);
+        target.requestResume();
+        source.sendSuccess(() -> Component.translatable("delta.command.resume.requested",
+                DeltaMessages.number(player, target.requestId)), false);
+        offerFeedback(source, new DeltaFeedback.OpJobControl(target.requestId, false));
+        return 1;
+    }
+
+    /**
+     * Resolves the job-control target (§21.15, #152 UI4): an explicit
+     * request id, or the actor's newest active job. A player only ever
+     * reaches their own jobs; the console (owner null) reaches any job.
+     * The int argument never approaches 2^31 within a session (per-session
+     * request ids start at 1 and count up). Newest first: the no-arg form
+     * targets the most recently submitted job (FIFO tail), and an explicit
+     * id scan prefers the newest match. Server thread only — the
+     * scheduler's list is main-thread state (§AGENTS.md hard rule 3).
+     */
+    private static OpJob resolveJobControlTarget(ServerPlayer player, Integer job) {
+        List<OpJob> active = OpScheduler.activeJobsSnapshot();
+        UUID owner = player != null ? player.getUUID() : null;
+        for (int i = active.size() - 1; i >= 0; i--) {
+            OpJob candidate = active.get(i);
+            boolean ownerMatch = owner == null || Objects.equals(candidate.owner(), owner);
+            if (ownerMatch && (job == null || candidate.requestId == job)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** The shared "no active job matches" refusal (§22.7 key, #152 UI4). */
+    private static int jobControlNoJob(CommandSourceStack source) {
+        source.sendFailure(Component.translatable("delta.command.job.nojob"));
+        return 0;
     }
 
     /**

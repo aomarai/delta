@@ -1,11 +1,11 @@
 # Delta wire protocol schema snapshot. Generated from DeltaPayloads.PAYLOADS;
 # regenerate with './gradlew :network:test -Ddelta.schema.update=true'.
-protocolVersion: 5
+protocolVersion: 6
 caps:
   maxC2sBytes: 8192
   maxS2cBytes: 1048576
 rejectReasons: VERSION_MISMATCH, NOT_PERMITTED, SERVER_DISABLED, RATE_LIMITED, MALFORMED
-errorCodes: E_NOT_PERMITTED, E_TOO_LARGE, E_MALFORMED, E_VERSION, E_QUOTA, E_BUSY, E_UNLOADED, E_PROTECTED, E_OUT_OF_WORLD, E_MISSING_BLOCKS, E_UNSUPPORTED_BLOCK, E_CONFLICT, E_INTERNAL, E_TIMEOUT
+errorCodes: E_NOT_PERMITTED, E_TOO_LARGE, E_MALFORMED, E_VERSION, E_QUOTA, E_BUSY, E_UNLOADED, E_PROTECTED, E_OUT_OF_WORLD, E_MISSING_BLOCKS, E_UNSUPPORTED_BLOCK, E_CONFLICT, E_INTERNAL, E_TIMEOUT, E_CANCELLED
 payloads:
   - channel: delta:c2s_hello
     direction: TO_SERVER
@@ -44,6 +44,16 @@ payloads:
     field: long seed
     field: int flags
     field: long declaredSizeEstimate
+  - channel: delta:c2s_edit_estimate
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SEditEstimate
+    field: int protocolVersion
+    field: long requestId
+    field: int operationTypeId
+    field: int operationSchemaVersion
+    field: com.aomarai.delta.core.Selection selection
+    field: byte[] parameters
+    field: long seed
   - channel: delta:s2c_op_accepted
     direction: TO_CLIENT
     class: com.aomarai.delta.network.S2COpAccepted
@@ -71,6 +81,18 @@ payloads:
     field: long blocksChanged
     field: long elapsedMillis
     field: java.lang.String patchHash
+  - channel: delta:s2c_edit_estimate
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CEditEstimate
+    field: int protocolVersion
+    field: long requestId
+    field: long estimatedBlocks
+    field: int sectionCount
+    field: int chunksToLoad
+    field: int blockEntities
+    field: long undoSpaceBytes
+    field: long etaMillis
+    field: java.util.List<com.aomarai.delta.network.S2CEditEstimate$EditWarning> warnings
   - channel: delta:c2s_clipboard_begin
     direction: TO_SERVER
     class: com.aomarai.delta.network.C2SClipboardBegin

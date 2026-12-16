@@ -1,14 +1,17 @@
 package com.aomarai.delta.client.ui.tool;
 
+import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.network.DeltaFeedback;
 import com.aomarai.delta.network.DeltaFeedbackQueue;
 import com.aomarai.delta.network.OpFeedbackKeys;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -27,9 +30,10 @@ import java.util.UUID;
  * status line (§32.6:4255-4256); otherwise the completion is generic.
  * The single-client assumption is documented in the PR body.
  *
- * <p>Progress records are tracked but the progress CHIP is UI4 (§32.12
- * split, README decision): the feed keeps the latest in-flight numbers;
- * the P0 screen does not render a chip.
+ * <p>The feed also folds the op-lifecycle events into the {@link JobBoard}
+ * (#152 UI4, §32.7) — the Jobs panel and the progress chip consume it —
+ * and holds the latest {@link DeltaFeedback.EditEstimate} for the
+ * confirm dialog, consume-once exactly like the status line.
  */
 public final class FeedbackFeed {
 
@@ -40,19 +44,64 @@ public final class FeedbackFeed {
     public record Progress(long requestId, long blocksDone, long blocksTotal) {}
 
     /**
+     * A confirm-dialog estimate's rejection (#152 UI4): the dialog shows
+     * the failure in place (§31.14) — it never reaches the toast stack.
+     */
+    public record EstimateRejection(long requestId, ErrorCode code) {}
+
+    /**
      * A status-line event: a lang key plus raw arguments (numbers stay
      * raw — the screen formats with the player's locale at composition).
      */
     public record Status(String key, List<Object> args) {}
 
     private final OwnHistory history;
+    private final JobBoard board = new JobBoard();
     private final Map<Long, String> pendingLabels = new HashMap<>();
     private Status status;
     private Progress progress;
+    private DeltaFeedback.EditEstimate estimate;
+    /** Estimate ids the dialog waits on — their rejections route there. */
+    private final Set<Long> estimatePending = new HashSet<>();
+    private EstimateRejection estimateRejected;
     private boolean expectUndo;
 
     public FeedbackFeed(OwnHistory history) {
         this.history = Objects.requireNonNull(history, "history");
+    }
+
+    /** The job-tracking model the Jobs panel and chip render (#152 UI4). */
+    public JobBoard board() {
+        return board;
+    }
+
+    /**
+     * Consume-once estimate for the confirm dialog (#152 UI4, §31.14):
+     * the latest {@link DeltaFeedback.EditEstimate}, cleared on read —
+     * the dialog opens once per estimate, the same discipline as
+     * {@link #takeStatus()}. Null when no estimate is pending.
+     */
+    public DeltaFeedback.EditEstimate takeEstimate() {
+        DeltaFeedback.EditEstimate taken = estimate;
+        estimate = null;
+        return taken;
+    }
+
+    /**
+     * Arm the estimate-rejection routing (#152 UI4): an estimate id's
+     * {@link DeltaFeedback.OpRejected} goes to {@link
+     * #takeEstimateRejection} instead of the toast stack — the confirm
+     * dialog shows the failure in place (§31.14).
+     */
+    public void registerEstimatePending(long requestId) {
+        estimatePending.add(requestId);
+    }
+
+    /** Consume-once estimate rejection (null when none is pending). */
+    public EstimateRejection takeEstimateRejection() {
+        EstimateRejection taken = estimateRejected;
+        estimateRejected = null;
+        return taken;
     }
 
     /** Bind a client-submitted request id to its verb label key. */
@@ -103,19 +152,32 @@ public final class FeedbackFeed {
                     String label = pendingLabels.get(accepted.requestId());
                     status = new Status("delta.ui.status.op_accepted",
                             List.of(label == null ? "" : label, accepted.estimatedCostBlocks()));
+                    board.onAccepted(accepted.requestId(),
+                            label == null ? "" : label, accepted.estimatedCostBlocks());
                 }
                 case DeltaFeedback.OpProgress tick -> {
                     progress = new Progress(tick.requestId(), tick.blocksDone(),
+                            tick.blocksTotal());
+                    board.onProgress(tick.requestId(), tick.blocksDone(),
                             tick.blocksTotal());
                 }
                 case DeltaFeedback.OpCompleted completed -> {
                     onCompleted(completed);
                 }
                 case DeltaFeedback.OpRejected rejected -> {
+                    if (estimatePending.remove(rejected.requestId())) {
+                        // The confirm dialog owns this failure (§31.14):
+                        // no toast, no board row, no pending label.
+                        estimateRejected =
+                                new EstimateRejection(rejected.requestId(),
+                                        rejected.code());
+                        break;
+                    }
                     pendingLabels.remove(rejected.requestId());
                     if (progress != null && progress.requestId() == rejected.requestId()) {
                         progress = null;
                     }
+                    board.onRejected(rejected.requestId(), rejected.code());
                     toasts.add(new Toast(
                             OpFeedbackKeys.messageKey(rejected.code()),
                             OpFeedbackKeys.hintKey(rejected.code()),
@@ -131,6 +193,17 @@ public final class FeedbackFeed {
                     status = new Status("delta.ui.status.clipboard_empty",
                             List.of(empty.action()));
                 }
+                case DeltaFeedback.OpJobControl control -> {
+                    // The Jobs panel's pause/resume state (#152 UI4); the
+                    // job's own terminal record stays the authority on
+                    // what happened to the work.
+                    board.onJobControl(control.requestId(), control.paused());
+                }
+                case DeltaFeedback.EditEstimate estimateEvent -> {
+                    // The confirm dialog's input (§31.14): held consume-once
+                    // for the screen's drain, latest wins while pending.
+                    estimate = estimateEvent;
+                }
             }
         }
         return toasts;
@@ -141,6 +214,7 @@ public final class FeedbackFeed {
         if (progress != null && progress.requestId() == completed.requestId()) {
             progress = null;
         }
+        board.onCompleted(completed.requestId());
         if (label != null) {
             history.markCompleted(completed.requestId(), completed.blocksChanged());
             status = new Status("delta.ui.status.op_done",

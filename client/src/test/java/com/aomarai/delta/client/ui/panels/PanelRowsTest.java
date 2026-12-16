@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aomarai.delta.client.ui.palette.PaletteEntry;
 import com.aomarai.delta.client.ui.shell.LayoutPresets;
+import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.OwnHistory;
 import com.aomarai.delta.client.ui.tool.ReplaceSettings;
 import com.aomarai.delta.client.ui.tool.SelectionState;
@@ -45,13 +46,65 @@ class PanelRowsTest {
                 PanelRows.titleKey(LayoutPresets.PANEL_SELECTION_INFO));
         assertEquals(PanelRows.KEY_TITLE_HISTORY,
                 PanelRows.titleKey(LayoutPresets.PANEL_HISTORY));
-        // The stub panels keep the renderer's "panel:<id>" title.
-        assertNull(PanelRows.titleKey(LayoutPresets.PANEL_JOBS));
+        // Jobs landed with #152 UI4 (§32.7).
+        assertEquals(PanelRows.KEY_TITLE_JOBS,
+                PanelRows.titleKey(LayoutPresets.PANEL_JOBS));
+        // The remaining stub panels keep the renderer's "panel:<id>" title.
         assertNull(PanelRows.titleKey(LayoutPresets.PANEL_BLUEPRINTS));
         assertNull(PanelRows.titleKey(LayoutPresets.PANEL_LAYERS));
         assertNull(PanelRows.titleKey(LayoutPresets.PANEL_HEIGHTMAP));
         assertNull(PanelRows.titleKey("something_else"));
         assertNull(PanelRows.titleKey(null));
+    }
+
+    // --- jobs row composition (#152 UI4, §32.7) ---
+
+    @Test
+    void jobRowsMirrorTheBoardStates() {
+        JobBoard board = new JobBoard();
+        board.onAccepted(1L, "delta.ui.verb.fill", 100L);
+        board.markCancelling(1L);
+        board.onAccepted(2L, "delta.ui.verb.replace", 100L);
+        board.onJobControl(2L, true);
+        board.onAccepted(3L, "delta.ui.verb.delete", 100L);
+        board.onCompleted(3L);
+        List<PanelRows.JobRow> rows = PanelRows.jobRows(board);
+        assertEquals(3, rows.size());
+        assertEquals(1L, rows.get(0).requestId());
+        assertEquals("delta.ui.verb.fill", rows.get(0).labelKey());
+        assertEquals("delta.ui.panels.jobs.state.cancelling",
+                rows.get(0).stateKey());
+        assertTrue(rows.get(0).live());
+        assertTrue(rows.get(0).cancelling());
+        assertEquals(2L, rows.get(1).requestId());
+        assertEquals("delta.ui.panels.jobs.state.paused", rows.get(1).stateKey());
+        assertTrue(rows.get(1).resumable());
+        assertEquals(3L, rows.get(2).requestId());
+        assertEquals("delta.ui.panels.jobs.state.completed",
+                rows.get(2).stateKey());
+        assertFalse(rows.get(2).live());
+        assertFalse(rows.get(2).resumable());
+    }
+
+    @Test
+    void formatCountGroupsThousands() {
+        assertEquals("0", PanelRows.formatCount(0L));
+        assertEquals("999", PanelRows.formatCount(999L));
+        assertEquals("1,000", PanelRows.formatCount(1_000L));
+        assertEquals("12,480,000", PanelRows.formatCount(12_480_000L));
+    }
+
+    @Test
+    void durationAndBytesFormatCompactly() {
+        assertEquals("850 ms", PanelRows.formatDuration(850L));
+        assertEquals("12 s", PanelRows.formatDuration(12_345L));
+        assertEquals("1 m 05 s", PanelRows.formatDuration(65_000L));
+        assertEquals("2 h 3 m", PanelRows.formatDuration(2 * 3600_000L
+                + 3 * 60_000L));
+        assertEquals("", PanelRows.formatDuration(JobBoard.ETA_UNKNOWN));
+        assertEquals("512 B", PanelRows.formatBytes(512L));
+        assertEquals("1.0 KiB", PanelRows.formatBytes(1024L));
+        assertEquals("1.5 MiB", PanelRows.formatBytes(1572864L));
     }
 
     // --- tool_settings row composition per tool id ---

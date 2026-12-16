@@ -21,8 +21,15 @@ public final class DeltaProtocol {
      * changed shape, and client and server ship in lockstep in one jar
      * (§6.1 CL discipline — an older client is refused at the handshake,
      * never mismatched mid-session).
+     *
+     * <p>v6 (#152 UI4, §31.14/§32.7): the additive large-edit estimate
+     * payload pair ({@code c2s_edit_estimate} / {@code s2c_edit_estimate})
+     * that feeds the confirm dialog's server-truth stats, and the appended
+     * {@code E_CANCELLED} rejection code distinguishing a user-initiated
+     * job cancel from a §19.4 permission revocation. Additive only: no
+     * existing payload changed shape and no existing enum ordinal moved.
      */
-    public static final int PROTOCOL_VERSION = 5;
+    public static final int PROTOCOL_VERSION = 6;
 
     /** String form of {@link #PROTOCOL_VERSION} for registrar metadata. */
     public static final String PROTOCOL_VERSION_STRING = Integer.toString(PROTOCOL_VERSION);

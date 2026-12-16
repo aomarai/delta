@@ -1,4 +1,4 @@
-# UI shell and P0 tools (#149, #151)
+# UI shell, P0 tools and job lifecycle (#149, #151, #152)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
@@ -6,7 +6,9 @@ mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
 accessibility (§32.13), persistence (§32.15). UI2 (#151) landed the P0
 tools on top of it: selection, fill, replace, move, the clipboard/undo
 command channel, the op feedback loop and the four real dock panels
-(tool settings, block palette, selection info, history).
+(tool settings, block palette, selection info, history). UI4 (#152)
+landed the job lifecycle on top: the jobs panel body, the large-edit
+confirm dialog with its dedicated estimate seam, and the progress chip.
 
 ## Architecture (§32.15 layering)
 
@@ -75,7 +77,7 @@ classpath; `Ctrl` means `MOD_CONTROL_OR_COMMAND`, i.e. Cmd on macOS):
 | `ui.copy` / `cut` / `paste` | Ctrl/Cmd+C / X / V | real — command channel (§8.1 grammar) |
 | `ui.delete` | Del | real — air-fill over the selection (C2S op path) |
 | `ui.deselect` | Ctrl/Cmd+D | real — clears boxes + pending gesture |
-| `ui.confirm` | Enter | status until the UI4 large-edit dialog |
+| `ui.confirm` | Enter | status — the large-edit confirmation is threshold-gated on the commit paths (#152), Enter itself stays a status |
 | `ui.palette` | Ctrl/Cmd+K | real — focuses the palette panel's search field |
 
 Every bind is real infrastructure from day one: registered in the router,
@@ -176,6 +178,81 @@ scissor nor covered by panels drawn after it (§32.7 windows and
 panels). The null-decorator spike path skips the flush — byte-identical
 to #149.
 
+## Job lifecycle — jobs panel, confirm dialog, chip (#152)
+
+**JobBoard (pure)** — `client/ui/tool/JobBoard`: a FIFO model of the
+session's ops. Live jobs carry measured counts (done/total from
+`DeltaFeedback.OpProgress`); rate comes from consecutive samples
+(`long[3] {nanos, blocks, hasSample}` — an explicit flag, the test clock
+starting at 0 makes "is there a sample" unguessable from the value);
+ETA is derived (unknown until two samples). Terminal jobs (done /
+cancelled / failed) freeze on first terminal state, cap at 16 with
+oldest-evicted. `rows()` is cached and invalidated on mutation only —
+the draw path never recomposes (L74). Pure: no MC types.
+
+**Jobs panel body** — `PANEL_JOBS` in the terrain preset (presets
+unchanged; the chip click opens a FLOATER hosting the same panel,
+§32.7-sanctioned, persisted via the shell config). Rows show state
+chip, `X of Y blocks` (grouped counts — `PanelRows.formatCount` uses
+ROOT locale grouping, pure like its siblings; the screen-level status /
+dialog / chip text keeps the locale-aware format), rate and ETA when
+they fit the row width (staged fit — `GuiGraphics.drawString` has NO
+max-width overload; the rate/ETA tail is appended only while it fits,
+overflow clips at the body scissor). Pause/resume/cancel buttons anchor
+right (cancel rightmost). Cancel is optimistic (`markCancelling` on
+press); pause/resume are NOT — on a dedicated server the ack rides
+`DeltaFeedback.OpJobControl` (in-JVM queue, no wire footprint) and a
+remote server has no command channel back (§31.14 seam documented).
+Empty state, wheel scroll and the popup-dismiss path follow the other
+panel bodies.
+
+**Threshold confirm dialog (§31.2 tier-M)** — `gateConfirm` runs on the
+fill/replace/delete commit paths: it sums the EXACT per-box
+`volumeUpperBound()` and compares against
+`DeltaClientConfig.CONFIRM_THRESHOLD_BLOCKS` (mod config, default
+1,000,000; origin comment in the config class). Below threshold the
+commit runs untouched. Above it the dialog opens: heading `Fill
+12,480,000 blocks?`-style, body = sections, chunks to load, block
+entities, undo space, estimated time; pending DOT_PHASES blink at
+400 ms while the estimate round-trip is in flight; buttons are raw hit
+rects recorded at draw (settings/menu precedent, not ButtonWidget).
+
+**Estimate seam** — a dedicated payload pair (`C2SEditEstimate` /
+`S2CEditEstimate`, protocol v6 — the schema bumps even for additive
+changes, v5/#144 precedent) answered by `EditEstimateHandler`: the
+request covers the selection's BOUNDING BOX (a documented
+approximation — per-box exactness would need one round-trip per box;
+the `gateConfirm` javadoc carries the rationale). Estimate ids share
+`OpSender.NEXT_REQUEST_ID`; they get no history entry, label or board
+row. Failure handling: a failed estimate downgrades the dialog to
+pending-style stats (commit still allowed); an estimate REJECTION (e.g.
+`E_UNLOADED` on a far box — mask evaluation is replace-only, fill
+plans never read blocks) is routed to the dialog in place, never to a
+toast (ids armed in `FeedbackFeed.estimatePending`, correlated against
+`pendingConfirm.estimateId()`, stale ids drop).
+
+**Server seams** — pause/resume/cancel flags are consumed at the
+`advance()` loop top AFTER the cancel check (cancel wins a tie); a
+paused job flushes and yields but keeps its slot and tickets (a pause
+is a first-class state, not a cancel — §31.14); resume drains normally.
+`E_CANCELLED` is appended at the end of `ErrorCode` (sanctioned
+append-at-end, E_TIMEOUT/#136 precedent; §19.4 revocation keeps mapping
+to `E_NOT_PERMITTED`); keys auto-derive
+(`delta.op_rejected.e_cancelled` / `delta.op_hint.e_cancelled`).
+Phase labels (§31.14 names the phases) are DEFERRED: wire progress is
+counts-only, the client derives percent/rate/ETA/state (recorded gap +
+follow-up issue).
+
+**Progress chip (§32.12)** — bottom-right of the viewport, one status
+band above the status line: a 64 px track + accent fill (measured
+fraction of the live job) + `Job: X of Y blocks`. The click toggles the
+Jobs floater. The chip stays VISIBLE under the modal dialog — the
+dialog consumes every press while open, so the chip has no hidden click
+path, and the two never overlap geometrically (dialog centered, chip
+bottom-right). Loading states: the measuring row (`90,000 of 250,000
+blocks · measuring`) and the dialog's pending dots cover §32.12's
+"show measuring/pending states".
+
 ## Config and persistence (§32.15)
 
 Per-player file: `<configDir>/delta/ui/<sanitized-player>-shell.json`
@@ -271,14 +348,20 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   bodies is the scrollable column above. No milestone committed.
 - Quick menu, command palette chrome beyond the panel, keybind EDITOR
   (remap UI) — UI3.
-- Brush (caption row only), ruler (gated), jobs/blueprints/layers/
-  heightmap panel bodies (stubs) — UI3/UI4.
+- Brush (caption row only), ruler (gated), blueprints/layers/heightmap
+  panel bodies (stubs) — UI3/UI5. The jobs panel body landed in #152.
 - Weighted palettes, palette drag-reorder, convert-to-shape, mask
   editor, session-persistent favorites/recents — no milestone committed;
   the P0 palette is search + tag filter + favorites + recents.
 - Paste ghost display (paste commits through the server clipboard; no
-  client-side ghost before commit), op progress chip — UI4.
-- Redo — M9 (§22.2). Confirm flow — UI4 large-edit dialog.
+  client-side ghost before commit). The op progress chip landed in #152.
+- Redo — M9 (§22.2). The large-edit confirm flow landed in #152 (the
+  `ui.confirm` bind itself stays a status; the dialog is
+  threshold-gated on the commit paths).
+- Job phase labels (§31.14) — wire progress is counts-only; follow-up
+  issue recorded. Admin cancel of OTHERS' jobs — the console path
+  covers it; follow-up issue recorded. Pause/resume acks are in-JVM
+  only (dedicated-server command-channel limitation, documented).
 - Multi-box commits are sequential C2S ops; the server rate limiter may
   refuse individual ops (each refusal toasts). Copy/cut take the
   bounding box (the grammar carries one box).
@@ -311,5 +394,15 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   (real panel bodies + translated titles replace the stubs); the E2E
   server proof line stays byte-identical (the client commit paths ride
   existing wire types). GUI scale 3 at 1280×800.
+- UI4 (#152): JobBoard (+9), PanelRows jobs rows (+3, grouped counts),
+  PayloadCodec estimate round-trips (+3) and the regenerated protocol
+  v6 golden — client 411, network 39, server 258, core 140: 848 total,
+  0 failures. E2E cases 36-39 prove the estimate (accept + far-box
+  reject), pause, resume and cancel legs server-side; the `E2E OK`
+  proof stays append-only (the 769-char prefix is byte-identical to the
+  recorded line, four tokens appended). Capture-verified: chip bar fill
+  fraction matches the measured progress (pixel-sampled), dialog
+  stats, jobs rows and status compose in one shell frame; the spike sha
+  is unchanged after the UI4 work.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

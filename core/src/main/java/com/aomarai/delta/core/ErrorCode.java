@@ -73,5 +73,15 @@ public enum ErrorCode {
      * stopped streaming within the idle window and the server freed the
      * upload buffer. Appended at the end per the wire-ordinal rule above.
      */
-    E_TIMEOUT
+    E_TIMEOUT,
+
+    /**
+     * The job was cancelled by its owner or an administrator (§21.15,
+     * #152 UI4): cooperative cancellation ended the job at its next unit
+     * boundary; applied work stays undoable through the recorded partial
+     * capture. Distinct from {@link #E_NOT_PERMITTED}, which stays the
+     * code for a §19.4 permission revocation mid-flight. Appended at the
+     * end per the wire-ordinal rule above.
+     */
+    E_CANCELLED
 }

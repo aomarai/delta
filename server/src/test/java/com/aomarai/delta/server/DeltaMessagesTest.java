@@ -45,6 +45,8 @@ class DeltaMessagesTest {
                 DeltaMessages.messageKey(ErrorCode.E_INTERNAL));
         assertEquals("delta.op_rejected.e_timeout",
                 DeltaMessages.messageKey(ErrorCode.E_TIMEOUT));
+        assertEquals("delta.op_rejected.e_cancelled",
+                DeltaMessages.messageKey(ErrorCode.E_CANCELLED));
     }
 
     @Test
@@ -77,6 +79,8 @@ class DeltaMessagesTest {
                 DeltaMessages.hintKey(ErrorCode.E_INTERNAL));
         assertEquals("delta.op_hint.e_timeout",
                 DeltaMessages.hintKey(ErrorCode.E_TIMEOUT));
+        assertEquals("delta.op_hint.e_cancelled",
+                DeltaMessages.hintKey(ErrorCode.E_CANCELLED));
     }
 
     @Test

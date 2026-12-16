@@ -161,6 +161,26 @@ public final class OpJob {
      * and applied work stays undoable.
      */
     private boolean cancelRequested;
+    /**
+     * The typed terminal code for a pending cancel (#152 UI4): null = the
+     * §19.4 default {@link ErrorCode#E_NOT_PERMITTED};
+     * {@link ErrorCode#E_CANCELLED} when the owner or an administrator
+     * cancelled through the command channel. Consumed together with
+     * {@link #cancelRequested} at the loop top. Server thread only.
+     */
+    private ErrorCode cancelCode;
+    /**
+     * §31.14 (#152 UI4): "a pause is a first-class state, not a cancel" —
+     * the job keeps its slot and chunk tickets and stops consuming budget
+     * until resumed. Server thread only; consumed at the loop top AFTER
+     * the cancel check (a cancel always wins over a pause).
+     */
+    private boolean pauseRequested;
+    /**
+     * Clearing flag for pause/resume (#152 UI4): consumed together with
+     * {@link #pauseRequested} at the loop top. Server thread only.
+     */
+    private boolean resumeRequested;
 
     OpJob(Level level, long requestId, Consumer<CustomPacketPayload> reply, UUID owner,
             Patch patch, BlockState[] states, long blocksTotal, PlacementMode[] modes,
@@ -276,7 +296,40 @@ public final class OpJob {
      * ErrorCode#E_NOT_PERMITTED}. Idempotent; server thread only.
      */
     void requestCancel() {
+        requestCancel(ErrorCode.E_NOT_PERMITTED);
+    }
+
+    /**
+     * Requests cancellation with an explicit typed terminal code (#152
+     * UI4, §21.15): the owner/admin command path passes {@link
+     * ErrorCode#E_CANCELLED}; §19.4 permission revocation keeps the
+     * {@link ErrorCode#E_NOT_PERMITTED} default. The flag is consumed
+     * between units at the next {@link #advance}. Idempotent; server
+     * thread only.
+     */
+    void requestCancel(ErrorCode code) {
         cancelRequested = true;
+        cancelCode = code;
+    }
+
+    /**
+     * Requests a pause (§31.14, #152 UI4): consumed at the next
+     * {@link #advance} loop top — the current unit completes, applied work
+     * stays in place, and the job stops consuming budget while keeping
+     * its slot and chunk tickets. Idempotent; server thread only.
+     */
+    void requestPause() {
+        pauseRequested = true;
+        resumeRequested = false;
+    }
+
+    /**
+     * Requests a resume (§31.14, #152 UI4): clears a pending pause at the
+     * next {@link #advance} loop top. A stray resume (the job is not
+     * paused) is cleared harmlessly. Idempotent; server thread only.
+     */
+    void requestResume() {
+        resumeRequested = true;
     }
 
     /**
@@ -302,10 +355,27 @@ public final class OpJob {
                     // queued job cancels before its first unit and a
                     // running job right after its current one. The
                     // terminal tail keeps partial work undoable and
-                    // releases the slot like any failure.
+                    // releases the slot like any failure. The typed code
+                    // (#152 UI4): an owner/admin cancel reports
+                    // E_CANCELLED, a revocation keeps E_NOT_PERMITTED.
                     finished = true; // terminal before the reply can fail (§4.1)
-                    failTerminal(tickChanges, ErrorCode.E_NOT_PERMITTED);
+                    failTerminal(tickChanges, cancelCode != null
+                            ? cancelCode : ErrorCode.E_NOT_PERMITTED);
                     return true;
+                }
+                if (pauseRequested && !resumeRequested) {
+                    // §31.14 (#152 UI4): a pause is a first-class state,
+                    // not a cancel — the job keeps its slot and chunk
+                    // tickets, flushes this tick's changes and stops
+                    // consuming budget until resumed. The cancel check
+                    // above runs first: a cancel always wins over a pause.
+                    flush(tickChanges);
+                    sendProgressIfDue(false);
+                    return false; // paused; resume lands next tick
+                }
+                if (resumeRequested) {
+                    pauseRequested = false;
+                    resumeRequested = false;
                 }
                 if (System.nanoTime() >= deadlineNanos) {
                     flush(tickChanges);

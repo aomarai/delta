@@ -48,9 +48,17 @@ public final class OpFeedbackHandler {
         } else if (payload instanceof S2COpRejected rejected) {
             DeltaFeedbackQueue.offer(player, new DeltaFeedback.OpRejected(
                     rejected.requestId(), rejected.errorCode()));
+        } else if (payload instanceof S2CEditEstimate estimate) {
+            // The confirm dialog's input (#152 UI4): the estimate projection
+            // rides the same main-thread queue as the op lifecycle.
+            DeltaFeedbackQueue.offer(player, new DeltaFeedback.EditEstimate(
+                    estimate.requestId(), estimate.estimatedBlocks(),
+                    estimate.sectionCount(), estimate.chunksToLoad(),
+                    estimate.blockEntities(), estimate.undoSpaceBytes(),
+                    estimate.etaMillis(), estimate.warnings()));
         }
         // Unreachable from the registration table (handlerFor pairs these
-        // four classes only); an unknown payload here would be a wiring
+        // five classes only); an unknown payload here would be a wiring
         // bug caught at startup, not silently dropped.
     }
 }

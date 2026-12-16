@@ -14,7 +14,11 @@ package com.aomarai.delta.client.ui.panels;
  *       records the recent and reseeds the preview — the screen owns
  *       {@code recordUse} so it happens in exactly one place);</li>
  *   <li>an eyedropper pick (the screen does the world pick at the last
- *       cursor position and applies the descriptor to the given slot).</li>
+ *       cursor position and applies the descriptor to the given slot);</li>
+ *   <li>a Jobs panel row button (#152 UI4, §32.7): the screen carries
+ *       pause/resume/cancel through the command channel and marks the
+ *       board's optimistic cancel state — the job's own terminal record
+ *       stays the authority on what happened (§31.14, §21.15).</li>
  * </ul>
  */
 public interface PanelHost {
@@ -39,4 +43,23 @@ public interface PanelHost {
      * block under the last cursor position and apply it to that slot.
      */
     void onEyedropper(String targetSlot);
+
+    /**
+     * A Jobs row's Pause button (#152 UI4, §32.7): the screen sends the
+     * command-channel pause; the row flips when the server's control
+     * ack arrives through the feed.
+     */
+    void onJobPause(long requestId);
+
+    /** A Jobs row's Resume button (§31.14): same ack-driven flip. */
+    void onJobResume(long requestId);
+
+    /**
+     * A Jobs row's Cancel button (§21.15 cooperative cancel): the
+     * screen sends the command AND marks the board's row Cancelling —
+     * optimistic, because the user's press is the fact; the job's
+     * terminal record (E_CANCELLED, or whichever record the cancel
+     * raced) corrects it.
+     */
+    void onJobCancel(long requestId);
 }

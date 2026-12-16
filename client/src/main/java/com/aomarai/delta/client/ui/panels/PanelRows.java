@@ -2,6 +2,7 @@ package com.aomarai.delta.client.ui.panels;
 
 import com.aomarai.delta.client.ui.palette.PaletteEntry;
 import com.aomarai.delta.client.ui.shell.LayoutPresets;
+import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.OwnHistory;
 import com.aomarai.delta.client.ui.tool.SelectionState;
 import com.aomarai.delta.client.ui.tool.ToolState;
@@ -10,6 +11,7 @@ import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.Selection;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -36,6 +38,8 @@ public final class PanelRows {
     public static final String KEY_TITLE_SELECTION_INFO = "delta.ui.panel.selection_info";
     /** history panel title. */
     public static final String KEY_TITLE_HISTORY = "delta.ui.panel.history";
+    /** jobs panel title (#152 UI4). */
+    public static final String KEY_TITLE_JOBS = "delta.ui.panel.jobs";
 
     // --- tool_settings row keys ---
 
@@ -119,6 +123,29 @@ public final class PanelRows {
     /** Empty-state caption of the History panel. */
     public static final String KEY_HISTORY_EMPTY = "delta.ui.panels.history.empty";
 
+    // --- jobs keys (#152 UI4, §32.7) ---
+
+    /** Empty-state caption of the Jobs panel. */
+    public static final String KEY_JOBS_EMPTY = "delta.ui.panels.jobs.empty";
+    /** "%s of %s blocks" — the row's progress line. */
+    public static final String KEY_JOBS_PROGRESS = "delta.ui.panels.jobs.progress";
+    /** "%s blocks/s" — the measured rate (two samples in). */
+    public static final String KEY_JOBS_RATE = "delta.ui.panels.jobs.rate";
+    /** "Est. %s left" — the projected remainder. */
+    public static final String KEY_JOBS_ETA = "delta.ui.panels.jobs.eta";
+    /** "measuring" — the labeled loading state before the second sample
+     * (§32.12: never an unexplained blank). */
+    public static final String KEY_JOBS_MEASURING = "delta.ui.panels.jobs.measuring";
+    /** State-key prefix: the row state's enum name lowercased. */
+    public static final String KEY_JOB_STATE = "delta.ui.panels.jobs.state.";
+    /** "Pause" — a live row's pause button. */
+    public static final String KEY_JOBS_PAUSE = "delta.ui.panels.jobs.pause";
+    /** "Resume" — a paused row's resume button (§31.14). */
+    public static final String KEY_JOBS_RESUME = "delta.ui.panels.jobs.resume";
+    /** "Cancel" — a live row's cancel button (§21.15); the confirm
+     * dialog's dismiss button reuses it. */
+    public static final String KEY_JOBS_CANCEL = "delta.ui.panels.jobs.cancel";
+
     /** The rotate dropdown's option keys, in quarter-turn order. */
     public static final List<String> ROTATE_OPTIONS = List.of(
             KEY_ROTATE_0, KEY_ROTATE_1, KEY_ROTATE_2, KEY_ROTATE_3);
@@ -169,12 +196,103 @@ public final class PanelRows {
         }
     }
 
+    /**
+     * One Jobs panel row (§32.7): the job's label key, its state's lang
+     * key, the raw counts and the measured rate/ETA — the draw layer
+     * formats and composes. {@code live} rows carry the control buttons
+     * (pause/resume unless {@code cancelling}, plus cancel).
+     */
+    public record JobRow(long requestId, String labelKey, String stateKey,
+            long blocksDone, long blocksTotal, double rateBlocksPerSecond,
+            long etaMillis, boolean live, boolean resumable, boolean cancelling) {
+        public JobRow {
+            Objects.requireNonNull(labelKey, "labelKey");
+            Objects.requireNonNull(stateKey, "stateKey");
+        }
+    }
+
+    /**
+     * The Jobs panel rows in submission order — the {@link JobBoard}'s
+     * rows projected onto what the panel says (§32.7).
+     */
+    public static List<JobRow> jobRows(JobBoard board) {
+        List<JobRow> rows = new ArrayList<>(board.size());
+        for (int i = 0; i < board.size(); i++) {
+            JobBoard.Row row = board.rowAt(i);
+            JobBoard.State state = row.state();
+            boolean live = state == JobBoard.State.RUNNING
+                    || state == JobBoard.State.PAUSED
+                    || state == JobBoard.State.CANCELLING;
+            rows.add(new JobRow(row.requestId(), row.labelKey(),
+                    KEY_JOB_STATE + state.name().toLowerCase(Locale.ROOT),
+                    row.blocksDone(), row.blocksTotal(), row.rateBlocksPerSecond(),
+                    row.etaMillis(), live, state == JobBoard.State.PAUSED,
+                    state == JobBoard.State.CANCELLING));
+        }
+        return rows;
+    }
+
+    /**
+     * Compact duration for the Jobs ETA and the confirm dialog: "850 ms",
+     * "12 s", "1 m 05 s", "2 h 3 m". Locale-independent like the
+     * coordinate formatting; negative (ETA_UNKNOWN) yields "" — callers
+     * check the sentinel before asking.
+     */
+    public static String formatDuration(long millis) {
+        if (millis < 0) {
+            return "";
+        }
+        if (millis < 1000) {
+            return millis + " ms";
+        }
+        long seconds = millis / 1000;
+        if (seconds < 60) {
+            return seconds + " s";
+        }
+        long minutes = seconds / 60;
+        if (minutes < 60) {
+            return minutes + " m " + String.format(Locale.ROOT, "%02d", seconds % 60)
+                    + " s";
+        }
+        return (minutes / 60) + " h " + (minutes % 60) + " m";
+    }
+
+    /**
+     * Grouped block count for the Jobs rows: "90,000" — locale-
+     * independent like the sibling formatters (this class stays MC-
+     * free); the locale-aware status/dialog formatting lives in the
+     * shell screen, where the language manager is already loaded.
+     */
+    public static String formatCount(long count) {
+        return String.format(Locale.ROOT, "%,d", count);
+    }
+
+    /**
+     * Human-readable bytes for the confirm dialog's undo-space row:
+     * "512 B", "1.0 KiB", "1.5 MiB", "3.0 GiB" — binary units, one
+     * decimal, locale-independent (the unit token carries the meaning).
+     */
+    public static String formatBytes(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        double value = bytes;
+        String[] units = {"KiB", "MiB", "GiB"};
+        int unit = -1;
+        while (value >= 1024.0 && unit < units.length - 1) {
+            value /= 1024.0;
+            unit++;
+        }
+        return String.format(Locale.ROOT, "%.1f %s", value, units[unit]);
+    }
+
     private PanelRows() {}
 
     /**
      * The panel title key of a panel id, or null for the stub panels
-     * (jobs/blueprints/layers/heightmap keep the stub "panel:&lt;id&gt;"
-     * title and body until their content lands).
+     * (blueprints/layers/heightmap keep the stub "panel:&lt;id&gt;"
+     * title and body until their content lands). Jobs landed with
+     * #152 UI4 (§32.7).
      */
     public static String titleKey(String panelId) {
         return switch (panelId == null ? "" : panelId) {
@@ -182,6 +300,7 @@ public final class PanelRows {
             case LayoutPresets.PANEL_BLOCK_PALETTE -> KEY_TITLE_BLOCK_PALETTE;
             case LayoutPresets.PANEL_SELECTION_INFO -> KEY_TITLE_SELECTION_INFO;
             case LayoutPresets.PANEL_HISTORY -> KEY_TITLE_HISTORY;
+            case LayoutPresets.PANEL_JOBS -> KEY_TITLE_JOBS;
             default -> null;
         };
     }
