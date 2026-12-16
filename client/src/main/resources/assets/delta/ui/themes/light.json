@@ -1,0 +1,41 @@
+{
+  "name": "light",
+  "colors": {
+    "surface0": "F7F7F8",
+    "surface1": "EFEFF1",
+    "surface2": "E4E5E8",
+    "accent": "2B62C4",
+    "accentText": "FFFFFF",
+    "add": "2E7D32",
+    "remove": "C62828",
+    "change": "B26A00",
+    "info": "1565C0",
+    "textPrimary": "1A1C20",
+    "textSecondary": "4A4E56",
+    "textDisabled": "767B84",
+    "focus": "1B4FA8",
+    "border": "C9CBD1"
+  },
+  "typography": {
+    "caption": 12,
+    "body": 14,
+    "subhead": 16,
+    "title": 20
+  },
+  "spacing": {
+    "baseGrid": 4,
+    "pad4": 4,
+    "pad8": 8,
+    "pad12": 12,
+    "pad16": 16,
+    "rowHeight": 24,
+    "controlMin": 24
+  },
+  "effects": {
+    "cornerRadius": 4,
+    "hairline": 1,
+    "shadow": 8,
+    "motionMs": 160,
+    "motionReduceMs": 0
+  }
+}

@@ -126,6 +126,22 @@ jobs:
       - name: Protocol schema snapshot
         run: ./gradlew :network:test --tests "*ProtocolSchemaSnapshotTest*" --no-daemon
 
+  ui-token-contrast:
+    name: ui-token-contrast
+    runs-on: ubuntu-latest
+    # Issue #148 / design doc §32.13 + §32.19 "automated contrast and token
+    # checks on every PR": the §32.13 accessibility criteria run as
+    # executable acceptance tests (ThemeValidationTest — every bundled theme
+    # must be green; deliberately broken themes must be caught with
+    # actionable lines). NOT in the issue #5 required-context list — the
+    # reporting-first policy like server-e2e; promotion is a branch-protection
+    # change.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/gradle-env
+      - name: Token contrast + validation check
+        run: ./gradlew :client:test --tests "*ThemeValidationTest*" --no-daemon
+
   dependency-review:
     name: dependency-review
     runs-on: ubuntu-latest

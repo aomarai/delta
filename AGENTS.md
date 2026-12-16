@@ -151,6 +151,7 @@ Record new decisions as short ADRs in the repository. Current register:
 | ADR-19 | Operating modes (smooth, fast, scheduled, maintenance) with automatic fallback to smooth | Proposed |
 | ADR-20 | **Region reservations** per job; overlapping jobs serialize by default | Proposed |
 | ADR-21 | Kernel **conformance suite** and pure-Java fallback as preconditions for any native kernel | Proposed (policy) |
+| ADR-22 | **Custom pure-Java retained-mode UI toolkit**, no native dependencies | **Accepted** — UI0 spike #148 evidence: 0.62 ms average UI frame cost vs the <1 ms budget, 158 headless tests, golden layout fixtures, CI contrast check ([ADR-22](docs/adr/ADR-22-ui-toolkit-choice.md), [spike D](docs/spikes/spike-d-ui0-toolkit.md)) |
 
 ## Commits, branches and releases (§17.2, §17.10)
 

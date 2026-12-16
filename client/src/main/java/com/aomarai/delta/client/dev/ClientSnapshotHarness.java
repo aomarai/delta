@@ -4,6 +4,7 @@ import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.client.preview.GhostMeshEngine;
 import com.aomarai.delta.client.preview.PreviewCounts;
 import com.aomarai.delta.client.preview.PreviewOverlay;
+import com.aomarai.delta.client.ui.ToolkitSpikeScreen;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.Selection;
 import java.awt.image.BufferedImage;
@@ -14,6 +15,7 @@ import java.util.Set;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.tutorial.TutorialSteps;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -38,6 +40,15 @@ import org.slf4j.LoggerFactory;
  * adapter build maps to the vanilla {@code --quickPlaySingleplayer} launch
  * argument, so the client joins the fixture world right after init and the
  * harness only has to observe. Unset, every handler is a no-op.
+ *
+ * <p>UI spike mode (#148): {@code DELTA_DEV_UI_SPIKE=1} (world gate still
+ * required) opens {@link ToolkitSpikeScreen} after settle, lets it render
+ * {@code SPIKE_WARM_TICKS} frames (fonts + profiler warm) and captures
+ * THAT — proof line {@code Delta client smoke: UI SPIKE OK world=...
+ * profiler=frames=N,avgNanos=N,maxNanos=N,top=... snapshot=... bytes=...}
+ * → {@code snapshot-ui-spike.png}. The world-snapshot proof line is
+ * untouched; the nightly lane compares nothing in UI0 (baselines land
+ * with UI1's stable shell).
  *
  * <p>State machine (client thread — {@link ClientTickEvent.Post} fires
  * there): wait for world ready (level + player), anchor the scene at the
@@ -74,6 +85,12 @@ public final class ClientSnapshotHarness {
     /** Stable output name in the game directory for the collected PNG. */
     static final String SNAPSHOT_NAME = "snapshot-preview.png";
 
+    /** UI spike gate (#148): "1" captures the toolkit screen, not the world. */
+    static final String UI_SPIKE_ENV = "DELTA_DEV_UI_SPIKE";
+
+    /** Stable output name for the UI spike capture. */
+    static final String SPIKE_SNAPSHOT_NAME = "snapshot-ui-spike.png";
+
     private static final Logger LOGGER = LoggerFactory.getLogger("delta.client.smoke");
 
     private static final String worldId = gate();
@@ -81,12 +98,21 @@ public final class ClientSnapshotHarness {
     /** Read once at class init — the gate is fixed for the session. */
     private static final boolean ENABLED = worldId != null;
 
+    /** UI spike mode (#148): read once — the gate is fixed for the session. */
+    private static final boolean UI_SPIKE = "1".equals(System.getenv(UI_SPIKE_ENV));
+
     static {
         if (ENABLED) {
             // Class init fires at bus registration (mod construction), so
             // this proves the gate wiring before the render loop starts.
             LOGGER.info("Delta client smoke: harness enabled (world={}, env={})",
                     worldId, DEV_ENV);
+            if (UI_SPIKE) {
+                LOGGER.info("Delta client smoke: UI spike mode on (screen opens after settle)");
+            }
+        } else if (UI_SPIKE) {
+            LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — spike ignored",
+                    UI_SPIKE_ENV, DEV_ENV);
         }
     }
 
@@ -126,13 +152,21 @@ public final class ClientSnapshotHarness {
     private static final int COLLECT_TIMEOUT_TICKS = 240;
     /** PNG write stability: non-zero size unchanged for this many ticks. */
     private static final int STABLE_TICKS = 6;
+    /**
+     * Ticks the UI spike screen renders before the shot (#148): font
+     * atlases load and profiler frames accumulate, so the proof line
+     * carries warmed numbers, not first-frame cost.
+     */
+    private static final int SPIKE_WARM_TICKS = 60;
 
-    private enum Phase { WAIT_WORLD, SETTLE, WAIT_STATS, SHOOT, COLLECT, DONE }
+    private enum Phase { WAIT_WORLD, SETTLE, OPEN_SCREEN, WAIT_STATS, SHOOT, COLLECT, DONE }
 
     private static Phase phase = Phase.WAIT_WORLD;
     private static int ticks;
     /** Newest completed mesh job when the shot is taken (null → stats=none). */
     private static GhostMeshEngine.JobStats stats;
+    /** The opened spike screen (#148 UI mode); its profiler feeds the proof. */
+    private static ToolkitSpikeScreen spikeScreen;
 
     /** Set by {@link #onScreenshot} on the readback thread; read on ticks. */
     private static volatile File capturedFile;
@@ -172,6 +206,15 @@ public final class ClientSnapshotHarness {
                     // and (4,66,-6) on consecutive runs), and the demo
                     // box is player-centered.
                     stageDeterministicScene(mc);
+                    if (UI_SPIKE) {
+                        // Vanilla tutorial toasts draw ON TOP of screens
+                        // (the first UI0 capture carried a MovementTutorial
+                        // toast). Stop the tutorial from firing and clear
+                        // the queue so the artifact shows only the toolkit
+                        // screen. Dev-only, spike lane only.
+                        mc.options.tutorialStep = TutorialSteps.NONE;
+                        mc.getToastManager().clear();
+                    }
                     phase = Phase.SETTLE;
                     ticks = 0;
                     LOGGER.info("Delta client smoke: world joined, settling");
@@ -187,8 +230,24 @@ public final class ClientSnapshotHarness {
             }
             case SETTLE -> {
                 if (++ticks >= SETTLE_TICKS) {
-                    phase = Phase.WAIT_STATS;
                     ticks = 0;
+                    if (UI_SPIKE) {
+                        spikeScreen = new ToolkitSpikeScreen();
+                        mc.getToastManager().clear();
+                        mc.setScreen(spikeScreen);
+                        phase = Phase.OPEN_SCREEN;
+                        LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
+                                SPIKE_WARM_TICKS);
+                    } else {
+                        phase = Phase.WAIT_STATS;
+                    }
+                }
+            }
+            case OPEN_SCREEN -> {
+                // The screen renders every frame here: font atlases load
+                // and profiler frames accumulate before the shot.
+                if (++ticks >= SPIKE_WARM_TICKS) {
+                    phase = Phase.SHOOT;
                 }
             }
             case WAIT_STATS -> {
@@ -313,7 +372,8 @@ public final class ClientSnapshotHarness {
     private static void copyAndProve(File file, Minecraft mc) {
         phase = Phase.DONE;
         try {
-            File out = new File(mc.gameDirectory, SNAPSHOT_NAME);
+            File out = new File(mc.gameDirectory,
+                    UI_SPIKE ? SPIKE_SNAPSHOT_NAME : SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
             if (out.length() == 0) {
                 fail("empty-snapshot", "bytes=0");
@@ -327,10 +387,21 @@ public final class ClientSnapshotHarness {
                 fail("snapshot-undecodable", "bytes=" + out.length());
                 return;
             }
-            LOGGER.info("Delta client smoke: CLIENT SNAPSHOT OK world={} settleTicks={} "
-                            + "stats={} snapshot={} bytes={} image={}x{}",
-                    worldId, SETTLE_TICKS, describeStats(stats),
-                    out.getAbsolutePath(), out.length(), img.getWidth(), img.getHeight());
+            if (UI_SPIKE) {
+                // #148 UI0: the profiler token IS the payload — the nightly
+                // lane records it against the §32.19 UI budget.
+                LOGGER.info("Delta client smoke: UI SPIKE OK world={} profiler={} "
+                                + "snapshot={} bytes={} image={}x{}",
+                        worldId,
+                        spikeScreen == null ? "none" : spikeScreen.profiler.proofToken(),
+                        out.getAbsolutePath(), out.length(),
+                        img.getWidth(), img.getHeight());
+            } else {
+                LOGGER.info("Delta client smoke: CLIENT SNAPSHOT OK world={} settleTicks={} "
+                                + "stats={} snapshot={} bytes={} image={}x{}",
+                        worldId, SETTLE_TICKS, describeStats(stats),
+                        out.getAbsolutePath(), out.length(), img.getWidth(), img.getHeight());
+            }
         } catch (Exception e) {
             fail("snapshot-copy-failed", "error=" + e);
             return;

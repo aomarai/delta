@@ -72,6 +72,14 @@ runs {
         if (snapshotWorld != null && !snapshotWorld.trim().isEmpty()) {
             arguments.addAll '--quickPlaySingleplayer', snapshotWorld.trim()
         }
+        // #148 UI spike lane: widen the dev window so the dock section clears
+        // the minimum-height guard (Main parses --width/--height). Same env
+        // gate as the harness spike mode; unset in normal dev runs, so this
+        // never fires. The Xvfb screen must be at least this size (the
+        // nightly spike step passes -s "-screen 0 1280x800x24").
+        if (System.getenv('DELTA_DEV_UI_SPIKE') != null) {
+            arguments.addAll '--width', '1280', '--height', '800'
+        }
     }
 
     gameTestServer {
