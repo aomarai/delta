@@ -197,6 +197,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private final StringBuilder kbSearch = new StringBuilder();
     private int kbStop;
     private int kbScroll;
+    /**
+     * The drawn row-window size (#172): height-driven at draw, so the
+     * scroll helpers (keys, wheel) clamp against the SAME window the
+     * user sees instead of re-deriving it from the constant.
+     */
+    private int kbVisible = KB_VISIBLE_ROWS;
     private int kbBoxX;
     private int kbBoxY;
     private int kbBoxW;
@@ -1113,13 +1119,22 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int lineH = font.lineHeight;
         int btnH = Math.max(lineH + 8, s.controlMin());
         List<KeybindEditorModel.Entry> rows = model.filtered();
-        int visible = Math.min(KB_VISIBLE_ROWS, Math.max(rows.size(), 1));
         int sw = Math.min(KB_EDITOR_W, w - 2 * s.pad16());
-        int sh = s.pad8() + lineH + s.pad4() // title
+        // The row window is HEIGHT-DRIVEN (#172): a fixed 8-row box
+        // wants 262 logical px, short windows clamp it, and the
+        // footer — positioned from the clamped height — then covers
+        // the last rows. Fit the rows to the available height
+        // instead (L78 — measure, don't guess); the box then fits by
+        // construction and KB_VISIBLE_ROWS is only the ceiling.
+        int chrome = s.pad8() + lineH + s.pad4() // title
                 + lineH + s.pad4() // search / capture prompt
-                + visible * rowH + s.pad4() // list
+                + s.pad4() // list gap
                 + btnH + s.pad8(); // footer
-        sh = Math.min(sh, h - layTopH - 2 * s.pad8());
+        int heightFit = clamp((h - layTopH - 2 * s.pad8() - chrome) / rowH, 1,
+                KB_VISIBLE_ROWS);
+        int visible = Math.min(heightFit, Math.max(rows.size(), 1));
+        int sh = chrome + visible * rowH;
+        kbVisible = visible;
         int sx = (w - sw) / 2;
         int sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
         kbBoxX = sx;
@@ -1150,16 +1165,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         y += lineH + s.pad4();
         // Keep the focused stop visible before drawing the window.
-        int maxScroll = Math.max(0, rows.size() - visible);
-        if (kbStop >= 1 && kbStop <= rows.size()) {
-            int r = kbStop - 1;
-            if (r < kbScroll) {
-                kbScroll = r;
-            } else if (r >= kbScroll + visible) {
-                kbScroll = r - visible + 1;
-            }
-        }
-        kbScroll = clamp(kbScroll, 0, maxScroll);
+        scrollKbStopIntoView(rows.size());
         for (int i = kbScroll; i < rows.size() && i < kbScroll + visible; i++) {
             KeybindEditorModel.Entry e = rows.get(i);
             int ry = y + (i - kbScroll) * rowH;
@@ -1882,7 +1888,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (keybindEditorOpen) {
             if (kbModel != null) {
                 List<KeybindEditorModel.Entry> rows = kbModel.filtered();
-                int visible = Math.min(KB_VISIBLE_ROWS, Math.max(rows.size(), 1));
+                int visible = Math.min(kbVisible, Math.max(rows.size(), 1));
                 kbScroll = clamp(kbScroll + (int) -scrollY, 0,
                         Math.max(0, rows.size() - visible));
             }
@@ -3151,7 +3157,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
     /** Keep the focused stop inside the visible window (recomputes scroll). */
     private void scrollKbStopIntoView(int rowCount) {
-        int visible = Math.min(KB_VISIBLE_ROWS, Math.max(rowCount, 1));
+        // The window the last draw used (#172) — never the constant.
+        int visible = Math.min(kbVisible, Math.max(rowCount, 1));
         int maxScroll = Math.max(0, rowCount - visible);
         if (kbStop >= 1 && kbStop <= rowCount) {
             int r = kbStop - 1;
