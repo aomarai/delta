@@ -2,11 +2,13 @@ package com.aomarai.delta.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aomarai.delta.core.Determinism;
 import com.aomarai.delta.core.FillOperation;
+import com.aomarai.delta.core.ReplaceOperation;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -77,5 +79,33 @@ class SimpleOperationRegistryTest {
         // marking path input (§21.9: golden-hash stable).
         assertEquals(Determinism.DETERMINISTIC,
                 ServerOperations.REGISTRY.determinismOf(FillOperation.TYPE_ID));
+    }
+
+    @Test
+    void serverOperationsRegistersReplace() {
+        // Class-init wiring: replace (#150) joins fill through the same
+        // one line of ServerOperations.
+        assertEquals(Integer.valueOf(ReplaceOperation.SCHEMA_VERSION),
+                ServerOperations.REGISTRY.schemaVersionOf(ReplaceOperation.TYPE_ID));
+        assertTrue(ServerOperations.REGISTRY.isRegistered(ReplaceOperation.TYPE_ID));
+        // #150: replace's patch depends on old world state read through
+        // the caller's reader (§6:693 "depends on world state") —
+        // NON_DETERMINISTIC: the §6.1 agreement check consumes this and
+        // never compares (§6.5 preview is approximation only).
+        assertEquals(Determinism.NON_DETERMINISTIC,
+                ServerOperations.REGISTRY.determinismOf(ReplaceOperation.TYPE_ID));
+    }
+
+    @Test
+    void toolKeyMapsEveryOpAndRejectsUnknown() {
+        // The admission layer resolves tool facts through these keys
+        // (§19.4 nodes); every registered op has exactly one line.
+        assertEquals(EditorNodes.TOOL_FILL,
+                ServerOperations.toolKeyOf(FillOperation.TYPE_ID));
+        assertEquals(EditorNodes.TOOL_REPLACE,
+                ServerOperations.toolKeyOf(ReplaceOperation.TYPE_ID));
+        // Unknown ids never reach a gate — admission refuses them as
+        // malformed first (§22.6 check order).
+        assertNull(ServerOperations.toolKeyOf(0x0000DEAD));
     }
 }

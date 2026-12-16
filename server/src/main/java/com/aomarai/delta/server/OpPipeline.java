@@ -10,7 +10,10 @@ import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.PlacementMode;
+import com.aomarai.delta.core.ReplaceOperation;
+import com.aomarai.delta.core.ReplaceParameters;
 import com.aomarai.delta.core.SectionDelta;
+import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2COpAccepted;
@@ -25,6 +28,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -42,8 +46,11 @@ import net.minecraft.world.level.block.state.BlockState;
  * (fail-fast: an unresolvable target rejects the whole op, never a partial
  * fill), and estimate the work. Chunk loading is progressive (#47): each
  * section's chunk column is loaded on demand as the job applies it,
- * replacing the old plan-time {@link ErrorCode#E_UNLOADED} reject. Only a
- * fully valid plan earns {@code S2COpAccepted}.
+ * replacing the old plan-time {@link ErrorCode#E_UNLOADED} reject on the
+ * fill path. Replace (#150) is the exception by nature: its mask
+ * evaluation reads old states at plan time, so an unloaded selection
+ * column rejects with {@link ErrorCode#E_UNLOADED} ({@code planReplace}).
+ * Only a fully valid plan earns {@code S2COpAccepted}.
  *
  * <p><b>Apply phase</b> ({@link OpJob}): whole-section units (§4.2 "one
  * section = natural atomic unit") written through the canonical
@@ -118,7 +125,7 @@ public final class OpPipeline {
             WarningSink warnings) {
         long requestId = request.requestId();
         try {
-            Plan plan = plan(request, subject);
+            Plan plan = plan(request, subject, level);
             // Warnings land before acceptance (§22.7): the player sees
             // what the policy did before being told it was accepted.
             if (!plan.warnings().isEmpty()) {
@@ -294,12 +301,15 @@ public final class OpPipeline {
     }
 
     /** Builds and validates the plan; throws typed {@link DeltaException}s. */
-    private static Plan plan(C2SOpRequest request, PolicySubject subject) {
+    private static Plan plan(C2SOpRequest request, PolicySubject subject, Level level) {
         if (request.flags() != 0) {
             // M5 implements dry-run/preview/strict (§19.5 flags); uniform
             // rejection in M2 — never half-implement FLAG_DRY_RUN.
             throw new DeltaException(ErrorCode.E_MALFORMED,
                     "flags not supported in M2: " + request.flags());
+        }
+        if (request.operationTypeId() == ReplaceOperation.TYPE_ID) {
+            return planReplace(request, subject, level);
         }
         FillParameters parameters = FillParameters.parse(request.parameters());
         // typeId + schemaVersion were already checked by admission (#44):
@@ -307,6 +317,47 @@ public final class OpPipeline {
         FillOperation operation = new FillOperation(parameters.target(),
                 request.selection(), request.seed());
         Patch patch = operation.toPatch();
+        return validate(patch, subject);
+    }
+
+    /**
+     * The replace plan (#150): decode parameters, build the op, verify
+     * every non-OUTSIDE selection section sits in a loaded chunk column,
+     * evaluate the mask against old states through the level-backed
+     * reader (§21.2 palette-first granularity, §21.3 step 2 — deltas are
+     * built before apply), and run the SAME type-agnostic validation as
+     * the fill path — one enforcement point for every forward edit.
+     *
+     * <p>The loaded-column check is passive: #47's progressive chunk
+     * loading happens at apply time ({@link OpJob}), and plan time cannot
+     * wait on async loads, so an unloaded column rejects the whole op
+     * with the typed {@link ErrorCode#E_UNLOADED} (§22.6 — the client's
+     * key for the code suggests moving closer or shrinking the region).
+     * Unloaded-section handling at plan time is a documented v1
+     * limitation; progressive replace rides the apply-time ticket path
+     * once the patch can be streamed (#50 streamed generation, ADR-16).
+     */
+    private static Plan planReplace(C2SOpRequest request, PolicySubject subject,
+            Level level) {
+        ReplaceParameters parameters = ReplaceParameters.parse(request.parameters());
+        // typeId + schemaVersion were already checked by admission (#44):
+        // the pipeline consumes an admitted request only.
+        ReplaceOperation operation = new ReplaceOperation(parameters.from(),
+                parameters.to(), request.selection(), request.seed());
+        ServerChunkCache cache = (ServerChunkCache) level.getChunkSource();
+        operation.selection().forEachSection((sx, sy, sz, cls) -> {
+            if (cls == Selection.SectionClass.OUTSIDE) {
+                return;
+            }
+            // Sections and chunks share the 16-block horizontal grid: the
+            // chunk column of section (sx, sz) is (sx, sz).
+            if (cache.getChunkNow((int) sx, (int) sz) == null) {
+                throw new DeltaException(ErrorCode.E_UNLOADED,
+                        "section (" + sx + ", " + sy + ", " + sz
+                                + ") chunk column is not loaded at plan time");
+            }
+        });
+        Patch patch = operation.toPatch(new LevelOldStateReader(level));
         return validate(patch, subject);
     }
 
