@@ -27,8 +27,9 @@ import java.util.Set;
  * hidden gestures").
  *
  * <p>Rows whose feature has not landed yet (the Operations ruler — no
- * milestone owns it, #151 scope; keybind editor / cheat sheet = UI3)
- * are disabled with the §32.5 disabled-with-reason pattern by default;
+ * milestone owns it, #151 scope; the cheat sheet — UI5b #167) are
+ * disabled with the §32.5 disabled-with-reason pattern by default; the
+ * keybind editor row landed with UI3a (#162).
  * {@link ShellFacts} can override the reason — e.g. a server denial
  * names the permission needed instead. That pattern is unit-tested
  * against fake facts. The fill/replace/move operations rows landed
@@ -119,9 +120,8 @@ public final class MenuModel {
     /** Operations rows: fill/replace/move landed with UI2 (#151); the
      * ruler has no tool in any milestone yet (§151 scope names it out). */
     private static final Set<String> DEFERRED_UI2 = Set.of("ui.op.ruler");
-    /** Keybind editor and cheat sheet: UI3 work. */
-    private static final Set<String> DEFERRED_UI3 = Set.of(
-            "ui.keybinds", "ui.cheat_sheet");
+    /** Cheat sheet: UI5b (#167). The keybind editor landed with UI3a (#162). */
+    private static final Set<String> DEFERRED_UI3 = Set.of("ui.cheat_sheet");
 
     private MenuModel() {}
 

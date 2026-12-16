@@ -63,6 +63,7 @@ public final class ShellConfigCodec {
         settings.addProperty("railExpanded", c.railExpanded());
         settings.addProperty("hintPinned", c.hintPinned());
         settings.addProperty("hudVisible", c.hudVisible());
+        settings.addProperty("mouseSwapButtons", c.mouseSwapButtons());
         out.add("settings", settings);
         out.addProperty("preset", c.preset());
         out.add("dock", c.dockRoot() == null
@@ -119,6 +120,10 @@ public final class ShellConfigCodec {
             boolean railExpanded = requireBool(settings, "railExpanded");
             boolean hintPinned = requireBool(settings, "hintPinned");
             boolean hudVisible = requireBool(settings, "hudVisible");
+            // Additive field (#162): parsed LENIENTLY so a v1 document
+            // written before the swap setting existed still loads — this
+            // is the additive-compat path ahead of any version bump.
+            boolean mouseSwapButtons = optBool(settings, "mouseSwapButtons");
             String preset = requireString(o, "preset");
             if (LayoutPresets.Preset.fromWire(preset) == null) {
                 return fallback("unknown preset '" + preset + "'");
@@ -153,8 +158,8 @@ public final class ShellConfigCodec {
                 return fallback("keybinds: " + binds.reason());
             }
             ShellConfig config = new ShellConfig(theme, reduceMotion, textScalePct,
-                    railExpanded, hintPinned, hudVisible, preset, dockRoot,
-                    floaters, binds.overrides());
+                    railExpanded, hintPinned, hudVisible, mouseSwapButtons, preset,
+                    dockRoot, floaters, binds.overrides());
             return new Result(config, false, "");
         } catch (IllegalArgumentException | IllegalStateException e) {
             return fallback(e.getMessage());
@@ -193,6 +198,15 @@ public final class ShellConfigCodec {
         JsonElement el = require(o, field);
         if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("'" + field + "' is not a boolean");
+        }
+        return el.getAsBoolean();
+    }
+
+    /** An optional boolean: absent OR wrong-typed both default (additive fields). */
+    private static boolean optBool(JsonObject o, String field) {
+        JsonElement el = o.get(field);
+        if (el == null || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
+            return false;
         }
         return el.getAsBoolean();
     }
