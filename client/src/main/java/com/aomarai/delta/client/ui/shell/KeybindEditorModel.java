@@ -311,6 +311,7 @@ public final class KeybindEditorModel {
         m.put(DefaultKeybinds.AXIS_LOCK_Y, "movement");
         m.put(DefaultKeybinds.AXIS_LOCK_Z, "movement");
         m.put(DefaultKeybinds.PALETTE, "tools");
+        m.put(DefaultKeybinds.QUICK_MENU, "tools");
         m.put(DefaultKeybinds.TOOL_SELECT, "tools");
         m.put(DefaultKeybinds.TOOL_FILL, "tools");
         m.put(DefaultKeybinds.TOOL_BRUSH, "tools");

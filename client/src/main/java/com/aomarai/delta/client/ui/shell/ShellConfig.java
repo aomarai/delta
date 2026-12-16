@@ -4,24 +4,27 @@ import com.aomarai.delta.client.ui.dock.DockNode;
 import com.aomarai.delta.client.ui.tokens.ThemeStore;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The persisted editor-shell configuration (§32.16 "client preferences
  * (panels, tool settings, theme, keybinds) stored as versioned JSON in
- * the client config directory"): theme name, UI settings, the active
- * preset, the dock tree (nullable — an empty dock is legitimate: every
- * panel detached to floaters), the floaters list and keybind overrides
- * (§32.11 storage is overrides-only).
+ * the client config directory"): theme name, UI settings (including
+ * the quick menu invocation mode, #164), the active preset, the dock
+ * tree (nullable — an empty dock is legitimate: every panel detached
+ * to floaters), the floaters list and keybind overrides (§32.11
+ * storage is overrides-only).
  *
  * <p>Pure immutable data with canonical validation (IllegalArgumentException
  * on violation); {@link ShellConfigCodec} turns violations into the
  * §32.15 fallback-to-defaults path, {@link ShellStore} owns the file
  * semantics. {@code defaults()} is the first-run config: dark theme,
- * Build preset, 100% text scale, expanded rail, unpinned hints, HUD on.
+ * Build preset, 100% text scale, expanded rail, unpinned hints, HUD
+ * on, quick menu on hold.
  */
 public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         boolean railExpanded, boolean hintPinned, boolean hudVisible,
-        boolean mouseSwapButtons,
+        boolean mouseSwapButtons, String quickMenuMode,
         String preset, DockNode dockRoot, List<FloatingWindow> floaters,
         Map<String, Keybind> keybindOverrides) {
 
@@ -36,12 +39,24 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
      */
     public static final int MAX_FILE_BYTES = 64 * 1024;
 
+    /**
+     * Quick menu invocation modes (#164 UI3c, §32.3 :4495/:4498-4499 —
+     * "hold-to-open interactions always have a toggle alternative").
+     */
+    public static final String QM_MODE_HOLD = "hold";
+    public static final String QM_MODE_TOGGLE = "toggle";
+    private static final Set<String> QM_MODES = Set.of(QM_MODE_HOLD, QM_MODE_TOGGLE);
+
     public ShellConfig {
         if (!ThemeStore.BUNDLED_THEMES.contains(theme)) {
             throw new IllegalArgumentException("unknown theme '" + theme + "'");
         }
         if (textScalePct < MIN_TEXT_SCALE || textScalePct > MAX_TEXT_SCALE) {
             throw new IllegalArgumentException("textScalePct must be 75..200 (§32.13)");
+        }
+        if (!QM_MODES.contains(quickMenuMode)) {
+            throw new IllegalArgumentException(
+                    "quickMenuMode must be 'hold' or 'toggle' (§32.3 :4495)");
         }
         if (preset == null || preset.isEmpty()) {
             throw new IllegalArgumentException("preset");
@@ -61,7 +76,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         LayoutPresets.Preset preset = LayoutPresets.defaultPreset();
         return new ShellConfig(
                 ThemeStore.DEFAULT_THEME,
-                false, 100, true, false, true, false,
+                false, 100, true, false, true, false, QM_MODE_HOLD,
                 preset.wire(), LayoutPresets.treeFor(preset), List.of(), Map.of());
     }
 
@@ -69,8 +84,8 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
     public ShellConfig withDock(DockNode dockRoot, List<FloatingWindow> floaters,
             String preset) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
-                hintPinned, hudVisible, mouseSwapButtons, preset, dockRoot, floaters,
-                keybindOverrides);
+                hintPinned, hudVisible, mouseSwapButtons, quickMenuMode, preset,
+                dockRoot, floaters, keybindOverrides);
     }
 
     /** The same config with one settings field replaced (settings toggles). */
@@ -78,14 +93,21 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
             boolean hintPinned, boolean hudVisible, boolean mouseSwapButtons,
             String theme) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
-                hintPinned, hudVisible, mouseSwapButtons, preset, dockRoot, floaters,
-                keybindOverrides);
+                hintPinned, hudVisible, mouseSwapButtons, quickMenuMode, preset,
+                dockRoot, floaters, keybindOverrides);
+    }
+
+    /** The same config with the quick menu invocation mode replaced (#164). */
+    public ShellConfig withQuickMenuMode(String quickMenuMode) {
+        return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
+                hintPinned, hudVisible, mouseSwapButtons, quickMenuMode, preset,
+                dockRoot, floaters, keybindOverrides);
     }
 
     /** The same config with the keybind overrides replaced (#162 editor). */
     public ShellConfig withKeybinds(Map<String, Keybind> keybindOverrides) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
-                hintPinned, hudVisible, mouseSwapButtons, preset, dockRoot, floaters,
-                keybindOverrides);
+                hintPinned, hudVisible, mouseSwapButtons, quickMenuMode, preset,
+                dockRoot, floaters, keybindOverrides);
     }
 }

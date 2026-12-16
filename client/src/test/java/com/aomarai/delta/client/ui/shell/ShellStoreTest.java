@@ -44,7 +44,7 @@ class ShellStoreTest {
     @Test
     void saveLoadRoundTrips(@TempDir Path dir) {
         ShellConfig config = new ShellConfig("high-contrast", true, 125, false, true,
-                false, false, "terrain",
+                false, false, "hold", "terrain",
                 new DockNode.Split(DockNode.Split.Orientation.HORIZONTAL, 0.5,
                         new DockNode.Panel("a"), new DockNode.Panel("b")),
                 List.of(new FloatingWindow(5, 6, 100, 80, false,
@@ -105,7 +105,7 @@ class ShellStoreTest {
     @Test
     void resetLayoutKeepsSettingsAndRestoresThePresetTree(@TempDir Path dir) {
         ShellConfig custom = new ShellConfig("light", true, 150, false, true, true,
-                false, "terrain", new DockNode.Panel("custom"),
+                false, "hold", "terrain", new DockNode.Panel("custom"),
                 List.of(new FloatingWindow(0, 0, 100, 100, false,
                         new DockNode.Panel("floating"))),
                 Map.of());

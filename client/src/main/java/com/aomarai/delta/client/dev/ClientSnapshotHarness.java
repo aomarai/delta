@@ -113,6 +113,12 @@ public final class ClientSnapshotHarness {
     /** Stable output name for the keybind editor capture. */
     static final String KB_SNAPSHOT_NAME = "snapshot-ui-keybinds.png";
 
+    /** UI quick menu gate (#164): "1" captures the settings modal with the quick menu armed above it. */
+    static final String UI_QUICKMENU_ENV = "DELTA_DEV_UI_QUICKMENU";
+
+    /** Stable output name for the quick menu capture. */
+    static final String QM_SNAPSHOT_NAME = "snapshot-ui-quickmenu.png";
+
     private static final Logger LOGGER = LoggerFactory.getLogger("delta.client.smoke");
 
     private static final String worldId = gate();
@@ -129,6 +135,9 @@ public final class ClientSnapshotHarness {
     /** UI keybind mode (#162): read once — the gate is fixed for the session. */
     private static final boolean UI_KEYBINDS = "1".equals(System.getenv(UI_KEYBINDS_ENV));
 
+    /** UI quick menu mode (#164): read once — the gate is fixed for the session. */
+    private static final boolean UI_QUICKMENU = "1".equals(System.getenv(UI_QUICKMENU_ENV));
+
     static {
         if (ENABLED) {
             // Class init fires at bus registration (mod construction), so
@@ -144,10 +153,14 @@ public final class ClientSnapshotHarness {
             if (UI_KEYBINDS) {
                 LOGGER.info("Delta client smoke: UI keybind mode on (editor seeds after settle)");
             }
-        } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS) {
+            if (UI_QUICKMENU) {
+                LOGGER.info("Delta client smoke: UI quick menu mode on (settings modal + menu seed after settle)");
+            }
+        } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS || UI_QUICKMENU) {
             LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — capture ignored",
                     UI_SPIKE ? UI_SPIKE_ENV
-                            : UI_SHELL ? UI_SHELL_ENV : UI_KEYBINDS_ENV,
+                            : UI_SHELL ? UI_SHELL_ENV
+                                    : UI_KEYBINDS ? UI_KEYBINDS_ENV : UI_QUICKMENU_ENV,
                     DEV_ENV);
         }
     }
@@ -277,7 +290,7 @@ public final class ClientSnapshotHarness {
                         phase = Phase.OPEN_SCREEN;
                         LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
                                 SPIKE_WARM_TICKS);
-                    } else if (UI_SHELL || UI_KEYBINDS) {
+                    } else if (UI_SHELL || UI_KEYBINDS || UI_QUICKMENU) {
                         shellScreen = new EditorShellScreen();
                         mc.getToastManager().clear();
                         mc.setScreen(shellScreen);
@@ -292,15 +305,19 @@ public final class ClientSnapshotHarness {
             case OPEN_SCREEN -> {
                 // The screen renders every frame here: font atlases load
                 // and profiler frames accumulate before the shot.
-                if ((UI_SHELL || UI_KEYBINDS) && ticks == 20
+                if ((UI_SHELL || UI_KEYBINDS || UI_QUICKMENU) && ticks == 20
                         && shellScreen != null) {
-                    // #152 UI4 / #162 UI3a: seed the capture state through
-                    // the screen's dev hook — after the first render
-                    // (ensureInit) so the session, feed and layout fields
-                    // all exist. The keybind lane seeds the editor modal
-                    // instead of the Jobs panel.
+                    // #152 UI4 / #162 UI3a / #164 UI3c: seed the capture
+                    // state through the screen's dev hook — after the
+                    // first render (ensureInit) so the session, feed and
+                    // layout fields all exist. The keybind lane seeds the
+                    // editor modal and the quick menu lane the settings
+                    // modal with the menu above it, instead of the Jobs
+                    // panel.
                     if (UI_KEYBINDS) {
                         shellScreen.seedKeybindEditorCaptureState();
+                    } else if (UI_QUICKMENU) {
+                        shellScreen.seedQuickMenuCaptureState();
                     } else {
                         shellScreen.seedUi4CaptureState();
                     }
@@ -432,8 +449,9 @@ public final class ClientSnapshotHarness {
         phase = Phase.DONE;
         try {
             File out = new File(mc.gameDirectory, UI_SPIKE ? SPIKE_SNAPSHOT_NAME
-                    : UI_KEYBINDS ? KB_SNAPSHOT_NAME
-                            : UI_SHELL ? SHELL_SNAPSHOT_NAME : SNAPSHOT_NAME);
+                    : UI_QUICKMENU ? QM_SNAPSHOT_NAME
+                            : UI_KEYBINDS ? KB_SNAPSHOT_NAME
+                                    : UI_SHELL ? SHELL_SNAPSHOT_NAME : SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
             if (out.length() == 0) {
                 fail("empty-snapshot", "bytes=0");
@@ -454,6 +472,17 @@ public final class ClientSnapshotHarness {
                                 + "snapshot={} bytes={} image={}x{}",
                         worldId,
                         spikeScreen == null ? "none" : spikeScreen.profiler.proofToken(),
+                        out.getAbsolutePath(), out.length(),
+                        img.getWidth(), img.getHeight());
+            } else if (UI_QUICKMENU) {
+                // #164 UI3c: the settings modal with the quick menu
+                // armed above it, seeded through the dev hook — same
+                // contract as the shell lane (the profiler token is
+                // the payload for the §32.19 budget).
+                LOGGER.info("Delta client smoke: UI QUICKMENU OK world={} profiler={} "
+                                + "snapshot={} bytes={} image={}x{}",
+                        worldId,
+                        shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
                         out.getAbsolutePath(), out.length(),
                         img.getWidth(), img.getHeight());
             } else if (UI_KEYBINDS) {

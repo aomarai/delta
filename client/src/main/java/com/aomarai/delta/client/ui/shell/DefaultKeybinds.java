@@ -15,8 +15,9 @@ import java.util.Map;
  *
  * <p>Wiring status: every action below is registered by the shell
  * layer; the undo/clipboard actions resolve to real behavior (UI2
- * #151 — redo stays a status until M9, §22.2) and the palette action
- * opens the command palette (#163 UI3b) — the binds themselves are
+ * #151 — redo stays a status until M9, §22.2), the palette action
+ * opens the command palette (#163 UI3b) and the quick-menu action
+ * arms the hold quick menu (#164 UI3c) — the binds themselves are
  * real (remappable, conflict-checked, context-scoped) from day one.
  */
 public final class DefaultKeybinds {
@@ -36,6 +37,7 @@ public final class DefaultKeybinds {
     public static final int KEY_Z = 90;
     public static final int KEY_ENTER = 257;
     public static final int KEY_DELETE = 261;
+    public static final int KEY_LEFT_ALT = 342;
     public static final int KEY_RIGHT_SHIFT = 344;
 
     /** Action ids, registration order. */
@@ -52,6 +54,7 @@ public final class DefaultKeybinds {
     public static final String AXIS_LOCK_Y = "ui.axis_lock_y";
     public static final String AXIS_LOCK_Z = "ui.axis_lock_z";
     public static final String PALETTE = "ui.palette";
+    public static final String QUICK_MENU = "ui.quick_menu";
     public static final String TOOL_SELECT = "ui.tool.select";
     public static final String TOOL_FILL = "ui.tool.fill";
     public static final String TOOL_BRUSH = "ui.tool.brush";
@@ -78,6 +81,11 @@ public final class DefaultKeybinds {
         m.put(AXIS_LOCK_Y, new Keybind(AXIS_LOCK_Y, KEY_Y, Keybind.MOD_NONE_NAME));
         m.put(AXIS_LOCK_Z, new Keybind(AXIS_LOCK_Z, KEY_Z, Keybind.MOD_NONE_NAME));
         m.put(PALETTE, new Keybind(PALETTE, KEY_K, Keybind.MOD_CONTROL_OR_COMMAND_NAME));
+        // #164 UI3c: the hold-to-open quick menu (§32.3 :4064-4066 "the
+        // hold-to-open quick menu is the left Alt key"). Bare Alt, no
+        // modifiers — the hold gesture IS the key, and §32.13 :4587-4588
+        // bars chords that cannot be remapped.
+        m.put(QUICK_MENU, new Keybind(QUICK_MENU, KEY_LEFT_ALT, Keybind.MOD_NONE_NAME));
         m.put(TOOL_SELECT, new Keybind(TOOL_SELECT, KEY_S, Keybind.MOD_NONE_NAME));
         m.put(TOOL_FILL, new Keybind(TOOL_FILL, KEY_F, Keybind.MOD_NONE_NAME));
         m.put(TOOL_BRUSH, new Keybind(TOOL_BRUSH, KEY_B, Keybind.MOD_NONE_NAME));
