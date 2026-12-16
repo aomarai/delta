@@ -5,6 +5,7 @@ import com.aomarai.delta.client.preview.GhostMeshEngine;
 import com.aomarai.delta.client.preview.PreviewCounts;
 import com.aomarai.delta.client.preview.PreviewOverlay;
 import com.aomarai.delta.client.ui.ToolkitSpikeScreen;
+import com.aomarai.delta.client.ui.shell.EditorShellScreen;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.Selection;
 import java.awt.image.BufferedImage;
@@ -50,6 +51,12 @@ import org.slf4j.LoggerFactory;
  * untouched; the nightly lane compares nothing in UI0 (baselines land
  * with UI1's stable shell).
  *
+ * <p>UI shell mode (#149): {@code DELTA_DEV_UI_SHELL=1} (world gate still
+ * required) opens {@link EditorShellScreen} under the same warm-up and
+ * capture contract — proof line {@code Delta client smoke: UI SHELL OK
+ * world=... profiler=... snapshot=... bytes=... image=WxH} →
+ * {@code snapshot-ui-shell.png}.
+ *
  * <p>State machine (client thread — {@link ClientTickEvent.Post} fires
  * there): wait for world ready (level + player), anchor the scene at the
  * world's stored spawn with a pinned rotation (join placement is not
@@ -91,6 +98,12 @@ public final class ClientSnapshotHarness {
     /** Stable output name for the UI spike capture. */
     static final String SPIKE_SNAPSHOT_NAME = "snapshot-ui-spike.png";
 
+    /** UI shell gate (#149): "1" captures the editor shell, not the world. */
+    static final String UI_SHELL_ENV = "DELTA_DEV_UI_SHELL";
+
+    /** Stable output name for the UI shell capture. */
+    static final String SHELL_SNAPSHOT_NAME = "snapshot-ui-shell.png";
+
     private static final Logger LOGGER = LoggerFactory.getLogger("delta.client.smoke");
 
     private static final String worldId = gate();
@@ -101,6 +114,9 @@ public final class ClientSnapshotHarness {
     /** UI spike mode (#148): read once — the gate is fixed for the session. */
     private static final boolean UI_SPIKE = "1".equals(System.getenv(UI_SPIKE_ENV));
 
+    /** UI shell mode (#149): read once — the gate is fixed for the session. */
+    private static final boolean UI_SHELL = "1".equals(System.getenv(UI_SHELL_ENV));
+
     static {
         if (ENABLED) {
             // Class init fires at bus registration (mod construction), so
@@ -110,9 +126,12 @@ public final class ClientSnapshotHarness {
             if (UI_SPIKE) {
                 LOGGER.info("Delta client smoke: UI spike mode on (screen opens after settle)");
             }
-        } else if (UI_SPIKE) {
-            LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — spike ignored",
-                    UI_SPIKE_ENV, DEV_ENV);
+            if (UI_SHELL) {
+                LOGGER.info("Delta client smoke: UI shell mode on (screen opens after settle)");
+            }
+        } else if (UI_SPIKE || UI_SHELL) {
+            LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — capture ignored",
+                    UI_SPIKE ? UI_SPIKE_ENV : UI_SHELL_ENV, DEV_ENV);
         }
     }
 
@@ -168,6 +187,9 @@ public final class ClientSnapshotHarness {
     /** The opened spike screen (#148 UI mode); its profiler feeds the proof. */
     private static ToolkitSpikeScreen spikeScreen;
 
+    /** The opened shell screen (#149 UI mode); its profiler feeds the proof. */
+    private static EditorShellScreen shellScreen;
+
     /** Set by {@link #onScreenshot} on the readback thread; read on ticks. */
     private static volatile File capturedFile;
     /** Size-polling state for the COLLECT phase (client thread only). */
@@ -206,12 +228,12 @@ public final class ClientSnapshotHarness {
                     // and (4,66,-6) on consecutive runs), and the demo
                     // box is player-centered.
                     stageDeterministicScene(mc);
-                    if (UI_SPIKE) {
+                    if (UI_SPIKE || UI_SHELL) {
                         // Vanilla tutorial toasts draw ON TOP of screens
                         // (the first UI0 capture carried a MovementTutorial
                         // toast). Stop the tutorial from firing and clear
                         // the queue so the artifact shows only the toolkit
-                        // screen. Dev-only, spike lane only.
+                        // screen. Dev-only, UI lanes only.
                         mc.options.tutorialStep = TutorialSteps.NONE;
                         mc.getToastManager().clear();
                     }
@@ -237,6 +259,13 @@ public final class ClientSnapshotHarness {
                         mc.setScreen(spikeScreen);
                         phase = Phase.OPEN_SCREEN;
                         LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
+                                SPIKE_WARM_TICKS);
+                    } else if (UI_SHELL) {
+                        shellScreen = new EditorShellScreen();
+                        mc.getToastManager().clear();
+                        mc.setScreen(shellScreen);
+                        phase = Phase.OPEN_SCREEN;
+                        LOGGER.info("Delta client smoke: UI shell screen opened, warming {} ticks",
                                 SPIKE_WARM_TICKS);
                     } else {
                         phase = Phase.WAIT_STATS;
@@ -372,8 +401,8 @@ public final class ClientSnapshotHarness {
     private static void copyAndProve(File file, Minecraft mc) {
         phase = Phase.DONE;
         try {
-            File out = new File(mc.gameDirectory,
-                    UI_SPIKE ? SPIKE_SNAPSHOT_NAME : SNAPSHOT_NAME);
+            File out = new File(mc.gameDirectory, UI_SPIKE ? SPIKE_SNAPSHOT_NAME
+                    : UI_SHELL ? SHELL_SNAPSHOT_NAME : SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
             if (out.length() == 0) {
                 fail("empty-snapshot", "bytes=0");
@@ -394,6 +423,15 @@ public final class ClientSnapshotHarness {
                                 + "snapshot={} bytes={} image={}x{}",
                         worldId,
                         spikeScreen == null ? "none" : spikeScreen.profiler.proofToken(),
+                        out.getAbsolutePath(), out.length(),
+                        img.getWidth(), img.getHeight());
+            } else if (UI_SHELL) {
+                // #149 UI1: same contract as the spike lane — the shell's
+                // profiler token is the payload for the §32.19 UI budget.
+                LOGGER.info("Delta client smoke: UI SHELL OK world={} profiler={} "
+                                + "snapshot={} bytes={} image={}x{}",
+                        worldId,
+                        shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
                         out.getAbsolutePath(), out.length(),
                         img.getWidth(), img.getHeight());
             } else {

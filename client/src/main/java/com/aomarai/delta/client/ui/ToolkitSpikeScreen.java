@@ -2,20 +2,16 @@ package com.aomarai.delta.client.ui;
 
 import com.aomarai.delta.client.ui.dock.DockLayoutCodec;
 import com.aomarai.delta.client.ui.dock.DockNode;
+import com.aomarai.delta.client.ui.dock.DockRenderer;
 import com.aomarai.delta.client.ui.icons.IconAtlas;
 import com.aomarai.delta.client.ui.input.KeybindRouter;
 import com.aomarai.delta.client.ui.layout.LayoutBox;
-import com.aomarai.delta.client.ui.layout.LayoutEngine;
 import com.aomarai.delta.client.ui.layout.LayoutNode;
-import com.aomarai.delta.client.ui.layout.LayoutResult;
-import com.aomarai.delta.client.ui.layout.SizeMeasurer;
-import com.aomarai.delta.client.ui.layout.SizeSpec;
 import com.aomarai.delta.client.ui.profiler.UiProfiler;
 import com.aomarai.delta.client.ui.tokens.TokenTheme;
 import com.aomarai.delta.client.ui.tokens.ThemeStore;
 import com.aomarai.delta.client.ui.widgets.ButtonWidget;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import net.minecraft.client.gui.GuiGraphics;
@@ -24,7 +20,6 @@ import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 
 /**
  * The #148 UI0 spike screen (§32.19 UI0 row): one dev surface that
@@ -47,15 +42,6 @@ import net.minecraft.resources.Identifier;
  */
 public final class ToolkitSpikeScreen extends Screen {
 
-    /**
-     * Mod-texture location of the build-time baked atlas (§32.5). The path is
-     * the verbatim resource location — {@code assets/<ns>/<path>} with the
-     * file extension included (FilePackResources.getPathFromLocation), so the
-     * identifier carries {@code textures/} and {@code .png}.
-     */
-    private static final Identifier ATLAS_ID =
-            Identifier.parse("delta:textures/ui/icons/atlas.png");
-
     /** Icon names in draw order — matches client/icons/*.json. */
     private static final String[] ICON_NAMES = {"fill", "replace", "select", "move", "undo"};
 
@@ -74,10 +60,8 @@ public final class ToolkitSpikeScreen extends Screen {
     public final UiProfiler profiler = new UiProfiler();
 
     private final KeybindRouter router = new KeybindRouter();
-    private final LayoutEngine engine = new LayoutEngine();
     private final TokenTheme theme;
     private final List<ButtonWidget> buttons = new ArrayList<>(3);
-    private final SizeMeasurer dockMeasurer;
     private final StringBuilder typed = new StringBuilder();
 
     private ButtonWidget fillButton;
@@ -86,8 +70,8 @@ public final class ToolkitSpikeScreen extends Screen {
     private ButtonWidget pressed;
 
     private IconAtlas.Atlas atlas;
+    private DockRenderer dockRenderer;
     private DockNode dockRoot;
-    private LayoutNode dockTree;
     private DockLayoutCodec.DockLayout dock;
     private boolean initialized;
 
@@ -99,7 +83,6 @@ public final class ToolkitSpikeScreen extends Screen {
     public ToolkitSpikeScreen() {
         super(Component.literal("Delta UI Spike"));
         this.theme = ThemeStore.current();
-        this.dockMeasurer = node -> theme.spacing().rowHeight();
     }
 
     @Override
@@ -119,7 +102,7 @@ public final class ToolkitSpikeScreen extends Screen {
         dock = DockLayoutCodec.parse(
                 DockLayoutCodec.serialize(DockLayoutCodec.defaultLayout()));
         dockRoot = dock.root();
-        dockTree = dockToLayout(dockRoot);
+        dockRenderer = new DockRenderer(theme, font);
         router.register("spike.info", KEY_INFO_DEMO, 0);
         fillButton = new ButtonWidget("tool.fill", "Fill");
         replaceButton = new ButtonWidget("tool.replace", "Replace");
@@ -131,44 +114,6 @@ public final class ToolkitSpikeScreen extends Screen {
         buttons.add(fillButton);
         buttons.add(replaceButton);
         buttons.add(undoButton);
-    }
-
-    // ---- Layout mapping: dock tree → layout tree ----
-
-    /**
-     * The spike's dock→layout mapping: panels are header + body, splits
-     * become weighted rows/columns (weights = the dock ratio, so
-     * largest-remainder rounding keeps the ratio px-identical on every
-     * platform), tab groups a strip + the active body.
-     */
-    private LayoutNode dockToLayout(DockNode node) {
-        int gap = theme.spacing().pad4();
-        return switch (node) {
-            case DockNode.Panel p -> LayoutNode.column(gap,
-                    new LayoutNode.Child(SizeSpec.fixed(theme.spacing().rowHeight()),
-                            LayoutNode.leaf()),
-                    new LayoutNode.Child(SizeSpec.grow(1, 0, 10000),
-                            LayoutNode.leaf()));
-            case DockNode.Split s -> {
-                double w1 = s.ratio() * 100.0;
-                double w2 = (1.0 - s.ratio()) * 100.0;
-                LayoutNode first = dockToLayout(s.first());
-                LayoutNode second = dockToLayout(s.second());
-                if (s.orientation() == DockNode.Split.Orientation.HORIZONTAL) {
-                    yield LayoutNode.row(gap,
-                            new LayoutNode.Child(SizeSpec.grow(w1, 80, 10000), first),
-                            new LayoutNode.Child(SizeSpec.grow(w2, 80, 10000), second));
-                }
-                yield LayoutNode.column(gap,
-                        new LayoutNode.Child(SizeSpec.grow(w1, 40, 10000), first),
-                        new LayoutNode.Child(SizeSpec.grow(w2, 40, 10000), second));
-            }
-            case DockNode.TabGroup t -> LayoutNode.column(gap,
-                    new LayoutNode.Child(SizeSpec.fixed(theme.spacing().rowHeight()),
-                            LayoutNode.leaf()),
-                    new LayoutNode.Child(SizeSpec.grow(1, 0, 10000),
-                            LayoutNode.leaf()));
-        };
     }
 
     // ---- Rendering ----
@@ -202,7 +147,8 @@ public final class ToolkitSpikeScreen extends Screen {
         drawTitleBar(gui, w);
         if (dockBottom - dockTop >= 60) {
             profiler.beginPanel("dock");
-            drawDock(gui, s.pad8(), dockTop, w - 2 * s.pad8(), dockBottom - dockTop);
+            dockRenderer.drawDock(gui, dockRoot, s.pad8(), dockTop,
+                    w - 2 * s.pad8(), dockBottom - dockTop);
             profiler.endPanel();
             if (infoOpen) {
                 // The dev overlay (profiler token, demo counters, router
@@ -239,93 +185,6 @@ public final class ToolkitSpikeScreen extends Screen {
         gui.drawString(font, right, w - s.pad8() - font.width(right), y,
                 theme.colors().textSecondary());
         gui.renderOutline(0, 0, w, s.rowHeight(), theme.colors().border());
-    }
-
-    /** Walks the dock tree in lockstep with the engine's pre-order boxes. */
-    private void drawDock(GuiGraphics gui, int ox, int oy, int w, int h) {
-        LayoutResult result = engine.layout(dockTree, w, h, dockMeasurer);
-        drawDockNode(gui, dockRoot, result.boxes().iterator(), ox, oy);
-    }
-
-    private void drawDockNode(GuiGraphics gui, DockNode node,
-            Iterator<LayoutBox> boxes, int ox, int oy) {
-        LayoutBox box = boxes.next();
-        int x = ox + box.x();
-        int y = oy + box.y();
-        switch (node) {
-            case DockNode.Panel p -> {
-                // Engine boxes are dock-local; EVERY draw must add the
-                // dock origin (ox, oy) — run6's capture review caught the
-                // header/body/swatch drawing raw box coords.
-                LayoutBox header = boxes.next();
-                LayoutBox body = boxes.next();
-                int hx = ox + header.x();
-                int hy = oy + header.y();
-                int bx = ox + body.x();
-                int by = oy + body.y();
-                gui.fill(x, y, x + box.width(), y + box.height(),
-                        theme.colors().surface2());
-                gui.fill(hx, hy, hx + header.width(), hy + header.height(),
-                        theme.colors().surface1());
-                gui.drawString(font, "panel:" + p.id(),
-                        hx + theme.spacing().pad4(),
-                        hy + (header.height() - font.lineHeight) / 2,
-                        theme.colors().textPrimary());
-                gui.fill(bx + theme.spacing().pad4(),
-                        by + theme.spacing().pad4(),
-                        bx + theme.spacing().pad4() + 16,
-                        by + theme.spacing().pad4() + 16,
-                        theme.colors().accent());
-                gui.drawString(font, "elevation-1 body",
-                        bx + theme.spacing().pad4() + 24,
-                        by + theme.spacing().pad4() + 4,
-                        theme.colors().textSecondary());
-                gui.renderOutline(x, y, box.width(), box.height(),
-                        theme.colors().border());
-            }
-            case DockNode.Split s -> {
-                // The node's own box was consumed at the top of this method;
-                // it tiles into its children, and each child consumes its own
-                // box at the top of its recursive call (engine pre-order
-                // emits exactly one box per LayoutNode — LayoutEngine.place).
-                drawDockNode(gui, s.first(), boxes, ox, oy);
-                drawDockNode(gui, s.second(), boxes, ox, oy);
-            }
-            case DockNode.TabGroup t -> {
-                // Container box consumed above; strip and body are the two
-                // leaf children dockToLayout gives the tab group. Raw
-                // engine boxes are dock-local — add the (ox, oy) origin.
-                LayoutBox strip = boxes.next();
-                LayoutBox body = boxes.next();
-                int sx = ox + strip.x();
-                int sy = oy + strip.y();
-                int cx = sx;
-                for (int i = 0; i < t.panelIds().size(); i++) {
-                    String id = t.panelIds().get(i);
-                    int tw = font.width(id) + theme.spacing().pad8();
-                    boolean active = i == t.activeIndex();
-                    gui.fill(cx, sy, cx + tw, sy + strip.height(),
-                            active ? theme.colors().accent()
-                                    : theme.colors().surface1());
-                    gui.drawString(font, id, cx + theme.spacing().pad4(),
-                            sy + (strip.height() - font.lineHeight) / 2,
-                            active ? theme.colors().accentText()
-                                    : theme.colors().textSecondary());
-                    cx += tw + theme.spacing().pad4();
-                }
-                String activeId = t.panelIds().get(t.activeIndex());
-                int bx = ox + body.x();
-                int by = oy + body.y();
-                gui.fill(bx, by, bx + body.width(), by + body.height(),
-                        theme.colors().surface1());
-                gui.drawString(font, "tabs: active=" + activeId,
-                        bx + theme.spacing().pad4(),
-                        by + theme.spacing().pad4(),
-                        theme.colors().textPrimary());
-                gui.renderOutline(bx, by, body.width(), body.height(),
-                        theme.colors().border());
-            }
-        }
     }
 
     private void drawTypography(GuiGraphics gui, int y, int w) {
@@ -376,10 +235,11 @@ public final class ToolkitSpikeScreen extends Screen {
             IconAtlas.IconRect r16 = atlas.find(name, 16).orElse(null);
             IconAtlas.IconRect r32 = atlas.find(name, 32).orElse(null);
             if (r16 != null) {
-                drawAtlasRect(gui, x, y + 16, r16);
+                DockRenderer.drawAtlasRect(gui, atlas, x, y + 16, r16);
             }
             if (r32 != null) {
-                drawAtlasRect(gui, x + 16 + theme.spacing().pad4(), y, r32);
+                DockRenderer.drawAtlasRect(gui, atlas,
+                        x + 16 + theme.spacing().pad4(), y, r32);
             }
             gui.drawString(font, name, x, y + 32 + theme.spacing().pad4(),
                     theme.colors().textSecondary());
@@ -388,28 +248,6 @@ public final class ToolkitSpikeScreen extends Screen {
         gui.drawString(font, "icons (baked atlas, design 32.5)",
                 x + theme.spacing().pad8(), y + 32 + theme.spacing().pad4(),
                 theme.colors().textDisabled());
-    }
-
-    /**
-     * Blits one square icon rect from the baked atlas. <p>
-     *
-     * *GuiGraphics.blit(Identifier, …)* (NeoForge 21.11 / MC 1.21) takes the
-     * destination as two corners {@code (x0, y0, x1, y1)} and the texture
-     * region as <b>normalized</b> UVs {@code (u0, u1, v0, v1)} in {@code [0,1]}
-     * — verified against the shipped bytecode (the convenience overloads divide
-     * by the texture size to normalize; this raw overload does not). The old
-     * call passed atlas pixel offsets as the destination corner and raw pixel
-     * sizes as UVs, which produced degenerate negative-width rects and
-     * out-of-range UVs (the black bands in the #148 spike capture).
-     */
-    private void drawAtlasRect(GuiGraphics gui, int dx, int dy, IconAtlas.IconRect r) {
-        float aw = atlas.width();
-        float ah = atlas.height();
-        int size = r.w();
-        gui.blit(ATLAS_ID,
-                dx, dy, dx + size, dy + size,
-                r.x() / aw, (r.x() + r.w()) / aw,
-                r.y() / ah, (r.y() + r.h()) / ah);
     }
 
     private void drawWidgets(GuiGraphics gui, int y, int w, int h) {

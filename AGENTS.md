@@ -152,6 +152,7 @@ Record new decisions as short ADRs in the repository. Current register:
 | ADR-20 | **Region reservations** per job; overlapping jobs serialize by default | Proposed |
 | ADR-21 | Kernel **conformance suite** and pure-Java fallback as preconditions for any native kernel | Proposed (policy) |
 | ADR-22 | **Custom pure-Java retained-mode UI toolkit**, no native dependencies | **Accepted** — UI0 spike #148 evidence: 0.62 ms average UI frame cost vs the <1 ms budget, 158 headless tests, golden layout fixtures, CI contrast check ([ADR-22](docs/adr/ADR-22-ui-toolkit-choice.md), [spike D](docs/spikes/spike-d-ui0-toolkit.md)) |
+| ADR-24 | **Editor camera moves the player** (creative-style flight); detached camera deferred, loaded-chunks-only | **Accepted** — recorded with the UI1 editor shell #149: flight grant/restore in the shell screen, movement stays server-subject ([ADR-24](docs/adr/ADR-24-editor-camera.md)) |
 
 ## Commits, branches and releases (§17.2, §17.10)
 

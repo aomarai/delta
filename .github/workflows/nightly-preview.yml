@@ -18,6 +18,10 @@
 # the §32.19 profiler numbers on its proof line — artifact upload only,
 # no baseline comparison until UI1 lands a stable shell.
 #
+# #149 adds a third: the UI shell lane (DELTA_DEV_UI_SHELL=1) captures
+# the UI1 editor shell (snapshot-ui-shell.png) under the same
+# non-comparing contract — baselines start with UI2's stable tool panels.
+#
 # Smoke-lane decision (§17.13 "implementer's judgment", MEASURED —
 # L78): FULL-WINDOW BOOT is achievable on ubuntu-latest-class runners.
 # Xvfb + llvmpipe provides GL 4.6 Core on the dev VM; the mod constructs,
@@ -141,6 +145,31 @@ jobs:
           mkdir -p snapshot-out
           cp adapter/run/client/snapshot-ui-spike.png snapshot-out/
           cp adapter/run/client/logs/latest.log snapshot-out/client-spike-latest.log
+          exit $rc
+      - name: Run the UI shell lane (#149 — non-blocking evidence)
+        # Third headless boot on the same staged fixture: the harness
+        # opens the UI1 editor shell after settle and captures THAT
+        # (snapshot-ui-shell.png). The proof line carries the shell's
+        # §32.19 profiler numbers; UI1 compares nothing yet.
+        env:
+          DELTA_DEV_UI_SHELL: '1'
+          DELTA_DEV_CLIENT_SNAPSHOT: delta-nightly
+        run: |
+          set -o pipefail
+          # The spike boot's halt(0) skips shutdown hooks — clear its lock.
+          rm -f adapter/run/client/saves/delta-nightly/session.lock
+          timeout 600 xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :adapter:runClient --no-daemon 2>&1 | tee client-shell.log
+          rc=$?
+          echo "shell-run rc=$rc"
+          grep -q "UI SHELL OK" client-shell.log || {
+            echo "::error::UI SHELL OK proof line missing"; exit 1; }
+          grep "UI SHELL OK" client-shell.log | grep -Eq 'bytes=[1-9]' || {
+            echo "::error::shell proof line reports bytes=0 — empty screenshot"; exit 1; }
+          test -s adapter/run/client/snapshot-ui-shell.png || {
+            echo "::error::shell snapshot PNG missing or empty"; exit 1; }
+          mkdir -p snapshot-out
+          cp adapter/run/client/snapshot-ui-shell.png snapshot-out/
+          cp adapter/run/client/logs/latest.log snapshot-out/client-shell-latest.log
           exit $rc
       - name: Upload preview artifacts (§17.7 pattern)
         if: always()
