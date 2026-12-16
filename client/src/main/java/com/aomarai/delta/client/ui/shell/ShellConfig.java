@@ -21,6 +21,7 @@ import java.util.Map;
  */
 public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         boolean railExpanded, boolean hintPinned, boolean hudVisible,
+        boolean mouseSwapButtons,
         String preset, DockNode dockRoot, List<FloatingWindow> floaters,
         Map<String, Keybind> keybindOverrides) {
 
@@ -60,7 +61,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         LayoutPresets.Preset preset = LayoutPresets.defaultPreset();
         return new ShellConfig(
                 ThemeStore.DEFAULT_THEME,
-                false, 100, true, false, true,
+                false, 100, true, false, true, false,
                 preset.wire(), LayoutPresets.treeFor(preset), List.of(), Map.of());
     }
 
@@ -68,13 +69,23 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
     public ShellConfig withDock(DockNode dockRoot, List<FloatingWindow> floaters,
             String preset) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
-                hintPinned, hudVisible, preset, dockRoot, floaters, keybindOverrides);
+                hintPinned, hudVisible, mouseSwapButtons, preset, dockRoot, floaters,
+                keybindOverrides);
     }
 
-    /** The same config with one field replaced (settings toggles). */
+    /** The same config with one settings field replaced (settings toggles). */
     public ShellConfig with(boolean reduceMotion, int textScalePct, boolean railExpanded,
-            boolean hintPinned, boolean hudVisible, String theme) {
+            boolean hintPinned, boolean hudVisible, boolean mouseSwapButtons,
+            String theme) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
-                hintPinned, hudVisible, preset, dockRoot, floaters, keybindOverrides);
+                hintPinned, hudVisible, mouseSwapButtons, preset, dockRoot, floaters,
+                keybindOverrides);
+    }
+
+    /** The same config with the keybind overrides replaced (#162 editor). */
+    public ShellConfig withKeybinds(Map<String, Keybind> keybindOverrides) {
+        return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
+                hintPinned, hudVisible, mouseSwapButtons, preset, dockRoot, floaters,
+                keybindOverrides);
     }
 }

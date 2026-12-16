@@ -41,13 +41,22 @@ import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.DeltaFeedback;
 import com.aomarai.delta.network.DeltaFeedbackQueue;
 import com.aomarai.delta.network.S2CEditEstimate;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.text.NumberFormat;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
@@ -136,14 +145,16 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int SEARCH_W = 110;
     private static final int SEARCH_MAX = 32;
     private static final int SETTINGS_W = 280;
-    private static final int SETTINGS_ROWS = 6;
+    private static final int SETTINGS_ROWS = 7;
     private static final long STATUS_TTL_NS = 5_000_000_000L;
     private static final int DRAG_THRESHOLD = 4;
 
     private ShellConfig config;
     private ShellSession session;
     private Path configFile;
-    private final KeybindRouter router = new KeybindRouter();
+    // Non-final (#162): a captured bind REPLACES the old one by rebuilding
+    // the router — KeybindRouter has no unregister.
+    private KeybindRouter router = new KeybindRouter();
     private final FocusOrder focus = new FocusOrder();
     private List<MenuModel.Menu> menus;
     private TokenTheme theme;
@@ -175,6 +186,39 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private int dragGrabY;
     private boolean moved;
     private DockDragController.Zone dropZone;
+
+    // Keybind editor (#162 UI3a, §32.3 :4490-4496): a modal over the
+    // shell — search, press-to-capture, per-key/reset-all, conflict
+    // warnings, import/export. The model is pure; this layer renders,
+    // routes clicks/keys and persists through ShellConfig.
+    private boolean keybindEditorOpen;
+    private KeybindEditorModel kbModel;
+    private Map<Integer, String> kbVanilla = Map.of();
+    private final StringBuilder kbSearch = new StringBuilder();
+    private int kbStop;
+    private int kbScroll;
+    private int kbBoxX;
+    private int kbBoxY;
+    private int kbBoxW;
+    private int kbBoxH;
+    private int kbCloseX;
+    private int kbCloseY;
+    private final List<KbRow> kbRows = new ArrayList<>();
+    private final List<KbButton> kbButtons = new ArrayList<>();
+
+    private record KbRow(int x, int y, int w, int h, String actionId) {}
+
+    private record KbButton(int x, int y, int w, int h, int id) {}
+
+    /** The keybind editor's footer button ids (visual left-to-right). */
+    private static final int KB_BTN_RESET_KEY = 0;
+    private static final int KB_BTN_RESET_ALL = 1;
+    private static final int KB_BTN_EXPORT = 2;
+    private static final int KB_BTN_IMPORT = 3;
+    private static final int KB_BTN_COUNT = 4;
+    private static final int KB_EDITOR_W = 460;
+    private static final int KB_VISIBLE_ROWS = 8;
+    private static final int KB_SEARCH_MAX = 32;
 
     // ADR-24 flight grant/restore.
     private boolean flightGranted;
@@ -524,6 +568,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         drawMenuDropdown(gui);
         if (settingsOpen) {
             drawSettings(gui, w, h);
+        }
+        if (keybindEditorOpen) {
+            drawKeybindEditor(gui, w, h);
         }
         drawStatus(gui);
         drawChip(gui);
@@ -962,6 +1009,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         addSettingsRow(gui, c, s, sx, y + 5 * rowH, sw, rowH, "hud",
                 Component.translatable("delta.ui.settings.hud").getString(),
                 onOff(config.hudVisible()), SUB_NONE);
+        addSettingsRow(gui, c, s, sx, y + 6 * rowH, sw, rowH, "mouse_swap",
+                Component.translatable("delta.ui.settings.mouse_swap").getString(),
+                onOff(config.mouseSwapButtons()), SUB_NONE);
     }
 
     private static String onOff(boolean value) {
@@ -1000,6 +1050,230 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // The full row never carries a sub-button: value-area clicks must
         // NOT trigger the scale buttons (§32.13 hit-target honesty).
         settingsRows.add(new SettingsRow(sx, y, sw, rowH, rowId, SUB_NONE));
+    }
+
+    // ------------------------------------------------------------------
+    // Keybind editor (#162 UI3a, §32.3 :4490-4496)
+    // ------------------------------------------------------------------
+
+    private void openKeybindEditor() {
+        panelContent.dismissPopups(); // the modal owns the screen (#152 precedent)
+        kbVanilla = harvestVanillaByCode();
+        kbModel = new KeybindEditorModel(config.keybindOverrides(), kbVanilla);
+        kbSearch.setLength(0);
+        kbStop = 0;
+        kbScroll = 0;
+        openMenu = -1;
+        keybindEditorOpen = true;
+    }
+
+    /**
+     * §32.3 :4492 "conflict warnings ... where detectable": the vanilla
+     * KeyMapping fields are harvested once at open — the same
+     * conservative code-level scan {@code ShellKeybinds} logs at
+     * registration. A scan failure degrades to delta-internal warnings
+     * only; it never throws.
+     */
+    private static Map<Integer, String> harvestVanillaByCode() {
+        Map<Integer, String> vanillaByCode = new LinkedHashMap<>();
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            for (Field f : Options.class.getFields()) {
+                if (KeyMapping.class.isAssignableFrom(f.getType())) {
+                    KeyMapping km = (KeyMapping) f.get(mc.options);
+                    int code = km.getKey().getValue();
+                    if (code >= 0) {
+                        vanillaByCode.putIfAbsent(code, "options." + f.getName());
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            DeltaMod.LOGGER.warn("Delta keybind editor: vanilla scan skipped: {}",
+                    e.toString());
+        }
+        return vanillaByCode;
+    }
+
+    private void drawKeybindEditor(GuiGraphics gui, int w, int h) {
+        kbRows.clear();
+        kbButtons.clear();
+        KeybindEditorModel model = kbModel;
+        if (model == null) {
+            keybindEditorOpen = false;
+            return;
+        }
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int rowH = s.rowHeight();
+        int lineH = font.lineHeight;
+        int btnH = Math.max(lineH + 8, s.controlMin());
+        List<KeybindEditorModel.Entry> rows = model.filtered();
+        int visible = Math.min(KB_VISIBLE_ROWS, Math.max(rows.size(), 1));
+        int sw = Math.min(KB_EDITOR_W, w - 2 * s.pad16());
+        int sh = s.pad8() + lineH + s.pad4() // title
+                + lineH + s.pad4() // search / capture prompt
+                + visible * rowH + s.pad4() // list
+                + btnH + s.pad8(); // footer
+        sh = Math.min(sh, h - layTopH - 2 * s.pad8());
+        int sx = (w - sw) / 2;
+        int sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
+        kbBoxX = sx;
+        kbBoxY = sy;
+        kbBoxW = sw;
+        kbBoxH = sh;
+        gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
+        gui.renderOutline(sx, sy, sw, sh, c.border());
+        gui.drawString(font,
+                Component.translatable("delta.ui.keybinds.title").getString(),
+                sx + s.pad8(), sy + s.pad8(), c.textPrimary());
+        kbCloseX = sx + sw - s.pad8() - font.width("x");
+        kbCloseY = sy + s.pad8();
+        gui.drawString(font, "x", kbCloseX, kbCloseY, c.textSecondary());
+        int y = sy + s.pad8() + lineH + s.pad4();
+        String capturing = model.capturing();
+        if (capturing != null) {
+            gui.drawString(font, Component.translatable(
+                    "delta.ui.keybinds.capture_prompt", labelOf(capturing)).getString(),
+                    sx + s.pad8(), y, c.accent());
+        } else {
+            gui.drawString(font, Component
+                            .translatable("delta.ui.keybinds.search").getString()
+                    + ": " + kbSearch + (kbStop == 0 ? "|" : ""),
+                    sx + s.pad8(), y,
+                    kbStop == 0 ? c.textPrimary() : c.textSecondary());
+            drawKbInfoSlot(gui, c, s, sx, sw, y, rows);
+        }
+        y += lineH + s.pad4();
+        // Keep the focused stop visible before drawing the window.
+        int maxScroll = Math.max(0, rows.size() - visible);
+        if (kbStop >= 1 && kbStop <= rows.size()) {
+            int r = kbStop - 1;
+            if (r < kbScroll) {
+                kbScroll = r;
+            } else if (r >= kbScroll + visible) {
+                kbScroll = r - visible + 1;
+            }
+        }
+        kbScroll = clamp(kbScroll, 0, maxScroll);
+        for (int i = kbScroll; i < rows.size() && i < kbScroll + visible; i++) {
+            KeybindEditorModel.Entry e = rows.get(i);
+            int ry = y + (i - kbScroll) * rowH;
+            boolean focused = kbStop == 1 + i;
+            if (focused) {
+                gui.fill(sx + 2, ry, sx + sw - 2, ry + rowH, c.surface1());
+            }
+            String label = Component.translatable(e.labelKey()).getString();
+            gui.drawString(font, label, sx + s.pad8(), ry + (rowH - lineH) / 2,
+                    focused ? c.textPrimary() : c.textSecondary());
+            String cat = Component.translatable(e.categoryKey()).getString();
+            int catW = font.width(cat);
+            int rightEdge = sx + sw - s.pad8();
+            gui.drawString(font, cat, rightEdge - catW,
+                    ry + (rowH - lineH) / 2, c.textDisabled());
+            // §32.13 not-color-alone: the clash also carries a "!" marker.
+            String bindText = modifierPrefix(e.effective().modifier())
+                    + keyName(e.effective().keyCode());
+            String marks = (e.overridden() ? " *" : "")
+                    + (e.conflicts().isEmpty() ? "" : " !");
+            int color = !e.conflicts().isEmpty() ? c.remove()
+                    : e.overridden() ? c.accent() : c.textSecondary();
+            int marksW = marks.isEmpty() ? 0 : font.width(marks);
+            int marksX = rightEdge - catW - s.pad8() - marksW;
+            int bindX = marksX - s.pad4() - font.width(bindText);
+            gui.drawString(font, bindText, bindX, ry + (rowH - lineH) / 2, color);
+            if (!marks.isEmpty()) {
+                gui.drawString(font, marks, marksX, ry + (rowH - lineH) / 2, color);
+            }
+            kbRows.add(new KbRow(sx, ry, sw, rowH, e.actionId()));
+            if (focused) {
+                gui.renderOutline(sx + 1, ry, sw - 2, rowH, c.focus());
+            }
+        }
+        if (rows.isEmpty()) {
+            // §32.9 empty state: say what happened, never a blank list.
+            gui.drawString(font, Component.translatable(
+                    "delta.ui.keybinds.no_matches").getString(),
+                    sx + s.pad8(), y + (rowH - lineH) / 2, c.textDisabled());
+        }
+        // Footer buttons, right-aligned (§32.13: hit targets ≥ controlMin).
+        int by = sy + sh - s.pad8() - btnH;
+        int bx = sx + sw - s.pad8();
+        bx = addKbButton(gui, c, s, bx, by, btnH, KB_BTN_IMPORT, rows.size(),
+                Component.translatable("delta.ui.keybinds.import").getString());
+        bx = addKbButton(gui, c, s, bx, by, btnH, KB_BTN_EXPORT, rows.size(),
+                Component.translatable("delta.ui.keybinds.export").getString());
+        bx = addKbButton(gui, c, s, bx, by, btnH, KB_BTN_RESET_ALL, rows.size(),
+                Component.translatable("delta.ui.keybinds.reset_all").getString());
+        bx = addKbButton(gui, c, s, bx, by, btnH, KB_BTN_RESET_KEY, rows.size(),
+                Component.translatable("delta.ui.keybinds.reset_key").getString());
+    }
+
+    /** The info slot: selected-row clash names (§32.3 warn, never hide). */
+    private void drawKbInfoSlot(GuiGraphics gui, TokenTheme.Colors c,
+            TokenTheme.Spacing s, int sx, int sw, int y,
+            List<KeybindEditorModel.Entry> rows) {
+        String text;
+        int color = c.textDisabled();
+        if (kbModel != null && kbStop >= 1 && kbStop <= rows.size()) {
+            List<String> conflicts = rows.get(kbStop - 1).conflicts();
+            if (!conflicts.isEmpty()) {
+                text = Component.translatable("delta.ui.keybinds.conflicts",
+                        clashNames(conflicts)).getString();
+                color = c.remove();
+            } else {
+                text = rows.size() + "/" + DefaultKeybinds.actions().size();
+            }
+        } else {
+            text = rows.size() + "/" + DefaultKeybinds.actions().size();
+        }
+        gui.drawString(font, text, sx + sw - s.pad8() - font.width(text), y, color);
+    }
+
+    /**
+     * Resolve clash descriptors to names. Two shapes arrive here: the
+     * row conflicts ("delta:a,b" / "vanilla:owner" from
+     * {@code KeybindConflicts}) and the model's bare action ids
+     * ({@code lastOutcomeClashes}) — the latter resolve through the
+     * same label keys.
+     */
+    private static String clashNames(List<String> conflicts) {
+        List<String> names = new ArrayList<>();
+        for (String conflict : conflicts) {
+            if (conflict.startsWith("delta:")) {
+                for (String action
+                        : conflict.substring("delta:".length()).split(",")) {
+                    names.add(Component.translatable(
+                            KeybindEditorModel.labelKeyOf(action)).getString());
+                }
+            } else if (conflict.startsWith("vanilla:")) {
+                names.add(conflict.substring("vanilla:".length()));
+            } else {
+                names.add(Component.translatable(
+                        KeybindEditorModel.labelKeyOf(conflict)).getString());
+            }
+        }
+        return String.join(", ", names);
+    }
+
+    /** One footer button, recorded at draw (§32.13 hit-target honesty). */
+    private int addKbButton(GuiGraphics gui, TokenTheme.Colors c,
+            TokenTheme.Spacing s, int rightX, int y, int h, int id, int rowCount,
+            String label) {
+        int bw = Math.max(font.width(label) + 2 * s.pad8(), s.controlMin());
+        int x = rightX - bw;
+        gui.fill(x, y, x + bw, y + h, c.surface1());
+        boolean focused = kbStop == 1 + rowCount + id;
+        gui.renderOutline(x, y, bw, h, focused ? c.focus() : c.border());
+        gui.drawString(font, label, x + (bw - font.width(label)) / 2,
+                y + (h - font.lineHeight) / 2,
+                focused ? c.textPrimary() : c.textSecondary());
+        kbButtons.add(new KbButton(x, y, bw, h, id));
+        return x - s.pad4();
+    }
+
+    private static String labelOf(String actionId) {
+        return Component.translatable(KeybindEditorModel.labelKeyOf(actionId))
+                .getString();
     }
 
     private void drawStatus(GuiGraphics gui) {
@@ -1294,10 +1568,29 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (code >= 65 && code <= 90) {
             return String.valueOf((char) code);
         }
+        if (code >= 48 && code <= 57) {
+            return String.valueOf((char) code);
+        }
         return switch (code) {
+            case 32 -> "Space";
+            case 251, 258 -> "Tab";
+            case 256 -> "Esc";
             case 257 -> "Enter";
+            case 259 -> "Bksp";
             case 261 -> "Del";
+            case 262 -> "Right";
+            case 263 -> "Left";
+            case 264 -> "Down";
+            case 265 -> "Up";
+            case 340 -> "LShift";
+            case 341 -> "LCtrl";
+            case 342 -> "LAlt";
+            case 343 -> "LSuper";
             case 344 -> "RShift";
+            case 345 -> "RCtrl";
+            case 346 -> "RAlt";
+            case 347 -> "RSuper";
+            case 348 -> "Menu";
             default -> "Key" + code;
         };
     }
@@ -1312,6 +1605,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         double x = event.x();
         double y = event.y();
         moved = false;
+        // The keybind editor is modal (#162): it consumes every press.
+        if (keybindEditorOpen) {
+            handleKeybindEditorClick(x, y);
+            return true;
+        }
         // Settings panel first (topmost overlay).
         if (settingsOpen) {
             if (handleSettingsClick(x, y)) {
@@ -1349,7 +1647,16 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             searchFocused = false;
             return true;
         }
-        if (event.button() != 0) {
+        int btn = swapButton(event.button());
+        if (btn == 1
+                && y >= layTopH && y < layBodyBottom && x >= layRailW && x < layDockX) {
+            // §32.6 :4245-4249: the secondary button cancels a pending
+            // gesture (swap-aware since #162) and is consumed — never
+            // world input.
+            cancelPendingGesture();
+            return true;
+        }
+        if (btn != 0) {
             return false;
         }
         // Top bar: menus + search.
@@ -1446,7 +1753,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (!initialized) {
             return false;
         }
-        if (selectDragArmed && event.button() == 0) {
+        if (selectDragArmed && swapButton(event.button()) == 0) {
             // §32.6 dual mode: a drag past the threshold completes the
             // pair at the release point; a same-spot release stays
             // pending (click-click mode finishes on the next click).
@@ -1553,6 +1860,16 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (!initialized) {
             return false;
         }
+        // The keybind editor's list scrolls under its own modal (#162).
+        if (keybindEditorOpen) {
+            if (kbModel != null) {
+                List<KeybindEditorModel.Entry> rows = kbModel.filtered();
+                int visible = Math.min(KB_VISIBLE_ROWS, Math.max(rows.size(), 1));
+                kbScroll = clamp(kbScroll + (int) -scrollY, 0,
+                        Math.max(0, rows.size() - visible));
+            }
+            return true;
+        }
         // #151 UI2: the palette results list scrolls under the cursor.
         panelContent.mouseScrolled(panelRects, x, y, scrollX, scrollY);
         // Consume over the dock so a scroll wheel never leaks a world
@@ -1571,6 +1888,16 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             // search focus) — it owns those semantics (§32.13).
             if (pendingConfirm != null) {
                 closeConfirmDialog();
+                return true;
+            }
+            // §32.3 :4493 — Escape first cancels a capture, then closes
+            // the editor (#162); it never reaches the global router.
+            if (keybindEditorOpen) {
+                if (kbModel != null && kbModel.cancelCapture()) {
+                    setStatus("delta.ui.status.keybind_capture_cancelled");
+                } else {
+                    keybindEditorOpen = false;
+                }
                 return true;
             }
             if (panelContent.keyPressed(key)) {
@@ -1596,6 +1923,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             session.advanceEscape();
             return true;
+        }
+        if (keybindEditorOpen) {
+            return handleKeybindEditorKey(event);
         }
         if (searchFocused) {
             // §32.15 text priority: the focused field eats the keys.
@@ -1644,6 +1974,17 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     @Override
     public boolean charTyped(CharacterEvent event) {
         ensureInit();
+        if (keybindEditorOpen) {
+            // Typing lands in the editor's search field only (#162).
+            if (kbStop == 0 && kbSearch.length() < KB_SEARCH_MAX) {
+                String s = event.codepointAsString();
+                if (!s.isEmpty() && !s.chars().anyMatch(ch -> ch < 32 || ch == 127)) {
+                    kbSearch.append(s);
+                    kbScroll = 0;
+                }
+            }
+            return true;
+        }
         if (searchFocused && search.length() < SEARCH_MAX) {
             String s = event.codepointAsString();
             if (!s.isEmpty() && !s.chars().anyMatch(ch -> ch < 32 || ch == 127)) {
@@ -1680,17 +2021,20 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 settingsOpen = !settingsOpen;
                 openMenu = -1;
             }
+            case "ui.keybinds" -> openKeybindEditor();
             case "ui.cycle_theme" -> cycleTheme();
             case "ui.toggle_hud" -> {
                 config = config.with(config.reduceMotion(), config.textScalePct(),
                         config.railExpanded(), config.hintPinned(),
-                        !config.hudVisible(), config.theme());
+                        !config.hudVisible(), config.mouseSwapButtons(),
+                        config.theme());
                 saveConfig();
             }
             case "ui.reduce_motion" -> {
                 config = config.with(!config.reduceMotion(), config.textScalePct(),
                         config.railExpanded(), config.hintPinned(),
-                        config.hudVisible(), config.theme());
+                        config.hudVisible(), config.mouseSwapButtons(),
+                        config.theme());
                 saveConfig();
             }
             case "ui.toggle_rail" -> toggleRail();
@@ -2054,17 +2398,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
     /**
      * A viewport click (#151): the active tool acts through the
-     * cursor-ray pick; the right button CANCELS a pending gesture
-     * (§32.6:4245-4249), never confirms.
+     * cursor-ray pick. The secondary-button cancel (§32.6:4245-4249)
+     * lives at the mouseClicked gate — swap-aware since #162 — so the
+     * raw event must NOT be re-checked here (with swap on, raw button
+     * 1 arrives as btn 0 and a raw check would mis-cancel).
      */
     private boolean handleViewportClick(double x, double y, MouseButtonEvent event) {
-        if (event.button() == 1) {
-            cancelPendingGesture();
-            return true;
-        }
-        if (event.button() != 0) {
-            return false;
-        }
         String tool = session.activeToolId();
         if (tool == null) {
             return false; // neutral: the viewport belongs to the world
@@ -2498,7 +2837,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private void toggleRail() {
         config = config.with(config.reduceMotion(), config.textScalePct(),
                 !config.railExpanded(), config.hintPinned(), config.hudVisible(),
-                config.theme());
+                config.mouseSwapButtons(), config.theme());
         saveConfig();
     }
 
@@ -2510,7 +2849,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         dockRenderer = new DockRenderer(theme, font);
         config = config.with(config.reduceMotion(), config.textScalePct(),
                 config.railExpanded(), config.hintPinned(), config.hudVisible(),
-                next);
+                config.mouseSwapButtons(), next);
         saveConfig();
         setStatus("delta.ui.status.theme_set");
     }
@@ -2585,9 +2924,17 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     config = config.with(config.reduceMotion(),
                             config.textScalePct(), config.railExpanded(),
                             !config.hintPinned(), config.hudVisible(),
-                            config.theme());
+                            config.mouseSwapButtons(), config.theme());
                     session.hintFade().setPinned(config.hintPinned());
                     saveConfig();
+                }
+                case "mouse_swap" -> {
+                    config = config.with(config.reduceMotion(),
+                            config.textScalePct(), config.railExpanded(),
+                            config.hintPinned(), config.hudVisible(),
+                            !config.mouseSwapButtons(), config.theme());
+                    saveConfig();
+                    setStatus("delta.ui.status.mouse_swap");
                 }
                 case "rail" -> toggleRail();
                 case "hud" -> handleAction("ui.toggle_hud");
@@ -2612,7 +2959,271 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int next = clamp(config.textScalePct() + delta, ShellConfig.MIN_TEXT_SCALE,
                 ShellConfig.MAX_TEXT_SCALE);
         config = config.with(config.reduceMotion(), next, config.railExpanded(),
-                config.hintPinned(), config.hudVisible(), config.theme());
+                config.hintPinned(), config.hudVisible(), config.mouseSwapButtons(),
+                config.theme());
         saveConfig();
+    }
+
+    // ------------------------------------------------------------------
+    // Keybind editor input + persistence (#162)
+    // ------------------------------------------------------------------
+
+    /** The swap-aware primary/secondary mapping for a raw GLFW button. */
+    private int swapButton(int raw) {
+        return config.mouseSwapButtons() ? 1 - raw : raw;
+    }
+
+    private void handleKeybindEditorClick(double x, double y) {
+        if (x < kbBoxX || x >= kbBoxX + kbBoxW || y < kbBoxY
+                || y >= kbBoxY + kbBoxH) {
+            keybindEditorOpen = false; // outside the box closes (§32.13)
+            return;
+        }
+        if (x >= kbCloseX && x < kbCloseX + font.width("x")
+                && y >= kbCloseY && y < kbCloseY + font.lineHeight) {
+            keybindEditorOpen = false;
+            return;
+        }
+        for (KbButton b : kbButtons) {
+            if (x >= b.x() && x < b.x() + b.w() && y >= b.y()
+                    && y < b.y() + b.h()) {
+                activateKbButton(b.id());
+                return;
+            }
+        }
+        for (KbRow r : kbRows) {
+            if (x >= r.x() && x < r.x() + r.w() && y >= r.y()
+                    && y < r.y() + r.h()) {
+                kbStop = 1 + indexOfDrawnRow(r.actionId());
+                kbModel.startCapture(r.actionId()); // press-to-capture
+                return;
+            }
+        }
+    }
+
+    private int indexOfDrawnRow(String actionId) {
+        List<KeybindEditorModel.Entry> rows = kbModel.filtered();
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).actionId().equals(actionId)) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private void activateKbButton(int id) {
+        switch (id) {
+            case KB_BTN_RESET_KEY -> {
+                String action = selectedKbAction();
+                if (action != null
+                        && config.keybindOverrides().containsKey(action)) {
+                    kbModel.reset(action);
+                    applyKeybindOverrides();
+                    setStatus("delta.ui.status.keybind_reset");
+                }
+            }
+            case KB_BTN_RESET_ALL -> {
+                kbModel.resetAll();
+                applyKeybindOverrides();
+                setStatus("delta.ui.status.keybind_reset_all");
+            }
+            case KB_BTN_EXPORT -> exportKeybinds();
+            case KB_BTN_IMPORT -> importKeybinds();
+            default -> {
+            }
+        }
+    }
+
+    /** The actionId of the focused row, or null (search/footer focus). */
+    private String selectedKbAction() {
+        if (kbModel == null) {
+            return null;
+        }
+        List<KeybindEditorModel.Entry> rows = kbModel.filtered();
+        if (kbStop >= 1 && kbStop <= rows.size()) {
+            return rows.get(kbStop - 1).actionId();
+        }
+        return null;
+    }
+
+    /**
+     * The editor's key routing (#162). Capture first: any key press
+     * becomes the new bind of the capturing row. Otherwise keyboard
+     * navigation: Tab wraps, arrows walk, Enter/Space activates,
+     * Backspace edits the search field.
+     */
+    private boolean handleKeybindEditorKey(KeyEvent event) {
+        KeybindEditorModel model = kbModel;
+        if (model == null) {
+            keybindEditorOpen = false;
+            return true;
+        }
+        int key = event.key();
+        String capturing = model.capturing();
+        if (capturing != null) {
+            KeybindEditorModel.CaptureOutcome outcome =
+                    model.capture(key, event.modifiers());
+            switch (outcome) {
+                case COMMITTED -> {
+                    applyKeybindOverrides();
+                    setStatus("delta.ui.status.keybind_saved");
+                }
+                case REJECTED_CLASH -> setStatusComponent(Component.translatable(
+                        "delta.ui.status.keybind_not_applied",
+                        clashNames(model.lastOutcomeClashes())));
+                case NOT_A_KEY -> setStatus("delta.ui.status.keybind_multi_modifier");
+                case IDLE -> {
+                }
+            }
+            return true;
+        }
+        List<KeybindEditorModel.Entry> rows = model.filtered();
+        int stopCount = 1 + rows.size() + KB_BTN_COUNT;
+        switch (key) {
+            case KEY_BACKSPACE -> {
+                if (kbStop == 0 && kbSearch.length() > 0) {
+                    kbSearch.deleteCharAt(kbSearch.length() - 1);
+                    kbScroll = 0;
+                }
+            }
+            case KEY_TAB -> {
+                boolean back = (event.modifiers() & Keybind.MOD_SHIFT) != 0;
+                kbStop = (back ? kbStop + stopCount - 1 : kbStop + 1) % stopCount;
+                scrollKbStopIntoView(rows.size());
+            }
+            case KEY_UP -> {
+                if (kbStop >= 1 && kbStop <= rows.size()) {
+                    kbStop = Math.max(1, kbStop - 1);
+                } else if (kbStop > rows.size()) {
+                    kbStop = rows.size();
+                }
+                scrollKbStopIntoView(rows.size());
+            }
+            case KEY_DOWN -> {
+                if (kbStop >= 1 && kbStop <= rows.size()) {
+                    kbStop = Math.min(rows.size(), kbStop + 1);
+                } else if (kbStop == 0 && rows.size() > 0) {
+                    kbStop = 1;
+                }
+                scrollKbStopIntoView(rows.size());
+            }
+            case KEY_ENTER, 32 -> {
+                if (kbStop == 0 && rows.size() > 0) {
+                    kbStop = 1;
+                    scrollKbStopIntoView(rows.size());
+                } else if (kbStop <= rows.size()) {
+                    model.startCapture(rows.get(kbStop - 1).actionId());
+                } else {
+                    activateKbButton(kbStop - 1 - rows.size());
+                }
+            }
+            default -> {
+            }
+        }
+        return true;
+    }
+
+    /** Keep the focused stop inside the visible window (recomputes scroll). */
+    private void scrollKbStopIntoView(int rowCount) {
+        int visible = Math.min(KB_VISIBLE_ROWS, Math.max(rowCount, 1));
+        int maxScroll = Math.max(0, rowCount - visible);
+        if (kbStop >= 1 && kbStop <= rowCount) {
+            int r = kbStop - 1;
+            if (r < kbScroll) {
+                kbScroll = r;
+            } else if (r >= kbScroll + visible) {
+                kbScroll = r - visible + 1;
+            }
+        }
+        kbScroll = clamp(kbScroll, 0, maxScroll);
+    }
+
+    /**
+     * Persist the overrides and rebuild the router — a replaced bind
+     * takes effect immediately (§32.11); KeybindRouter has no
+     * unregister, so a fresh instance is the honest swap.
+     */
+    private void applyKeybindOverrides() {
+        config = config.withKeybinds(kbModel.overrides());
+        saveConfig();
+        router = new KeybindRouter();
+        registerRouter();
+    }
+
+    /** §32.16: the editor exports its own data-only file (layout ≠ binds). */
+    private void exportKeybinds() {
+        try {
+            Files.writeString(keybindsFile(), kbModel.exportJson(),
+                    StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING);
+            setStatus("delta.ui.status.keybind_export_done");
+        } catch (IOException | RuntimeException e) {
+            DeltaMod.LOGGER.warn("Delta keybind export failed", e);
+            setStatus("delta.ui.status.keybind_export_failed");
+        }
+    }
+
+    /**
+     * Import from the same file the export wrote. §32.16: codec
+     * fallbacks are REJECTED (an import that silently drops binds is a
+     * lie), as is an internally-clashing override set.
+     */
+    private void importKeybinds() {
+        String json;
+        try {
+            json = Files.readString(keybindsFile());
+        } catch (IOException | RuntimeException e) {
+            DeltaMod.LOGGER.warn("Delta keybind import failed: no file", e);
+            setStatus("delta.ui.status.keybind_import_failed");
+            return;
+        }
+        KeybindCodec.Result r = KeybindCodec.parse(json);
+        if (r.fellBack()) {
+            DeltaMod.LOGGER.warn("Delta keybind import: codec fell back ({})",
+                    r.reason());
+            setStatus("delta.ui.status.keybind_import_failed");
+            return;
+        }
+        if (KeybindEditorModel.hasInternalClash(r.overrides())) {
+            DeltaMod.LOGGER.warn("Delta keybind import: internally clashing set");
+            setStatus("delta.ui.status.keybind_import_failed");
+            return;
+        }
+        kbModel = new KeybindEditorModel(r.overrides(), kbVanilla);
+        applyKeybindOverrides();
+        kbStop = 0;
+        kbScroll = 0;
+        setStatus("delta.ui.status.keybind_import_done");
+    }
+
+    /** The standalone export path, sibling to the shell config file. */
+    private Path keybindsFile() {
+        return configFile.resolveSibling(configFile.getFileName().toString()
+                .replace("-shell.json", "-keybinds-export.json"));
+    }
+
+    /**
+     * DEV-ONLY capture-lane seed (#162): opens the editor with a seeded
+     * override set — COPY rebound clean, PASTE colliding with the Fill
+     * default — so the local UI capture proves the modal, rows, markers
+     * and conflict slot. NEVER called from a release path; NEVER saves
+     * config. Mirrors {@code seedUi4CaptureState}.
+     */
+    public void seedKeybindEditorCaptureState() {
+        if (session == null) {
+            return;
+        }
+        kbVanilla = harvestVanillaByCode();
+        Map<String, Keybind> seeded = new LinkedHashMap<>();
+        seeded.put(DefaultKeybinds.COPY,
+                new Keybind(DefaultKeybinds.COPY, 71,
+                        Keybind.MOD_CONTROL_OR_COMMAND_NAME));
+        seeded.put(DefaultKeybinds.PASTE,
+                new Keybind(DefaultKeybinds.PASTE, 70, Keybind.MOD_NONE_NAME));
+        kbModel = new KeybindEditorModel(seeded, kbVanilla);
+        keybindEditorOpen = true;
+        kbStop = 0;
+        kbScroll = 0;
+        kbSearch.setLength(0);
     }
 }

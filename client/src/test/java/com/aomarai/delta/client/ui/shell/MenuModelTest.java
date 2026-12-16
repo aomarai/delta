@@ -58,9 +58,15 @@ class MenuModelTest {
         MenuModel.Item ruler = MenuModel.find(menus, "ui.op.ruler").orElseThrow();
         assertFalse(ruler.enabled());
         assertEquals(MenuModel.UNAVAILABLE_UI2, ruler.disabledReasonKey());
+        // #162: the keybind editor landed with UI3a — the row is actionable.
         MenuModel.Item keybinds = MenuModel.find(menus, "ui.keybinds").orElseThrow();
-        assertFalse(keybinds.enabled());
-        assertEquals(MenuModel.UNAVAILABLE_UI3, keybinds.disabledReasonKey());
+        assertTrue(keybinds.enabled());
+        assertNull(keybinds.disabledReasonKey());
+        // The cheat sheet is UI5b (#167) — still deferred.
+        MenuModel.Item cheatSheet =
+                MenuModel.find(menus, "ui.cheat_sheet").orElseThrow();
+        assertFalse(cheatSheet.enabled());
+        assertEquals(MenuModel.UNAVAILABLE_UI3, cheatSheet.disabledReasonKey());
     }
 
     @Test

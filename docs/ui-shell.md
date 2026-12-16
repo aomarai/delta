@@ -1,4 +1,4 @@
-# UI shell, P0 tools and job lifecycle (#149, #151, #152)
+# UI shell, P0 tools, job lifecycle and keybind editor (#149, #151, #152, #162)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
@@ -9,6 +9,8 @@ command channel, the op feedback loop and the four real dock panels
 (tool settings, block palette, selection info, history). UI4 (#152)
 landed the job lifecycle on top: the jobs panel body, the large-edit
 confirm dialog with its dedicated estimate seam, and the progress chip.
+UI3a (#162) added the keybind editor: search, press-to-capture,
+conflict warnings and import/export over the overrides-only storage.
 
 ## Architecture (§32.15 layering)
 
@@ -85,6 +87,59 @@ remappable (overrides-only storage, `KeybindCodec` v1), conflict-checked
 against vanilla bindings at registration (`KeybindConflicts`, logged,
 never silently rebound). The feedback statuses are the §32.11 "no hidden
 gestures" rule: a routed key always answers visibly.
+
+### Keybind editor (#162 UI3a, §32.3 :4490-4496)
+
+The Edit → Keybinds menu row opens a modal over the shell, backed by the
+pure `KeybindEditorModel` (zero MC imports, unit-tested): the searchable
+18-action table (search matches action id and label key, case-
+insensitive), press-to-capture, per-key reset, reset-all and import/
+export. Entry (menu click) rebuilds nothing — the screen harvests the
+vanilla `KeyMapping` codes once (the same conservative scan
+`ShellKeybinds` logs) and the model derives rows, categories and
+conflict lists; the row list is cached until the override set changes
+(L74: no per-frame rebuild).
+
+Commit policy (§32.11 "logged, never silently rebound"; §32.3 :4492
+"conflict warnings … where detectable"):
+
+- A capture clashing with ANOTHER action's effective bind (same GLFW
+  code, shared router mask) is **refused** — the router would reject the
+  second registration anyway — and names the clashing action. The
+  capture stays open for a retry.
+- A vanilla/mod clash **warns on the row but commits**: the screen
+  consumes keys while the editor is open, so the clash is context-
+  scoped (§32.3 :4492 "where detectable"). Detection is code-level and
+  conservative; the owner names the vanilla field.
+- Capturing a bind that EQUALS the default **removes the override**
+  (§32.11 overrides-only — defaults live in code).
+- **One modifier per binding**: the wire format carries a single
+  modifier name; a two-family press (Shift+Ctrl) reports "not a key"
+  and retries rather than storing something unrepresentable. Ctrl and
+  Cmd fold to `CONTROL_OR_COMMAND` (the defaults' convention).
+
+Rows show the effective bind (`Ctrl+Z`, `Cmd` on macOS), an `*` when
+overridden and a `!` plus the clash names when conflicts exist —
+color never alone (§32.13). The info slot right of the search field
+shows either the selected row's conflict names or the filtered/total
+count. Keyboard: Tab/Shift+Tab wrap the stops (search → rows → footer
+buttons), arrows walk rows, Enter/Space activates (row = start capture,
+button = activate), Backspace edits the search field; Escape cancels a
+capture first, then closes the editor. Mouse: a row click selects and
+starts capture immediately; a click outside the box or on `x` closes.
+
+Rebunding rebuilds the router (`KeybindRouter` has no unregister) and
+persists through `ShellConfig.withKeybinds` → the per-player file — the
+new bind dispatches immediately. Import/export is a standalone sibling
+file `<player>-keybinds-export.json` (§32.16 data-only round trip, the
+layout export keeps its own file): the codec never throws, and the
+screen **rejects** a codec fallback or an internally-clashing override
+set — an import that silently drops binds is a lie.
+
+The dedicated capture lane (`DELTA_DEV_UI_KEYBINDS=1` →
+`snapshot-ui-keybinds.png`) seeds a clean COPY rebind (G+Ctrl) and a
+PASTE rebind colliding with the Fill default, proving the modal, rows,
+markers and the conflict slot in one frame.
 
 Escape is NOT a bind: §32.6 cascade — panel popups/search focus →
 settings → menu → rail search text → pending corner → tool active — and
@@ -264,7 +319,7 @@ Per-player file: `<configDir>/delta/ui/<sanitized-player>-shell.json`
   "theme": "dark",
   "settings": {
     "reduceMotion": false, "textScalePct": 100, "railExpanded": true,
-    "hintPinned": false, "hudVisible": true
+    "hintPinned": false, "hudVisible": true, "mouseSwapButtons": false
   },
   "preset": "build",
   "dock": { "...": "DockLayoutCodec document, or null for an empty dock" },
@@ -282,6 +337,9 @@ Rules:
   `version != 1` is the migration dispatch point ("unsupported version N").
 - Caps: `textScalePct` clamped 75–200 (§32.13); theme validated against
   the bundled theme list on entry (a broken bundle falls back, logged).
+- **Additive settings fields** (#162 `mouseSwapButtons`): parsed
+  leniently — absent OR wrong-typed reads as `false` — so a pre-#162 v1
+  document loads with no migration and the version stays 1.
 - **Reset levels**: *reset layout* keeps settings and restores the current
   preset's tree, clearing floaters; *reset all* restores full defaults.
 - **Export/import** (UI1): a fixed sibling file `<player>-export.json` —
@@ -317,8 +375,12 @@ snapshot).
 
 The screen consumes its own viewport area: tool acts go through the
 cursor-ray pick (`CursorPick`, REACH 8), never through the world's own
-input. Whether Minecraft forwards world input to the game behind an open
-screen is UNVERIFIED and now moot for the editor — while the shell is
+input. The secondary button cancels a pending gesture at the
+`mouseClicked` gate — swap-aware since #162 (`mouseSwapButtons` maps
+0↔1 for viewport gestures; chrome stays primary-only) — and is
+consumed there, never reaching world input. Whether Minecraft forwards
+world input to the game behind an open screen is UNVERIFIED and now
+moot for the editor — while the shell is
 open, input belongs to it (the UI1 doc recorded this as an open question;
 #151 answered it by ownership). The world keeps RUNNING behind the
 screen (§32.3 non-modal); the move gizmo draws in the world pass.
@@ -346,8 +408,8 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   §32.4 lists resize/collapse as dock capabilities ("docked, tabbed,
   floated, collapsed and resized"); the P0 answer to small fixed panel
   bodies is the scrollable column above. No milestone committed.
-- Quick menu, command palette chrome beyond the panel, keybind EDITOR
-  (remap UI) — UI3.
+- Quick menu (#164) and command palette chrome beyond the panel
+  (#163) — UI3. The keybind editor (remap UI) landed in #162.
 - Brush (caption row only), ruler (gated), blueprints/layers/heightmap
   panel bodies (stubs) — UI3/UI5. The jobs panel body landed in #152.
 - Weighted palettes, palette drag-reorder, convert-to-shape, mask
@@ -404,5 +466,15 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   fraction matches the measured progress (pixel-sampled), dialog
   stats, jobs rows and status compose in one shell frame; the spike sha
   is unchanged after the UI4 work.
+- UI3a (#162): `KeybindEditorModel` (table order/labels/categories,
+  search, capture state machine — commit/refuse/retry, default-capture
+  removal, one-modifier wire rule, router-mask collision semantics)
+  (+15), the additive `mouseSwapButtons` codec legs (+1) and the
+  un-deferred menu row — client 427, total 864, 0 failures. The spike
+  sha is unchanged (the editor is a separate modal; the null-decorator
+  draw path is untouched). Capture-verified via the new
+  `DELTA_DEV_UI_KEYBINDS=1` lane: seeded rebinds, `*`/`!` markers and
+  the conflict slot compose in one frame; the shell lane proof stays
+  `UI SHELL OK`.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

@@ -107,6 +107,12 @@ public final class ClientSnapshotHarness {
     /** Stable output name for the UI shell capture. */
     static final String SHELL_SNAPSHOT_NAME = "snapshot-ui-shell.png";
 
+    /** UI keybind gate (#162): "1" captures the keybind editor modal. */
+    static final String UI_KEYBINDS_ENV = "DELTA_DEV_UI_KEYBINDS";
+
+    /** Stable output name for the keybind editor capture. */
+    static final String KB_SNAPSHOT_NAME = "snapshot-ui-keybinds.png";
+
     private static final Logger LOGGER = LoggerFactory.getLogger("delta.client.smoke");
 
     private static final String worldId = gate();
@@ -120,6 +126,9 @@ public final class ClientSnapshotHarness {
     /** UI shell mode (#149): read once — the gate is fixed for the session. */
     private static final boolean UI_SHELL = "1".equals(System.getenv(UI_SHELL_ENV));
 
+    /** UI keybind mode (#162): read once — the gate is fixed for the session. */
+    private static final boolean UI_KEYBINDS = "1".equals(System.getenv(UI_KEYBINDS_ENV));
+
     static {
         if (ENABLED) {
             // Class init fires at bus registration (mod construction), so
@@ -132,9 +141,14 @@ public final class ClientSnapshotHarness {
             if (UI_SHELL) {
                 LOGGER.info("Delta client smoke: UI shell mode on (screen opens after settle)");
             }
-        } else if (UI_SPIKE || UI_SHELL) {
+            if (UI_KEYBINDS) {
+                LOGGER.info("Delta client smoke: UI keybind mode on (editor seeds after settle)");
+            }
+        } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS) {
             LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — capture ignored",
-                    UI_SPIKE ? UI_SPIKE_ENV : UI_SHELL_ENV, DEV_ENV);
+                    UI_SPIKE ? UI_SPIKE_ENV
+                            : UI_SHELL ? UI_SHELL_ENV : UI_KEYBINDS_ENV,
+                    DEV_ENV);
         }
     }
 
@@ -263,7 +277,7 @@ public final class ClientSnapshotHarness {
                         phase = Phase.OPEN_SCREEN;
                         LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
                                 SPIKE_WARM_TICKS);
-                    } else if (UI_SHELL) {
+                    } else if (UI_SHELL || UI_KEYBINDS) {
                         shellScreen = new EditorShellScreen();
                         mc.getToastManager().clear();
                         mc.setScreen(shellScreen);
@@ -278,12 +292,18 @@ public final class ClientSnapshotHarness {
             case OPEN_SCREEN -> {
                 // The screen renders every frame here: font atlases load
                 // and profiler frames accumulate before the shot.
-                if (UI_SHELL && ticks == 20 && shellScreen != null) {
-                    // #152 UI4: seed the Jobs-panel, chip and confirm-
-                    // dialog capture state through the screen's dev
-                    // hook — after the first render (ensureInit) so the
-                    // session, feed and layout fields all exist.
-                    shellScreen.seedUi4CaptureState();
+                if ((UI_SHELL || UI_KEYBINDS) && ticks == 20
+                        && shellScreen != null) {
+                    // #152 UI4 / #162 UI3a: seed the capture state through
+                    // the screen's dev hook — after the first render
+                    // (ensureInit) so the session, feed and layout fields
+                    // all exist. The keybind lane seeds the editor modal
+                    // instead of the Jobs panel.
+                    if (UI_KEYBINDS) {
+                        shellScreen.seedKeybindEditorCaptureState();
+                    } else {
+                        shellScreen.seedUi4CaptureState();
+                    }
                 }
                 if (++ticks >= SPIKE_WARM_TICKS) {
                     phase = Phase.SHOOT;
@@ -412,7 +432,8 @@ public final class ClientSnapshotHarness {
         phase = Phase.DONE;
         try {
             File out = new File(mc.gameDirectory, UI_SPIKE ? SPIKE_SNAPSHOT_NAME
-                    : UI_SHELL ? SHELL_SNAPSHOT_NAME : SNAPSHOT_NAME);
+                    : UI_KEYBINDS ? KB_SNAPSHOT_NAME
+                            : UI_SHELL ? SHELL_SNAPSHOT_NAME : SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
             if (out.length() == 0) {
                 fail("empty-snapshot", "bytes=0");
@@ -433,6 +454,16 @@ public final class ClientSnapshotHarness {
                                 + "snapshot={} bytes={} image={}x{}",
                         worldId,
                         spikeScreen == null ? "none" : spikeScreen.profiler.proofToken(),
+                        out.getAbsolutePath(), out.length(),
+                        img.getWidth(), img.getHeight());
+            } else if (UI_KEYBINDS) {
+                // #162 UI3a: the keybind editor modal, seeded through the
+                // dev hook — same contract as the shell lane (the
+                // profiler token is the payload for the §32.19 budget).
+                LOGGER.info("Delta client smoke: UI KEYBINDS OK world={} profiler={} "
+                                + "snapshot={} bytes={} image={}x{}",
+                        worldId,
+                        shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
                         out.getAbsolutePath(), out.length(),
                         img.getWidth(), img.getHeight());
             } else if (UI_SHELL) {

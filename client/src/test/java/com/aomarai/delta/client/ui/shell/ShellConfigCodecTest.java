@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aomarai.delta.client.ui.dock.DockNode;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -31,7 +32,7 @@ class ShellConfigCodecTest {
     @Test
     void syntheticConfigRoundTrips() {
         ShellConfig config = new ShellConfig(
-                "light", true, 150, false, true, false, "terrain",
+                "light", true, 150, false, true, false, true, "terrain",
                 new DockNode.Split(DockNode.Split.Orientation.HORIZONTAL, 0.5,
                         new DockNode.Panel("tool_settings"),
                         new DockNode.TabGroup(List.of("history", "jobs"), 1)),
@@ -155,15 +156,37 @@ class ShellConfigCodecTest {
     @Test
     void defaultsRejectBadConstruction() {
         assertThrows(IllegalArgumentException.class,
-                () -> new ShellConfig("neon", false, 100, true, false, true,
+                () -> new ShellConfig("neon", false, 100, true, false, true, false,
                         "build", null, List.of(), Map.of()));
         assertThrows(IllegalArgumentException.class,
-                () -> new ShellConfig("dark", false, 300, true, false, true,
+                () -> new ShellConfig("dark", false, 300, true, false, true, false,
                         "build", null, List.of(), Map.of()));
         assertThrows(IllegalArgumentException.class,
-                () -> new ShellConfig("dark", false, 100, true, false, true,
+                () -> new ShellConfig("dark", false, 100, true, false, true, false,
                         "build", null, List.of(),
                         Map.of("ui.nope", new Keybind("ui.nope", 65, "NONE"))));
+    }
+
+    @Test
+    void mouseSwapIsAdditiveAndLegacyDocsStayLenient() {
+        ShellConfig base = ShellConfig.defaults();
+        // #162: an additive settings field — swap ON survives the codec.
+        ShellConfig on = base.with(base.reduceMotion(), base.textScalePct(),
+                base.railExpanded(), base.hintPinned(), base.hudVisible(),
+                true, base.theme());
+        assertTrue(on.mouseSwapButtons());
+        ShellConfigCodec.Result round =
+                ShellConfigCodec.parse(ShellConfigCodec.serialize(on));
+        assertFalse(round.fellBackToDefault(), round.reason());
+        assertTrue(round.config().mouseSwapButtons());
+        // A pre-#162 v1 document (field absent) still loads: the lenient
+        // parse defaults it to false — additive compat, no migration.
+        JsonObject doc = JsonParser.parseString(ShellConfigCodec.serialize(base))
+                .getAsJsonObject();
+        doc.getAsJsonObject("settings").remove("mouseSwapButtons");
+        ShellConfigCodec.Result legacy = ShellConfigCodec.parse(doc.toString());
+        assertFalse(legacy.fellBackToDefault(), legacy.reason());
+        assertFalse(legacy.config().mouseSwapButtons());
     }
 
 }
