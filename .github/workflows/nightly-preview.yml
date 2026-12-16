@@ -13,6 +13,11 @@
 # This workflow NEVER gates merges: it is not part of the issue #5
 # required-context list.
 #
+# #148 adds a second, non-comparing boot to the same run: the UI spike
+# lane (DELTA_DEV_UI_SPIKE=1) captures the UI0 toolkit screen and records
+# the §32.19 profiler numbers on its proof line — artifact upload only,
+# no baseline comparison until UI1 lands a stable shell.
+#
 # Smoke-lane decision (§17.13 "implementer's judgment", MEASURED —
 # L78): FULL-WINDOW BOOT is achievable on ubuntu-latest-class runners.
 # Xvfb + llvmpipe provides GL 4.6 Core on the dev VM; the mod constructs,
@@ -43,7 +48,7 @@ jobs:
   preview:
     name: nightly-preview
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
@@ -111,6 +116,32 @@ jobs:
         run: |
           python3 -m pip install --quiet pillow
           python3 snapshots/compare_snapshots.py
+      - name: Run the UI spike lane (#148 — non-blocking evidence)
+        # Second headless boot on the same staged fixture: the harness
+        # opens the UI0 toolkit screen after settle and captures THAT
+        # (snapshot-ui-spike.png). DELTA_DEV_PREVIEW stays unset on
+        # purpose — the spike lane must not depend on the preview demo.
+        # UI0 compares nothing: baselines land with UI1's stable shell.
+        env:
+          DELTA_DEV_UI_SPIKE: '1'
+          DELTA_DEV_CLIENT_SNAPSHOT: delta-nightly
+        run: |
+          set -o pipefail
+          # The first boot's halt(0) skips shutdown hooks — clear its lock.
+          rm -f adapter/run/client/saves/delta-nightly/session.lock
+          timeout 600 xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :adapter:runClient --no-daemon 2>&1 | tee client-spike.log
+          rc=$?
+          echo "spike-run rc=$rc"
+          grep -q "UI SPIKE OK" client-spike.log || {
+            echo "::error::UI SPIKE OK proof line missing"; exit 1; }
+          grep "UI SPIKE OK" client-spike.log | grep -Eq 'bytes=[1-9]' || {
+            echo "::error::spike proof line reports bytes=0 — empty screenshot"; exit 1; }
+          test -s adapter/run/client/snapshot-ui-spike.png || {
+            echo "::error::spike snapshot PNG missing or empty"; exit 1; }
+          mkdir -p snapshot-out
+          cp adapter/run/client/snapshot-ui-spike.png snapshot-out/
+          cp adapter/run/client/logs/latest.log snapshot-out/client-spike-latest.log
+          exit $rc
       - name: Upload preview artifacts (§17.7 pattern)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

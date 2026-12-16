@@ -1,0 +1,19 @@
+# Delta UI layout golden fixtures (#148; design doc §32.15, §32.19 UI0).
+# format: 1
+# algorithm: sha-256
+#
+# format 1: bump when the fixture format changes.
+# sha-256: lowercase hex digests of the canonical layout dump.
+#
+# Canonical dump: pre-order boxes as "path:x,y,w,h" joined by ";"
+# (root path empty, child segments are 0-based indices). The dump is
+# pure integer math — platform-stable by construction, verified by the
+# CI golden-hash matrix pattern borrowed from core's operations fixture.
+#
+# Regenerate intentionally-changed geometry with:
+#   ./gradlew :client:test -PdumpGolden
+row/fixed-auto-grow=48c1436301814ce053963f829619aee1503182dd4040b2730e1078bbb7d3d19a
+row/measurer-sensitivity=11725f7b9381c0df87ea298d8bb8100406723fe5e0081dcfc8cc92fa37ddf333
+column/grow-remainder=261969ba3a14c9c69ca2b1b7abf003dc5e8b6dcab3bd63dea7eaa3a10ce2251b
+nested/mixed-clamp=675f84d351021ce87e8a70e55bd3ec90532f7d42a3194f26e52c316768b1f5bb
+overflow/shrink-auto=bc8c88a58c7462c5d303a1ba13d016e5160b8aa1f6507fa38f23bbcef63d46b9

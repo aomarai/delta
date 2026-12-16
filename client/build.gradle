@@ -14,3 +14,47 @@ dependencies {
     testImplementation libs.junit
     testRuntimeOnly libs.junitLauncher
 }
+
+// §32.5 icon atlas: build-time bake of the monoline vector sources in
+// client/icons/ into one ARGB atlas PNG + JSON index. The baker is a
+// plain JVM main (AWT ImageIO, headless) and NEVER ships on the runtime
+// path — the game only reads the baked artifacts.
+//
+// Classpath uses classesDirs + compileClasspath (NOT runtimeClasspath):
+// runtimeClasspath includes the resources output dir, and processResources
+// below depends on this task — that would be a dependency cycle.
+tasks.register('bakeIcons', JavaExec) {
+    description = 'Bakes client/icons/*.json into the UI icon atlas (design §32.5, issue #148)'
+    group = 'delta ui'
+    def iconsDir = project.layout.projectDirectory.dir('icons')
+    def bakedDir = project.layout.buildDirectory.dir('generated/resources')
+    inputs.dir iconsDir
+    outputs.dir bakedDir
+    classpath = sourceSets.main.output.classesDirs + sourceSets.main.compileClasspath
+    mainClass = 'com.aomarai.delta.client.ui.icons.IconAtlasBaker'
+    jvmArgs '-Djava.awt.headless=true'
+    args iconsDir.asFile.absolutePath,
+            bakedDir.get().dir('assets/delta/textures/ui/icons/atlas.png').asFile.absolutePath,
+            bakedDir.get().dir('assets/delta/ui/icons/atlas-index.json').asFile.absolutePath
+}
+
+// The baked artifacts join the normal resources stream, so the atlas
+// ships at assets/delta/textures/ui/icons/atlas.png — the raw-texture
+// identifier must carry textures/ and .png verbatim
+// (delta:textures/ui/icons/atlas.png; TextureManager resolves the path
+// as-is) — and the index loads from the classpath at
+// assets/delta/ui/icons/atlas-index.json.
+sourceSets.main.resources {
+    srcDir project.layout.buildDirectory.dir('generated/resources')
+}
+
+tasks.named('processResources') {
+    dependsOn 'bakeIcons'
+}
+
+// Golden fixture regeneration (LayoutGoldenTest dump mode).
+tasks.named('test') {
+    if (project.hasProperty('dumpGolden')) {
+        systemProperty 'delta.dumpGolden', 'true'
+    }
+}

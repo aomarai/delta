@@ -1,0 +1,41 @@
+{
+  "name": "high-contrast",
+  "colors": {
+    "surface0": "000000",
+    "surface1": "0A0A0A",
+    "surface2": "141414",
+    "accent": "7AB8FF",
+    "accentText": "000000",
+    "add": "66DD66",
+    "remove": "FF7A7A",
+    "change": "FFC04D",
+    "info": "66C0FF",
+    "textPrimary": "FFFFFF",
+    "textSecondary": "E0E0E0",
+    "textDisabled": "9A9A9A",
+    "focus": "FFFF00",
+    "border": "5A5A5A"
+  },
+  "typography": {
+    "caption": 12,
+    "body": 14,
+    "subhead": 16,
+    "title": 20
+  },
+  "spacing": {
+    "baseGrid": 4,
+    "pad4": 4,
+    "pad8": 8,
+    "pad12": 12,
+    "pad16": 16,
+    "rowHeight": 24,
+    "controlMin": 24
+  },
+  "effects": {
+    "cornerRadius": 4,
+    "hairline": 1,
+    "shadow": 8,
+    "motionMs": 160,
+    "motionReduceMs": 0
+  }
+}
