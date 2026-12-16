@@ -552,6 +552,93 @@ class CorePropertyTest {
         }
     }
 
+    // #150 replace laws (§21.3): mask semantics against a deterministic
+    // fake old world (§6.5 — no Level). A never-matching mask yields an
+    // empty patch; a universally matching mask degenerates to the fill of
+    // the same target; the same op over the same reader always yields
+    // identical bytes; the seed is recorded (§20.4) but unused by the v1
+    // exact-match mask.
+    @Test
+    void replaceLawsAgainstFakeWorld() {
+        String property = "replaceLawsAgainstFakeWorld";
+        Random r = seeded(property);
+        BlockDescriptor stone = BlockDescriptor.of("minecraft:stone");
+        BlockDescriptor never = BlockDescriptor.of("mymod:never_present");
+        for (int t = 0; t < TRIALS; t++) {
+            BlockDescriptor replacement = randomDescriptor(r);
+            Selection selection = randomReplaceBox(r);
+            long seed = r.nextLong();
+            Patch emptyMask = new ReplaceOperation(never, replacement, selection, seed)
+                    .toPatch(new ParityOldStateReader());
+            assertTrue(emptyMask.isEmpty(),
+                    property + " trial " + t + " (never-matching mask writes nothing)");
+            Patch everywhere = new ReplaceOperation(stone, replacement, selection, seed)
+                    .toPatch(new StoneOldStateReader());
+            assertArrayEquals(
+                    new FillOperation(replacement, selection, seed).toPatch().serialize(),
+                    everywhere.serialize(),
+                    property + " trial " + t + " (degenerate mask == fill)");
+            byte[] first = new ReplaceOperation(stone, replacement, selection, seed)
+                    .toPatch(new ParityOldStateReader()).serialize();
+            byte[] again = new ReplaceOperation(stone, replacement, selection, seed)
+                    .toPatch(new ParityOldStateReader()).serialize();
+            assertArrayEquals(first, again,
+                    property + " trial " + t + " (same op, same world, same bytes)");
+            byte[] otherSeed = new ReplaceOperation(stone, replacement, selection,
+                    seed + 1).toPatch(new ParityOldStateReader()).serialize();
+            assertArrayEquals(first, otherSeed,
+                    property + " trial " + t + " (v1 replace is seed-independent)");
+        }
+    }
+
+    private static Selection randomReplaceBox(Random r) {
+        // Spans 0..24 → ≤ 3×3×3 sections: keeps the replace laws light
+        // against the fill-heavy baseline (per-trial reader calls scale
+        // with sections, not raw volume).
+        long x = randomCoord(r);
+        long y = randomCoord(r);
+        long z = randomCoord(r);
+        return Selection.box(x, y, z,
+                x + r.nextInt(25), y + r.nextInt(25), z + r.nextInt(25));
+    }
+
+    /** Deterministic fake old world (§6.5): parity stone/dirt. */
+    private static final class ParityOldStateReader implements OldStateReader {
+
+        private static final BlockDescriptor STONE =
+                BlockDescriptor.of("minecraft:stone");
+        private static final BlockDescriptor DIRT =
+                BlockDescriptor.of("minecraft:dirt");
+
+        @Override
+        public void readSection(long sx, long sy, long sz, BlockDescriptor[] out) {
+            long baseX = sx << 4;
+            long baseY = sy << 4;
+            long baseZ = sz << 4;
+            int index = 0;
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        long sum = baseX + x + baseY + y + baseZ + z;
+                        out[index++] = (sum & 1L) == 0L ? STONE : DIRT;
+                    }
+                }
+            }
+        }
+    }
+
+    /** Uniform-stone old world: the plain-stone mask matches everywhere. */
+    private static final class StoneOldStateReader implements OldStateReader {
+
+        private static final BlockDescriptor STONE =
+                BlockDescriptor.of("minecraft:stone");
+
+        @Override
+        public void readSection(long sx, long sy, long sz, BlockDescriptor[] out) {
+            java.util.Arrays.fill(out, STONE);
+        }
+    }
+
     private static Patch applyTransform(Patch p, int kind, int dx, int dy, int dz, int k,
             Patch.MirrorAxis axis) {
         if (kind == 0) {

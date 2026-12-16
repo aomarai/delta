@@ -100,7 +100,59 @@ class GoldenHashTest {
         // (§17.13) and format stability (§20.1).
         g.put("fillparams/plain/seed=0",
                 () -> FillParameters.of(stone).toBytes());
+        // Replace × shapes (§21.3 step 2) against a fake old world
+        // (§6.5): the parity stone/dirt reader below IS the fixture
+        // world — digests are stable across platforms with no Level.
+        // Mask = stone, replacement = gold_block.
+        BlockDescriptor gold = BlockDescriptor.of("minecraft:gold_block");
+        g.put("replace/box/single-section/seed=1",
+                () -> replace(stone, gold, Selection.box(0, 0, 0, 15, 15, 15), 1));
+        g.put("replace/box/straddling-negative/seed=2",
+                () -> replace(stone, gold, Selection.box(-17, 40, -8, 5, 77, 3), 2));
+        g.put("replace/box/single-block/seed=3",
+                () -> replace(stone, gold, Selection.box(3, 3, 3, 3, 3, 3), 3));
+        g.put("replace/sphere/straddling/seed=4",
+                () -> replace(stone, gold, Selection.sphere(8, 8, 8, 20), 4));
+        // Replace-parameter wire format (§20.4): from-mask + to-palette,
+        // the same pinned-for-stability rationale as fillparams.
+        g.put("replparams/plain/seed=0",
+                () -> ReplaceParameters.of(stone, dirt).toBytes());
         return g;
+    }
+
+    private static byte[] replace(BlockDescriptor mask, BlockDescriptor replacement,
+            Selection selection, long seed) {
+        return new ReplaceOperation(mask, replacement, selection, seed)
+                .toPatch(new ParityOldStateReader()).serialize();
+    }
+
+    /**
+     * Deterministic fake old world (§6.5): parity stone/dirt on absolute
+     * coordinates. The fixture bytes ARE the golden hash input, so this
+     * reader must never consult anything but its own arguments.
+     */
+    private static final class ParityOldStateReader implements OldStateReader {
+
+        private static final BlockDescriptor STONE =
+                BlockDescriptor.of("minecraft:stone");
+        private static final BlockDescriptor DIRT =
+                BlockDescriptor.of("minecraft:dirt");
+
+        @Override
+        public void readSection(long sx, long sy, long sz, BlockDescriptor[] out) {
+            long baseX = sx << 4;
+            long baseY = sy << 4;
+            long baseZ = sz << 4;
+            int index = 0;
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        long sum = baseX + x + baseY + y + baseZ + z;
+                        out[index++] = (sum & 1L) == 0L ? STONE : DIRT;
+                    }
+                }
+            }
+        }
     }
 
     /**

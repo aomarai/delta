@@ -11,6 +11,8 @@ import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.Patch;
+import com.aomarai.delta.core.ReplaceOperation;
+import com.aomarai.delta.core.ReplaceParameters;
 import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.C2SClipboardBegin;
@@ -20,7 +22,9 @@ import com.aomarai.delta.network.C2SOpRequest;
 import com.aomarai.delta.network.ClipboardUploadStatus;
 import com.aomarai.delta.network.DeltaProtocol;
 import com.aomarai.delta.network.S2CClipboardStatus;
+import com.aomarai.delta.network.S2COpAccepted;
 import com.aomarai.delta.network.S2COpCompleted;
+import com.aomarai.delta.network.S2COpRejected;
 import com.aomarai.delta.server.ClipboardArtifact;
 import com.aomarai.delta.server.ClipboardTransfers;
 import com.aomarai.delta.server.DeltaClaims;
@@ -389,7 +393,7 @@ public final class EndToEndHarness {
     private static final int WAIT_TIMEOUT_TICKS = 200;
 
     /** Terminal phase: log the final line, then halt. */
-    private static final int HALT_PHASE = 33;
+    private static final int HALT_PHASE = 36;
 
     /** Commands under proof (§19.5): vanilla /fill syntax through the dispatcher. */
     private static final String OP_FILL_COMMAND =
@@ -598,6 +602,30 @@ public final class EndToEndHarness {
     private static final String CLAIM_FILL_COMMAND =
             "edit fill -48 -59 -48 -45 -56 -45 minecraft:gold_block";
 
+    /** #150 replace leg: the fabricated operator and the swap box. */
+    private static final UUID REPLACE_UUID =
+            UUID.nameUUIDFromBytes("delta-e2e-replace".getBytes(StandardCharsets.UTF_8));
+    /**
+     * 8×8×8 box inside chunk (5,5) — single chunk column, same ticket
+     * discipline as every prior leg. The setup fill covers it with stone;
+     * the replace swaps all 512 cells to gold; undo restores them.
+     */
+    private static final int REPLACE_MIN_X = 88;
+    private static final int REPLACE_MIN_Y = -59;
+    private static final int REPLACE_MIN_Z = 88;
+    private static final int REPLACE_MAX_X = 95;
+    private static final int REPLACE_MAX_Y = -52;
+    private static final int REPLACE_MAX_Z = 95;
+    private static final int REPLACE_CHUNK_X = 5;
+    private static final int REPLACE_CHUNK_Z = 5;
+    private static final int REPLACE_CELLS = 512;
+    /**
+     * Never-loaded far column (#150): plan-time mask evaluation rejects
+     * the whole op with the typed E_UNLOADED synchronously — no job is
+     * ever submitted, so no drain applies.
+     */
+    private static final BlockPos REPLACE_FAR_MIN = new BlockPos(100_000, -59, 100_000);
+
     /**
      * The §19.4 editor nodes the fabricated undo player holds. {@link
      * Permission.Atom} is a record — structural equals, so the atoms
@@ -706,8 +734,8 @@ public final class EndToEndHarness {
     private MinecraftServer server;
     private ServerLevel level;
     /**
-     * 0 setup + op-fill dispatch, 1–32 await drain + verify + next
-     * dispatch, 33 halt. Serialized: at most one job in flight at any time.
+     * 0 setup + op-fill dispatch, 1–35 await drain + verify + next
+     * dispatch, 36 halt. Serialized: at most one job in flight at any time.
      */
     private int phase;
     private int waitTicks;
@@ -802,6 +830,17 @@ public final class EndToEndHarness {
     private boolean claimHistoryOk;
     private boolean claimPurgeOk;
     private boolean claimFileOk;
+    /** #150 replace-leg proof pieces. */
+    private boolean replaceSwapOk;
+    private boolean replaceUndoOk;
+    private boolean replaceUnloadedOk;
+    private boolean replaceMissingOk;
+    /** Replace-leg operator, undo source, and captured channel replies. */
+    private ServerPlayer replacePlayer;
+    private CapturingSource replaceUndoSource;
+    private final List<CustomPacketPayload> replaceReplies = new ArrayList<>();
+    private final List<String> replaceWarnings = new ArrayList<>();
+    private long nextReplaceRequestId = 2_000_000L;
     /** NeighborNotifyEvent count for the current leg (#126 strict-events proof). */
     private int neighborEvents;
     /** Patch hash of the smart fence fill — the mode-flip identity baseline. */
@@ -1085,6 +1124,22 @@ public final class EndToEndHarness {
             case 32 -> {
                 if (!drained("claim bypass fill job")) return;
                 verifyClaimLeg();
+                // #150: the replace leg starts here.
+                phase = ok && startReplaceLeg() ? 33 : HALT_PHASE;
+            }
+            case 33 -> {
+                if (!drained("replace setup fill job")) return;
+                verifyReplaceSetupFill();
+                phase = ok && dispatchReplaceOp() ? 34 : HALT_PHASE;
+            }
+            case 34 -> {
+                if (!drained("replace job")) return;
+                verifyReplaceSwap();
+                phase = ok && dispatchReplaceUndo() ? 35 : HALT_PHASE;
+            }
+            case 35 -> {
+                if (!drained("replace undo job")) return;
+                verifyReplaceUndoAndRejections();
                 phase = HALT_PHASE;
             }
             default -> {
@@ -1102,7 +1157,7 @@ public final class EndToEndHarness {
                      + "upload={} uploadPaste={} uploadHostile={} "
                      + "blueprint={} blueprintBe={} "
                      + "toolDeny={},{} toolGrant={} capControl={},{} bypass={} "
-                     + "spawnDeny={},{} spawnBypass={} admin={} claim={}",
+                     + "spawnDeny={},{} spawnBypass={} admin={} claim={} replace={}",
                             EXPECTED_OP_BLOCKS, opFillRc, nonOpFillRc, undoFillRc,
                             bareUndoRc, conflictUndoRc, retryUndoRc, emptyUndoRc,
                             chestNbtMatch ? "match" : "mismatch",
@@ -1135,7 +1190,7 @@ public final class EndToEndHarness {
                             spawnDenyMessage ? "message" : "missing",
                             spawnDenyHint ? "hint" : "missing",
                             spawnBypassOk ? "bypassed" : "missing",
-                            adminProof(), claimProof());
+                            adminProof(), claimProof(), replaceProof());
                 } else {
                     LOGGER.error("E2E FAIL reason={} opBlocks={} opMismatches={} firstMismatch={} "
                                     + "refusedApplied={} bleed={} undoMismatches={} "
@@ -3523,6 +3578,21 @@ public final class EndToEndHarness {
         return count;
     }
 
+    /** Counts stone positions inside the inclusive box (#150 replace leg). */
+    private int countStone(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        int count = 0;
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (level.getBlockState(new BlockPos(x, y, z)).is(Blocks.STONE)) {
+                        count++;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
     /** Counts gold_block positions in the one-cell collar around the box. */
     private int collarGold(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         int gold = 0;
@@ -3613,6 +3683,212 @@ public final class EndToEndHarness {
     }
 
     private static String claimPiece(boolean ok, String name) {
+        return ok ? name : name + "=FAIL";
+    }
+
+    /**
+     * Phase 32 tail (#150): the replace leg starts here. Force-load the
+     * leg's chunk column (ticket discipline like the claim leg), fabricate
+     * the operator (four-arg NodePlayer → the NODE_PERMISSIONS fallback
+     * carries the §19.4 replace tool atom), and dispatch a stone setup
+     * fill through the op channel — the same C2SOpRequest shape a client
+     * sends, straight into the pipeline. Owner non-null → history
+     * capture records the fill, so the later undo has something to undo.
+     */
+    private boolean startReplaceLeg() {
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_LOADING,
+                new ChunkPos(REPLACE_CHUNK_X, REPLACE_CHUNK_Z), 0);
+        level.getChunk(REPLACE_CHUNK_X, REPLACE_CHUNK_Z);
+        try {
+            replacePlayer = new NodePlayer(server, level, REPLACE_UUID, "DeltaE2EReplace");
+        } catch (RuntimeException e) {
+            fail("replace leg player fabrication: " + e);
+            return false;
+        }
+        replaceReplies.clear();
+        replaceWarnings.clear();
+        dispatchReplaceRequest(FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
+                FillParameters.of(stoneDescriptor()).toBytes());
+        return true;
+    }
+
+    /** Phase 33: the setup fill completed and the box is all stone. */
+    private void verifyReplaceSetupFill() {
+        boolean accepted = sawReplyType(replaceReplies, S2COpAccepted.class);
+        boolean completed = sawReplyType(replaceReplies, S2COpCompleted.class);
+        int stone = countStone(REPLACE_MIN_X, REPLACE_MIN_Y, REPLACE_MIN_Z,
+                REPLACE_MAX_X, REPLACE_MAX_Y, REPLACE_MAX_Z);
+        if (!(accepted && completed && stone == REPLACE_CELLS)) {
+            fail("replace setup fill: accepted=" + accepted + " completed=" + completed
+                    + " stone=" + stone + "/" + REPLACE_CELLS);
+        }
+    }
+
+    /** Phase 33→34: dispatch the replace itself — stone mask → gold. */
+    private boolean dispatchReplaceOp() {
+        replaceReplies.clear();
+        replaceWarnings.clear();
+        dispatchReplaceRequest(ReplaceOperation.TYPE_ID, ReplaceOperation.SCHEMA_VERSION,
+                ReplaceParameters.of(stoneDescriptor(), goldDescriptor()).toBytes());
+        return true;
+    }
+
+    /** Phase 34: every masked cell swapped — 512 gold, accepted + completed. */
+    private void verifyReplaceSwap() {
+        boolean accepted = sawReplyType(replaceReplies, S2COpAccepted.class);
+        boolean completed = sawReplyType(replaceReplies, S2COpCompleted.class);
+        int gold = countGold(REPLACE_MIN_X, REPLACE_MIN_Y, REPLACE_MIN_Z,
+                REPLACE_MAX_X, REPLACE_MAX_Y, REPLACE_MAX_Z);
+        replaceSwapOk = accepted && completed && gold == REPLACE_CELLS;
+        if (!replaceSwapOk) {
+            fail("replace swap: accepted=" + accepted + " completed=" + completed
+                    + " gold=" + gold + "/" + REPLACE_CELLS);
+        }
+    }
+
+    /** Phase 34→35: undo the replace through the bare command channel. */
+    private boolean dispatchReplaceUndo() {
+        replaceUndoSource = new CapturingSource(server, level, replacePlayer,
+                "DeltaE2EReplaceUndo");
+        try {
+            int rc = server.getCommands().getDispatcher()
+                    .execute(UNDO_BARE_COMMAND, replaceUndoSource);
+            if (rc != 1) {
+                fail("replace undo dispatch rc=" + rc + " (expected 1)");
+                return false;
+            }
+        } catch (CommandSyntaxException e) {
+            fail("replace undo dispatch: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Phase 35: undo restored the exact old state through the existing
+     * inverse capture (§8.1), then the two plan-time typed rejections —
+     * both fail synchronously inside OpPipeline.execute, so no job is
+     * ever submitted and no drain applies:
+     * <ul>
+     *   <li>far box in a never-loaded column → E_UNLOADED (#150 plan-time
+     *   mask evaluation cannot wait on #47's apply-time progressive load);
+     *   <li>loaded box, unresolvable {@code to} → E_MISSING_BLOCKS (the
+     *   #128 funnel inherited by every forward edit's table).
+     * </ul>
+     */
+    private void verifyReplaceUndoAndRejections() {
+        boolean undoKeys = replaceUndoSource.sawKey(UNDO_ACCEPTED_KEY)
+                && replaceUndoSource.sawKey(UNDO_COMPLETED_KEY);
+        int stone = countStone(REPLACE_MIN_X, REPLACE_MIN_Y, REPLACE_MIN_Z,
+                REPLACE_MAX_X, REPLACE_MAX_Y, REPLACE_MAX_Z);
+        replaceUndoOk = undoKeys && stone == REPLACE_CELLS;
+        if (!replaceUndoOk) {
+            fail("replace undo: keys=" + undoKeys + " stone=" + stone + "/" + REPLACE_CELLS);
+        }
+        byte[] params = ReplaceParameters.of(stoneDescriptor(), goldDescriptor()).toBytes();
+        List<CustomPacketPayload> farReplies = new ArrayList<>();
+        Selection farBox = Selection.box(REPLACE_FAR_MIN.getX(), REPLACE_FAR_MIN.getY(),
+                REPLACE_FAR_MIN.getZ(), REPLACE_FAR_MIN.getX() + 3,
+                REPLACE_FAR_MIN.getY() + 7, REPLACE_FAR_MIN.getZ() + 3);
+        OpPipeline.execute(level, new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION,
+                nextReplaceRequestId++, ReplaceOperation.TYPE_ID,
+                ReplaceOperation.SCHEMA_VERSION, farBox, params, 0L, 0,
+                farBox.volumeUpperBound()), farReplies::add, null, PolicySubject.CONSOLE);
+        replaceUnloadedOk = sawRejection(farReplies, ErrorCode.E_UNLOADED);
+        if (!replaceUnloadedOk) {
+            fail("replace far-box rejection: expected E_UNLOADED, got "
+                    + farReplies.size() + " replies");
+        }
+        // Missing-mod replacement over the (restored-stone) main box:
+        // plan-time mask evaluation succeeds, the #128 funnel rejects.
+        List<CustomPacketPayload> missingReplies = new ArrayList<>();
+        byte[] missingParams = ReplaceParameters.of(stoneDescriptor(),
+                BlockDescriptor.of("mymod:delta_e2e_missing_block")).toBytes();
+        Selection box = Selection.box(REPLACE_MIN_X, REPLACE_MIN_Y, REPLACE_MIN_Z,
+                REPLACE_MAX_X, REPLACE_MAX_Y, REPLACE_MAX_Z);
+        OpPipeline.execute(level, new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION,
+                nextReplaceRequestId++, ReplaceOperation.TYPE_ID,
+                ReplaceOperation.SCHEMA_VERSION, box, missingParams, 0L, 0,
+                box.volumeUpperBound()), missingReplies::add, null, PolicySubject.CONSOLE);
+        replaceMissingOk = sawRejection(missingReplies, ErrorCode.E_MISSING_BLOCKS);
+        if (!replaceMissingOk) {
+            fail("replace missing-mod rejection: expected E_MISSING_BLOCKS, got "
+                    + missingReplies.size() + " replies");
+        }
+    }
+
+    /** One op request on the fabricated operator, replies captured. */
+    private void dispatchReplaceRequest(int operationTypeId, int operationSchemaVersion,
+            byte[] parameters) {
+        Selection box = Selection.box(REPLACE_MIN_X, REPLACE_MIN_Y, REPLACE_MIN_Z,
+                REPLACE_MAX_X, REPLACE_MAX_Y, REPLACE_MAX_Z);
+        C2SOpRequest request = new C2SOpRequest(DeltaProtocol.PROTOCOL_VERSION,
+                nextReplaceRequestId++, operationTypeId, operationSchemaVersion,
+                box, parameters, 0L, 0, box.volumeUpperBound());
+        // ofPlayer is package-private (server package) and the record ctor
+        // is public — mirror its §19.4 group-atom semantics for the
+        // fabricated operator instead of widening production visibility
+        // for a test. The name literal matches the fabrication argument
+        // (OpJob's audit path already guards fabricated-player name reads).
+        PermissionSet permissions = replacePlayer.permissions();
+        PolicySubject subject = new PolicySubject(REPLACE_UUID.toString(),
+                "DeltaE2EReplace", group -> {
+                    try {
+                        return permissions.hasPermission(
+                                Permission.Atom.create(Identifier.parse(group)));
+                    } catch (RuntimeException e) {
+                        // Malformed group node: the rule cannot apply —
+                        // warn-and-skip, never crash a request (§26.1).
+                        return false;
+                    }
+                });
+        OpPipeline.execute(level, request, replaceReplies::add, replacePlayer.getUUID(),
+                subject, (key, argument) -> replaceWarnings.add(key + ' ' + argument));
+    }
+
+    private static BlockDescriptor stoneDescriptor() {
+        return BlockStateResolver.descriptorOf(Blocks.STONE.defaultBlockState());
+    }
+
+    private static BlockDescriptor goldDescriptor() {
+        return BlockStateResolver.descriptorOf(Blocks.GOLD_BLOCK.defaultBlockState());
+    }
+
+    /** True when the captured replies contain a payload of this type. */
+    private static boolean sawReplyType(List<CustomPacketPayload> replies,
+            Class<? extends CustomPacketPayload> type) {
+        for (CustomPacketPayload reply : replies) {
+            if (type.isInstance(reply)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True when the captured replies contain a rejection with this code. */
+    private static boolean sawRejection(List<CustomPacketPayload> replies,
+            ErrorCode code) {
+        for (CustomPacketPayload reply : replies) {
+            if (reply instanceof S2COpRejected rejected && rejected.errorCode() == code) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The #150 replace proof token: one comma-joined piece per proof —
+     * the name on success, {@code name=FAIL} otherwise, so a regression
+     * names itself on the OK/FAIL line.
+     */
+    private String replaceProof() {
+        return replacePiece(replaceSwapOk, "swap") + ","
+                + replacePiece(replaceUndoOk, "undo") + ","
+                + replacePiece(replaceUnloadedOk, "unloaded") + ","
+                + replacePiece(replaceMissingOk, "missing");
+    }
+
+    private static String replacePiece(boolean ok, String name) {
         return ok ? name : name + "=FAIL";
     }
 
