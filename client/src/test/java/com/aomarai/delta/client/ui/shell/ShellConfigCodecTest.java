@@ -32,7 +32,8 @@ class ShellConfigCodecTest {
     @Test
     void syntheticConfigRoundTrips() {
         ShellConfig config = new ShellConfig(
-                "light", true, 150, false, true, false, true, "toggle", "terrain",
+                "light", true, 150, false, true, false, true, "toggle", true,
+                "terrain",
                 new DockNode.Split(DockNode.Split.Orientation.HORIZONTAL, 0.5,
                         new DockNode.Panel("tool_settings"),
                         new DockNode.TabGroup(List.of("history", "jobs"), 1)),
@@ -157,18 +158,18 @@ class ShellConfigCodecTest {
     void defaultsRejectBadConstruction() {
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("neon", false, 100, true, false, true, false,
-                        "hold", "build", null, List.of(), Map.of()));
+                        "hold", false, "build", null, List.of(), Map.of()));
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 300, true, false, true, false,
-                        "hold", "build", null, List.of(), Map.of()));
+                        "hold", false, "build", null, List.of(), Map.of()));
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 100, true, false, true, false,
-                        "hold", "build", null, List.of(),
+                        "hold", false, "build", null, List.of(),
                         Map.of("ui.nope", new Keybind("ui.nope", 65, "NONE"))));
         // #164: the quick menu mode is validated like every setting.
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 100, true, false, true, false,
-                        "push-to-open", "build", null, List.of(), Map.of()));
+                        "push-to-open", false, "build", null, List.of(), Map.of()));
     }
 
     @Test
@@ -211,6 +212,27 @@ class ShellConfigCodecTest {
         ShellConfigCodec.Result legacy = ShellConfigCodec.parse(doc.toString());
         assertFalse(legacy.fellBackToDefault(), legacy.reason());
         assertEquals(ShellConfig.QM_MODE_HOLD, legacy.config().quickMenuMode());
+    }
+
+    @Test
+    void builderAutoCreativeIsAdditiveAndLegacyDocsStayLenient() {
+        ShellConfig base = ShellConfig.defaults();
+        assertFalse(base.builderAutoCreative());
+        // #165: the flag survives the codec round-trip.
+        ShellConfig on = base.withBuilderAutoCreative(true);
+        assertTrue(on.builderAutoCreative());
+        ShellConfigCodec.Result round =
+                ShellConfigCodec.parse(ShellConfigCodec.serialize(on));
+        assertFalse(round.fellBackToDefault(), round.reason());
+        assertTrue(round.config().builderAutoCreative());
+        // A pre-#165 v1 document (field absent) still loads: the lenient
+        // parse defaults it to false — additive compat, no migration.
+        JsonObject doc = JsonParser.parseString(ShellConfigCodec.serialize(base))
+                .getAsJsonObject();
+        doc.getAsJsonObject("settings").remove("builderAutoCreative");
+        ShellConfigCodec.Result legacy = ShellConfigCodec.parse(doc.toString());
+        assertFalse(legacy.fellBackToDefault(), legacy.reason());
+        assertFalse(legacy.config().builderAutoCreative());
     }
 
 }

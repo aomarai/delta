@@ -59,12 +59,26 @@ public final class ShellSession {
     }
 
     /**
-     * Toggle Normal ↔ Editor (§32.3). BUILDER is reserved (UI3) and
-     * never entered by the toggle. Leaving editor mode preserves tool,
-     * dock, floaters and hint state — nothing is reset here.
+     * Toggle Normal ↔ Editor (§32.3). The builder surface (#165 UI3d)
+     * has its own toggle — {@link #toggleBuilderMode} — so this stays
+     * Normal ↔ Editor. Leaving editor mode preserves tool, dock,
+     * floaters and hint state — nothing is reset here.
      */
     public void toggleMode() {
         mode = mode == EditorMode.EDITOR ? EditorMode.NORMAL : EditorMode.EDITOR;
+    }
+
+    /**
+     * Toggle Builder mode (§32.8, #165): BUILDER → NORMAL exits the
+     * builder surface; from NORMAL or EDITOR it enters ("mode changes
+     * are immediate" — no state is reset, §32.3: tool, selection, axis
+     * lock and hint state survive every transition). The flight
+     * grant/restore bookkeeping is screen-side (ADR-24,
+     * {@link FlightGrant}); the presentation is the screen's builder
+     * variant.
+     */
+    public void toggleBuilderMode() {
+        mode = mode == EditorMode.BUILDER ? EditorMode.NORMAL : EditorMode.BUILDER;
     }
 
     public void setMode(EditorMode m) {

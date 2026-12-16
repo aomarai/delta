@@ -6,9 +6,10 @@ package com.aomarai.delta.client.ui.shell;
  * without leaving first-person play) and Editor mode (the full editing
  * environment — tool rail, docked windows, hint bar, settings).
  *
- * <p>UI1 (#149) ships the Normal ↔ Editor toggle; Builder mode and its
- * quick-menu entry arrive with UI3 (#152-line work per §32.19) — the
- * enum reserves the state so mode plumbing never has to change shape.
+ * <p>UI1 (#149) ships the Normal ↔ Editor toggle; Builder mode
+ * (#165 UI3d) arrives with its own toggle ({@code
+ * ShellSession.toggleBuilderMode}) — the enum reserved the state, so
+ * the mode plumbing never had to change shape.
  */
 public enum EditorMode {
     NORMAL,

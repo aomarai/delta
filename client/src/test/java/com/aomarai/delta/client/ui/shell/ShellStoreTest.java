@@ -44,7 +44,7 @@ class ShellStoreTest {
     @Test
     void saveLoadRoundTrips(@TempDir Path dir) {
         ShellConfig config = new ShellConfig("high-contrast", true, 125, false, true,
-                false, false, "hold", "terrain",
+                false, false, "hold", true, "terrain",
                 new DockNode.Split(DockNode.Split.Orientation.HORIZONTAL, 0.5,
                         new DockNode.Panel("a"), new DockNode.Panel("b")),
                 List.of(new FloatingWindow(5, 6, 100, 80, false,
@@ -105,13 +105,15 @@ class ShellStoreTest {
     @Test
     void resetLayoutKeepsSettingsAndRestoresThePresetTree(@TempDir Path dir) {
         ShellConfig custom = new ShellConfig("light", true, 150, false, true, true,
-                false, "hold", "terrain", new DockNode.Panel("custom"),
+                false, "hold", true, "terrain", new DockNode.Panel("custom"),
                 List.of(new FloatingWindow(0, 0, 100, 100, false,
                         new DockNode.Panel("floating"))),
                 Map.of());
         ShellConfig reset = ShellStore.resetLayout(custom);
         assertEquals("light", reset.theme());
         assertEquals(150, reset.textScalePct());
+        // #165: the settings half (incl. the builder flag) survives a reset.
+        assertTrue(reset.builderAutoCreative());
         assertEquals("terrain", reset.preset());
         assertEquals(LayoutPresets.treeFor(LayoutPresets.Preset.TERRAIN),
                 reset.dockRoot());
