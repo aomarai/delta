@@ -145,7 +145,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int SEARCH_W = 110;
     private static final int SEARCH_MAX = 32;
     private static final int SETTINGS_W = 280;
-    private static final int SETTINGS_ROWS = 7;
+    private static final int SETTINGS_ROWS = 8;
     private static final long STATUS_TTL_NS = 5_000_000_000L;
     private static final int DRAG_THRESHOLD = 4;
 
@@ -1012,6 +1012,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         addSettingsRow(gui, c, s, sx, y + 6 * rowH, sw, rowH, "mouse_swap",
                 Component.translatable("delta.ui.settings.mouse_swap").getString(),
                 onOff(config.mouseSwapButtons()), SUB_NONE);
+        // §32.3 "a keybind editor (Help and Settings)": this row opens
+        // the editor modal (§32.3 :4490) — the Help menu row does too.
+        addSettingsRow(gui, c, s, sx, y + 7 * rowH, sw, rowH, "keybinds",
+                Component.translatable("delta.ui.settings.keybinds").getString(),
+                "", SUB_NONE);
     }
 
     private static String onOff(boolean value) {
@@ -1565,6 +1570,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     }
 
     private static String keyName(int code) {
+        if (code >= 0 && code <= 7) {
+            // GLFW mouse buttons (MOUSE_BUTTON_LEFT=0 …): Mouse1..Mouse8.
+            return "Mouse" + (code + 1);
+        }
         if (code >= 65 && code <= 90) {
             return String.valueOf((char) code);
         }
@@ -1607,7 +1616,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         moved = false;
         // The keybind editor is modal (#162): it consumes every press.
         if (keybindEditorOpen) {
-            handleKeybindEditorClick(x, y);
+            handleKeybindEditorClick(x, y, event);
             return true;
         }
         // Settings panel first (topmost overlay).
@@ -1648,12 +1657,21 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             return true;
         }
         int btn = swapButton(event.button());
-        if (btn == 1
+        if (btn != 0
                 && y >= layTopH && y < layBodyBottom && x >= layRailW && x < layDockX) {
             // §32.6 :4245-4249: the secondary button cancels a pending
             // gesture (swap-aware since #162) and is consumed — never
-            // world input.
-            cancelPendingGesture();
+            // world input. A mouse-button bind dispatches on the same
+            // press (capture records the perceived button); no default
+            // binds a mouse code, so this stays inert unless the user
+            // remapped one.
+            if (btn == 1) {
+                cancelPendingGesture();
+            }
+            Optional<String> bound = router.dispatch(btn, event.modifiers());
+            if (bound.isPresent()) {
+                handleAction(bound.get());
+            }
             return true;
         }
         if (btn != 0) {
@@ -2404,6 +2422,14 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * 1 arrives as btn 0 and a raw check would mis-cancel).
      */
     private boolean handleViewportClick(double x, double y, MouseButtonEvent event) {
+        // A left-button bind dispatches before the tool acts (capture
+        // records the perceived button; no default binds one). The
+        // secondary/middle buttons were consumed at the gate.
+        Optional<String> bound = router.dispatch(0, event.modifiers());
+        if (bound.isPresent()) {
+            handleAction(bound.get());
+            return true;
+        }
         String tool = session.activeToolId();
         if (tool == null) {
             return false; // neutral: the viewport belongs to the world
@@ -2936,6 +2962,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     saveConfig();
                     setStatus("delta.ui.status.mouse_swap");
                 }
+                case "keybinds" -> {
+                    settingsOpen = false;
+                    openKeybindEditor();
+                }
                 case "rail" -> toggleRail();
                 case "hud" -> handleAction("ui.toggle_hud");
                 case "text_scale" -> {
@@ -2973,7 +3003,17 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         return config.mouseSwapButtons() ? 1 - raw : raw;
     }
 
-    private void handleKeybindEditorClick(double x, double y) {
+    private void handleKeybindEditorClick(double x, double y,
+            MouseButtonEvent event) {
+        KeybindEditorModel model = kbModel;
+        if (model != null && model.capturing() != null) {
+            // Any press during capture becomes the candidate bind —
+            // the mouse button (perceived position, swap-aware)
+            // included: the scope promises "key OR mouse press".
+            applyCaptureOutcome(model.capture(swapButton(event.button()),
+                    event.modifiers()));
+            return;
+        }
         if (x < kbBoxX || x >= kbBoxX + kbBoxW || y < kbBoxY
                 || y >= kbBoxY + kbBoxH) {
             keybindEditorOpen = false; // outside the box closes (§32.13)
@@ -3059,22 +3099,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             return true;
         }
         int key = event.key();
-        String capturing = model.capturing();
-        if (capturing != null) {
-            KeybindEditorModel.CaptureOutcome outcome =
-                    model.capture(key, event.modifiers());
-            switch (outcome) {
-                case COMMITTED -> {
-                    applyKeybindOverrides();
-                    setStatus("delta.ui.status.keybind_saved");
-                }
-                case REJECTED_CLASH -> setStatusComponent(Component.translatable(
-                        "delta.ui.status.keybind_not_applied",
-                        clashNames(model.lastOutcomeClashes())));
-                case NOT_A_KEY -> setStatus("delta.ui.status.keybind_multi_modifier");
-                case IDLE -> {
-                }
-            }
+        if (model.capturing() != null) {
+            applyCaptureOutcome(model.capture(key, event.modifiers()));
             return true;
         }
         List<KeybindEditorModel.Entry> rows = model.filtered();
@@ -3136,6 +3162,22 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
         }
         kbScroll = clamp(kbScroll, 0, maxScroll);
+    }
+
+    /** The shared capture-outcome handling: commit, refuse or retry. */
+    private void applyCaptureOutcome(KeybindEditorModel.CaptureOutcome outcome) {
+        switch (outcome) {
+            case COMMITTED -> {
+                applyKeybindOverrides();
+                setStatus("delta.ui.status.keybind_saved");
+            }
+            case REJECTED_CLASH -> setStatusComponent(Component.translatable(
+                    "delta.ui.status.keybind_not_applied",
+                    clashNames(kbModel.lastOutcomeClashes())));
+            case NOT_A_KEY -> setStatus("delta.ui.status.keybind_multi_modifier");
+            case IDLE -> {
+            }
+        }
     }
 
     /**

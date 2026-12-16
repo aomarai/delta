@@ -90,13 +90,14 @@ gestures" rule: a routed key always answers visibly.
 
 ### Keybind editor (#162 UI3a, §32.3 :4490-4496)
 
-The Edit → Keybinds menu row opens a modal over the shell, backed by the
-pure `KeybindEditorModel` (zero MC imports, unit-tested): the searchable
-18-action table (search matches action id and label key, case-
-insensitive), press-to-capture, per-key reset, reset-all and import/
-export. Entry (menu click) rebuilds nothing — the screen harvests the
-vanilla `KeyMapping` codes once (the same conservative scan
-`ShellKeybinds` logs) and the model derives rows, categories and
+The Help → Keybinds menu row and the settings modal's "Keybinds…" row
+(§32.3 "a keybind editor (Help and Settings)") open a modal over the
+shell, backed by the pure `KeybindEditorModel` (zero MC imports,
+unit-tested): the searchable 18-action table (search matches action id
+and label key, case-insensitive), press-to-capture, per-key reset,
+reset-all and import/export. Entry rebuilds nothing — the screen
+harvests the vanilla `KeyMapping` codes once (the same conservative
+scan `ShellKeybinds` logs) and the model derives rows, categories and
 conflict lists; the row list is cached until the override set changes
 (L74: no per-frame rebuild).
 
@@ -117,6 +118,14 @@ Commit policy (§32.11 "logged, never silently rebound"; §32.3 :4492
   modifier name; a two-family press (Shift+Ctrl) reports "not a key"
   and retries rather than storing something unrepresentable. Ctrl and
   Cmd fold to `CONTROL_OR_COMMAND` (the defaults' convention).
+- **Mouse presses capture too**: GLFW button codes 0–7 (the perceived
+  position — swap-aware) are disjoint from every key code, so a mouse
+  bind never collides with a key bind. Captured presses record the
+  perceived button; binds dispatch through the router inside the
+  viewport area — the secondary button still cancels a pending gesture
+  (§32.6) and may also fire a bind, a left-button bind takes precedence
+  over the tool act. No default binds a mouse code, so every capture
+  lane stays inert.
 
 Rows show the effective bind (`Ctrl+Z`, `Cmd` on macOS), an `*` when
 overridden and a `!` plus the clash names when conflicts exist —
@@ -126,7 +135,8 @@ count. Keyboard: Tab/Shift+Tab wrap the stops (search → rows → footer
 buttons), arrows walk rows, Enter/Space activates (row = start capture,
 button = activate), Backspace edits the search field; Escape cancels a
 capture first, then closes the editor. Mouse: a row click selects and
-starts capture immediately; a click outside the box or on `x` closes.
+starts capture immediately; during a capture ANY press (key or mouse
+button) is the candidate; a click outside the box or on `x` closes.
 
 Rebunding rebuilds the router (`KeybindRouter` has no unregister) and
 persists through `ShellConfig.withKeybinds` → the per-player file — the
@@ -468,13 +478,15 @@ screen (§32.3 non-modal); the move gizmo draws in the world pass.
   is unchanged after the UI4 work.
 - UI3a (#162): `KeybindEditorModel` (table order/labels/categories,
   search, capture state machine — commit/refuse/retry, default-capture
-  removal, one-modifier wire rule, router-mask collision semantics)
-  (+15), the additive `mouseSwapButtons` codec legs (+1) and the
-  un-deferred menu row — client 427, total 864, 0 failures. The spike
-  sha is unchanged (the editor is a separate modal; the null-decorator
-  draw path is untouched). Capture-verified via the new
-  `DELTA_DEV_UI_KEYBINDS=1` lane: seeded rebinds, `*`/`!` markers and
-  the conflict slot compose in one frame; the shell lane proof stays
-  `UI SHELL OK`.
+  removal, one-modifier wire rule, router-mask collision semantics,
+  mouse-button codes) (+16), the additive `mouseSwapButtons` codec
+  legs (+1) and the un-deferred menu row — client 428, total 865, 0
+  failures. The spike sha is unchanged (the editor is a separate
+  modal; the null-decorator draw path is untouched). Capture-verified
+  via the new `DELTA_DEV_UI_KEYBINDS=1` lane: seeded rebinds, `*`/`!`
+  markers and the conflict slot compose in one frame (cross-checked
+  against the mapped jar's vanilla `Options` bytecode — keyQuickActions
+  G=71, keyLoadHotbarActivator X=88, keySwapOffhand F=70, keyRight
+  D=68); the shell lane proof stays `UI SHELL OK`.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

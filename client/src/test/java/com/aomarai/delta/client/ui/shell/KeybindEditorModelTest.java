@@ -255,6 +255,27 @@ class KeybindEditorModelTest {
     }
 
     @Test
+    void mouseButtonPressesAreRepresentable() {
+        KeybindEditorModel model = fresh();
+        // GLFW mouse buttons live at codes 0..7 — disjoint from every
+        // key code, so a mouse bind never collides with a key bind.
+        assertTrue(model.startCapture(DefaultKeybinds.COPY));
+        assertEquals(KeybindEditorModel.CaptureOutcome.COMMITTED,
+                model.capture(2, 0)); // middle button, no modifier
+        assertEquals(new Keybind(DefaultKeybinds.COPY, 2,
+                Keybind.MOD_NONE_NAME), model.overrides().get(DefaultKeybinds.COPY));
+        // The same mouse button on another action IS refused.
+        assertTrue(model.startCapture(DefaultKeybinds.PASTE));
+        assertEquals(KeybindEditorModel.CaptureOutcome.REJECTED_CLASH,
+                model.capture(2, 0));
+        assertEquals(List.of(DefaultKeybinds.COPY), model.lastOutcomeClashes());
+        // Mouse codes never collide with key codes.
+        assertFalse(KeybindEditorModel.collides(new Keybind("ui.a", 2,
+                Keybind.MOD_NONE_NAME),
+                new Keybind("ui.b", 32, Keybind.MOD_NONE_NAME)));
+    }
+
+    @Test
     void captureGuardsUnknownActionAndIdleState() {
         KeybindEditorModel model = fresh();
         assertFalse(model.startCapture("ui.nope"));
