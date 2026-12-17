@@ -322,6 +322,24 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
     private record QmRow(int x, int y, int w, int h, int index) {}
 
+    // Onboarding (#166 UI5a, §32.9): the skippable first-launch
+    // overlay — the pure model (OnboardingModel) owns the steps and
+    // the once-per-key hint channel; this layer draws the card + the
+    // target highlight and persists transitions through the config.
+    // The wrapped body lines are cached per step AND per card width
+    // (L74: the draw path allocates only while the overlay is open).
+    private OnboardingModel onboarding;
+    private final List<String> obLines = new ArrayList<>();
+    private String obCacheKey;
+    private final List<int[]> obButtons = new ArrayList<>(); // {x,y,w,h,id}
+
+    /**
+     * The overlay card width in logical px (§32.9 :4353-4354 "no
+     * wall-of-text": the body wraps inside this budget; the strings
+     * themselves are audited to one hint-bar line).
+     */
+    private static final int OB_CARD_W = 240;
+
     // Builder surface (#165 UI3d, §32.8): the minimal presentation on
     // this screen — hotbar strip + hint strip + selection readout +
     // flight readout; no rail/dock/panels/top bar. Slot rects are
@@ -484,6 +502,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             session.setMode(pendingMode);
             pendingMode = null;
         }
+        // #166: the first-launch overlay (§32.9) — open once, ever;
+        // the safe-practice tip fires on opens when it is eligible.
+        onboarding = new OnboardingModel(config.onboarding());
+        onboarding.open();
+        maybeShowOnboardingTip();
     }
 
     /**
@@ -740,6 +763,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             drawQuickMenu(gui, w, h);
         }
         drawSelectionReadout(gui, mouseX, mouseY);
+        if (onboarding != null && onboarding.isOpen()) {
+            // Topmost: the first-launch overlay floats over everything
+            // (§32.9) — the shell underneath stays visible BECAUSE the
+            // highlight is the point.
+            drawOnboarding(gui, w, h);
+        }
         profiler.endPanel();
         profiler.endFrame(frameStart);
     }
@@ -2538,6 +2567,18 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         double x = event.x();
         double y = event.y();
         moved = false;
+        // #166: the first-launch overlay is the true topmost (§32.9) —
+        // it takes every press while open (buttons activate; the rest
+        // is consumed), so no modal can open underneath it.
+        if (onboarding != null && onboarding.isOpen()) {
+            for (int[] b : obButtons) {
+                if (x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]) {
+                    onboardingAction(b[4]);
+                    return true;
+                }
+            }
+            return true;
+        }
         // The quick menu is topmost (#164): in hold mode a click never
         // activates (the release owns it — the key is still down); in
         // toggle mode a click runs the row and an outside press closes.
@@ -2888,6 +2929,18 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     public boolean keyPressed(KeyEvent event) {
         ensureInit();
         int key = event.key();
+        // #166: the first-launch overlay eats EVERY key while open
+        // (§32.9 topmost): Enter/→ next, ← back, Escape skips.
+        if (onboarding != null && onboarding.isOpen()) {
+            if (key == KEY_ENTER || key == KEY_RIGHT) {
+                onboardingAction(2);
+            } else if (key == KEY_LEFT) {
+                onboardingAction(1);
+            } else if (key == KEY_ESCAPE) {
+                onboardingAction(0);
+            }
+            return true;
+        }
         if (key == KEY_ESCAPE) {
             // §32.6: Escape cancels layers, NEVER closes the editor.
             // The quick menu draws topmost (#164), so its ESC goes
@@ -3056,6 +3109,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     @Override
     public boolean charTyped(CharacterEvent event) {
         ensureInit();
+        if (onboarding != null && onboarding.isOpen()) {
+            // The overlay is topmost (§32.9): typing goes nowhere.
+            return true;
+        }
         if (keybindEditorOpen) {
             // Typing lands in the editor's search field only (#162).
             if (kbStop == 0 && kbSearch.length() < KB_SEARCH_MAX) {
@@ -3940,6 +3997,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         focus.focus("tool:" + toolId);
         // Display outlines and the preview op follow the tool (#151).
         syncSelectionVisuals();
+        firstUseHint(toolId);
     }
 
     private void toggleRail() {
@@ -4397,6 +4455,270 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         quickMenuOpen = true;
         qmScroll = 0;
         qmLastSel = -1;
+    }
+
+    // ------------------------------------------------------------------
+    // Onboarding (#166 UI5a, §32.9 "the UI teaches itself")
+    // ------------------------------------------------------------------
+
+    /**
+     * §32.9 :4377-4378 safe practice (#166): the one-time tip
+     * suggesting a creative test world — ONE status line (the status
+     * channel is transient by design; showing it IS the dismissal),
+     * persisted so it never repeats. Eligible only after the overlay
+     * is done.
+     */
+    private void maybeShowOnboardingTip() {
+        if (onboarding != null && onboarding.shouldShowTip()) {
+            onboarding.dismissTip();
+            persistOnboarding();
+            setStatus("delta.ui.onboarding.tip.sandbox");
+        }
+    }
+
+    /** #166: persist onboarding transitions (rare user actions only). */
+    private void persistOnboarding() {
+        if (onboarding != null) {
+            config = config.withOnboarding(onboarding.toState());
+            saveConfig();
+        }
+    }
+
+    /** One overlay control (#166): 0 skip, 1 back, 2 next/finish. */
+    private void onboardingAction(int id) {
+        switch (id) {
+            case 0 -> onboarding.skip();
+            case 1 -> onboarding.back();
+            default -> onboarding.next();
+        }
+        if (!onboarding.isOpen()) {
+            // Done or skipped: the state is persistent — save it, and
+            // the tip becomes eligible exactly once.
+            persistOnboarding();
+            maybeShowOnboardingTip();
+        }
+    }
+
+    /**
+     * §32.9 learning-by-doing (#166): the first time a tool is chosen,
+     * a one-line hint explains its first action — the tool's existing
+     * description key (translated, one hint-bar line by construction;
+     * no new strings, no wall of text). Once per tool, persisted.
+     */
+    private void firstUseHint(String toolId) {
+        if (onboarding == null || !onboarding.firstUse(toolId)) {
+            return;
+        }
+        ShellTools.ToolDef tool = ShellTools.byId(toolId).orElse(null);
+        if (tool == null) {
+            return;
+        }
+        onboarding.markSeen(toolId);
+        persistOnboarding();
+        setStatus(tool.descriptionKey());
+    }
+
+    /**
+     * DEV-ONLY capture hook (#166): close the first-launch overlay
+     * WITHOUT persisting — the lanes seed the presentation they prove,
+     * not the onboarding; the config file is never touched (the next
+     * run still sees a fresh state).
+     */
+    public void closeOnboardingForCapture() {
+        if (onboarding != null) {
+            onboarding.skip();
+        }
+    }
+
+    /**
+     * DEV-ONLY capture hook (#166): force the first-launch overlay
+     * open at the "tool" step — a FRESH model regardless of any
+     * persisted state (the lanes must be deterministic; the config
+     * file is NEVER written). Mirrors the other seeds' contract.
+     */
+    public void seedOnboardingCaptureState() {
+        onboarding = new OnboardingModel(OnboardingState.fresh());
+        onboarding.open();
+        onboarding.next(); // step 2: "tool" — the rail highlight.
+    }
+
+    /**
+     * The first-launch overlay (§32.9 :4353-4354): skippable, four
+     * steps, each highlighting the REAL UI element of the CURRENT
+     * presentation — in builder mode the rail/top bar do not draw, so
+     * the strip and the editor link stand in for them. Dim the
+     * screen, ring + tint the target, card with the step text and the
+     * Skip/Back/Next controls.
+     */
+    private void drawOnboarding(GuiGraphics gui, int w, int h) {
+        Optional<OnboardingModel.Step> stepOpt = onboarding.current();
+        if (stepOpt.isEmpty()) {
+            return;
+        }
+        OnboardingModel.Step step = stepOpt.get();
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int lineH = font.lineHeight;
+        boolean builder = session.mode() == EditorMode.BUILDER;
+        // The target rect — the real element (§32.9 :4354).
+        int tx;
+        int ty;
+        int tw;
+        int th;
+        switch (step.target()) {
+            case TOPBAR -> {
+                if (builder && bhLinkW > 0) {
+                    tx = bhLinkX;
+                    ty = bhLinkY;
+                    tw = bhLinkW;
+                    th = bhLinkH;
+                } else {
+                    tx = 0;
+                    ty = 0;
+                    tw = w;
+                    th = layTopH;
+                }
+            }
+            case RAIL -> {
+                if (builder && bhSlotRects.size() >= 9) {
+                    int[] first = bhSlotRects.get(0);
+                    int[] last = bhSlotRects.get(8);
+                    tx = first[0] - s.pad4();
+                    ty = first[1] - s.pad4();
+                    tw = last[0] + last[2] - first[0] + 2 * s.pad4();
+                    th = first[3] + 2 * s.pad4();
+                } else {
+                    tx = 0;
+                    ty = layTopH;
+                    tw = layRailW;
+                    th = layBodyBottom - layTopH;
+                }
+            }
+            case VIEWPORT -> {
+                tx = builder ? 0 : layRailW;
+                ty = layTopH;
+                tw = builder ? w : w - layRailW;
+                th = layBodyBottom - layTopH;
+            }
+            default -> { // HINTBAR — drawn in both modes.
+                tx = 0;
+                ty = h - layTopH;
+                tw = w;
+                th = layTopH;
+            }
+        }
+        // The card — body wrapped, cached per step AND width (L74).
+        int cardW = Math.min(OB_CARD_W, w - 2 * s.pad16());
+        String cacheKey = step.id() + "/" + cardW;
+        if (!cacheKey.equals(obCacheKey)) {
+            obCacheKey = cacheKey;
+            obLines.clear();
+            obLines.addAll(wrapBody(
+                    Component.translatable(step.bodyKey()).getString(),
+                    cardW - 2 * s.pad8()));
+        }
+        int btnH = Math.max(lineH + 8, s.controlMin());
+        int cardH = s.pad8() + lineH + s.pad4() + obLines.size() * lineH
+                + s.pad4() + btnH + s.pad8();
+        int cx;
+        int cy;
+        switch (step.target()) {
+            case RAIL -> {
+                // Editor: beside the rail column; builder: above the
+                // strip (both are near it — the card never covers it).
+                cx = builder ? (w - cardW) / 2 : tx + tw + s.pad8();
+                cy = builder ? ty - cardH - s.pad8() : ty + s.pad16();
+            }
+            case VIEWPORT -> {
+                cx = tx + Math.max(s.pad8(), (tw - cardW) / 2);
+                cy = ty + Math.max(s.pad8(), (th - cardH) / 2);
+            }
+            case HINTBAR -> {
+                cx = (w - cardW) / 2;
+                cy = ty - cardH - s.pad8();
+            }
+            default -> { // TOPBAR — under the bar, chip-centered in builder.
+                cx = builder ? tx + tw / 2 - cardW / 2 : (w - cardW) / 2;
+                cy = ty + th + s.pad8();
+            }
+        }
+        cx = clamp(cx, s.pad8(), Math.max(s.pad8(), w - cardW - s.pad8()));
+        cy = clamp(cy, s.pad8(), Math.max(s.pad8(), h - cardH - s.pad8()));
+        // Dim, ring + tint the target (§32.9 "highlights the real UI
+        // element" — the tint keeps it legible through the dim), then
+        // the card.
+        // withAlpha takes a PERCENT (0-100), not an alpha byte: 55 ≈
+        // alpha 140/255 (the shell underneath stays legible — the
+        // highlight is the point), 14 ≈ alpha 36/255 tint.
+        gui.fill(0, 0, w, h, withAlpha(c.surface0(), 55));
+        gui.fill(tx, ty, tx + tw, ty + th, withAlpha(c.accent(), 14));
+        gui.renderOutline(tx, ty, tw, th, c.focus());
+        gui.fill(cx, cy, cx + cardW, cy + cardH, c.surface2());
+        gui.renderOutline(cx, cy, cardW, cardH, c.border());
+        gui.drawString(font, Component.translatable(step.titleKey()).getString(),
+                cx + s.pad8(), cy + s.pad8(), c.accent());
+        int y = cy + s.pad8() + lineH + s.pad4();
+        for (String line : obLines) {
+            gui.drawString(font, line, cx + s.pad8(), y, c.textPrimary());
+            y += lineH;
+        }
+        // Buttons (§32.13 hit-target floor): Skip left, Back + Next right.
+        obButtons.clear();
+        int stepIdx = OnboardingModel.steps().indexOf(step);
+        String nextKey = stepIdx == OnboardingModel.steps().size() - 1
+                ? "delta.ui.onboarding.finish"
+                : "delta.ui.onboarding.next";
+        String skipLabel = Component.translatable(
+                "delta.ui.onboarding.skip").getString();
+        String backLabel = Component.translatable(
+                "delta.ui.onboarding.back").getString();
+        String nextLabel = Component.translatable(nextKey).getString();
+        int gap = s.pad4();
+        int skipW = Math.max(font.width(skipLabel) + 2 * s.pad8(), s.controlMin());
+        int backW = Math.max(font.width(backLabel) + 2 * s.pad8(), s.controlMin());
+        int nextW = Math.max(font.width(nextLabel) + 2 * s.pad8(), s.controlMin());
+        int by = cy + cardH - s.pad8() - btnH;
+        int nextX = cx + cardW - s.pad8() - nextW;
+        int backX = nextX - gap - backW;
+        int skipX = cx + s.pad8();
+        drawObButton(gui, c, skipX, by, skipW, btnH, "delta.ui.onboarding.skip");
+        obButtons.add(new int[] {skipX, by, skipW, btnH, 0});
+        drawObButton(gui, c, backX, by, backW, btnH, "delta.ui.onboarding.back");
+        obButtons.add(new int[] {backX, by, backW, btnH, 1});
+        drawObButton(gui, c, nextX, by, nextW, btnH, nextKey);
+        obButtons.add(new int[] {nextX, by, nextW, btnH, 2});
+    }
+
+    /** Greedy word wrap for the overlay body (cached per step — L74). */
+    private List<String> wrapBody(String text, int maxWidth) {
+        List<String> lines = new ArrayList<>();
+        StringBuilder line = new StringBuilder();
+        for (String word : text.split(" ")) {
+            if (line.length() > 0 && font.width(line + " " + word) > maxWidth) {
+                lines.add(line.toString());
+                line.setLength(0);
+            }
+            if (line.length() > 0) {
+                line.append(' ');
+            }
+            line.append(word);
+        }
+        if (line.length() > 0) {
+            lines.add(line.toString());
+        }
+        return lines.isEmpty() ? List.of("") : lines;
+    }
+
+    /** One overlay button (§32.13 hit-target honesty; hover = focus ring). */
+    private void drawObButton(GuiGraphics gui, TokenTheme.Colors c,
+            int x, int y, int bw, int bh, String labelKey) {
+        gui.fill(x, y, x + bw, y + bh, c.surface1());
+        boolean hover = mx >= x && mx < x + bw && my >= y && my < y + bh;
+        gui.renderOutline(x, y, bw, bh, hover ? c.focus() : c.border());
+        String label = Component.translatable(labelKey).getString();
+        gui.drawString(font, label, x + (bw - font.width(label)) / 2,
+                y + (bh - font.lineHeight) / 2,
+                hover ? c.textPrimary() : c.textSecondary());
     }
 
     /**

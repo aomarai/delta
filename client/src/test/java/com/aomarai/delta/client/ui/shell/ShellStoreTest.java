@@ -50,7 +50,8 @@ class ShellStoreTest {
                 List.of(new FloatingWindow(5, 6, 100, 80, false,
                         new DockNode.Panel("floated"))),
                 Map.of(DefaultKeybinds.REDO, new Keybind(DefaultKeybinds.REDO, 90,
-                        Keybind.MOD_ALT_NAME)));
+                        Keybind.MOD_ALT_NAME)),
+                OnboardingState.fresh());
         Path file = ShellStore.playerFile(dir, "Steve");
         assertTrue(ShellStore.save(file, config).isEmpty());
         ShellStore.Loaded loaded = ShellStore.load(file);
@@ -108,12 +109,14 @@ class ShellStoreTest {
                 false, "hold", true, "terrain", new DockNode.Panel("custom"),
                 List.of(new FloatingWindow(0, 0, 100, 100, false,
                         new DockNode.Panel("floating"))),
-                Map.of());
+                Map.of(), OnboardingState.fresh());
         ShellConfig reset = ShellStore.resetLayout(custom);
         assertEquals("light", reset.theme());
         assertEquals(150, reset.textScalePct());
         // #165: the settings half (incl. the builder flag) survives a reset.
         assertTrue(reset.builderAutoCreative());
+        // #166: so does the onboarding state (settings-class data).
+        assertEquals(custom.onboarding(), reset.onboarding());
         assertEquals("terrain", reset.preset());
         assertEquals(LayoutPresets.treeFor(LayoutPresets.Preset.TERRAIN),
                 reset.dockRoot());

@@ -234,7 +234,7 @@
   "delta.ui.panels.selection.empty": "No selection yet.",
   "delta.ui.panels.history.entry": "%s: estimated %s blocks, %s blocks",
   "delta.ui.panels.history.entry_pending": "%s: estimated %s blocks, pending",
-  "delta.ui.panels.history.empty": "No edits this session.",
+  "delta.ui.panels.history.empty": "Edits you make appear here.",
   "delta.ui.panel.jobs": "Jobs",
   "delta.ui.panels.jobs.empty": "No jobs this session.",
   "delta.ui.panels.jobs.progress": "%s of %s blocks",
@@ -329,5 +329,18 @@
     "delta.ui.builder.denied.fill": "Fill denied — the server does not grant the editor.tool.fill permission.",
     "delta.ui.builder.denied.brush": "Brush denied — the server does not grant mutation permission.",
     "delta.ui.builder.denied.replace": "Replace denied — the server does not grant the editor.tool.replace permission.",
-    "delta.ui.builder.denied.move": "Move denied — the server does not grant mutation permission."
+    "delta.ui.builder.denied.move": "Move denied — the server does not grant mutation permission.",
+    "delta.ui.onboarding.step.editor.title": "Modes",
+    "delta.ui.onboarding.step.editor.body": "V toggles builder mode; the “Editor mode…” chip opens the full editor.",
+    "delta.ui.onboarding.step.tool.title": "Picking a tool",
+    "delta.ui.onboarding.step.tool.body": "The rail selects tools in editor mode; keys 1–9 work on the builder strip.",
+    "delta.ui.onboarding.step.region.title": "Selecting a region",
+    "delta.ui.onboarding.step.region.body": "Drag in the world to select a region — click-click works too.",
+    "delta.ui.onboarding.step.undo.title": "Undoing",
+    "delta.ui.onboarding.step.undo.body": "Ctrl+Z undoes the last edit — every edit lands in history.",
+    "delta.ui.onboarding.next": "Next",
+    "delta.ui.onboarding.back": "Back",
+    "delta.ui.onboarding.skip": "Skip",
+    "delta.ui.onboarding.finish": "Done",
+    "delta.ui.onboarding.tip.sandbox": "Tip: try tools in a creative test world — every edit is undoable."
 }

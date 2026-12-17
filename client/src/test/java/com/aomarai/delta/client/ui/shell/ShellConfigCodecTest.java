@@ -7,10 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aomarai.delta.client.ui.dock.DockNode;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -40,7 +43,10 @@ class ShellConfigCodecTest {
                 List.of(new FloatingWindow(12, 34, 200, 120, true,
                         new DockNode.Panel("selection_info"))),
                 Map.of(DefaultKeybinds.UNDO,
-                        new Keybind(DefaultKeybinds.UNDO, 88, Keybind.MOD_CONTROL_NAME)));
+                        new Keybind(DefaultKeybinds.UNDO, 88, Keybind.MOD_CONTROL_NAME)),
+                // #166: a NON-default onboarding state rides the same
+                // round trip (set equality; wire order is sorted).
+                new OnboardingState(true, false, Set.of("fill", "select")));
         ShellConfigCodec.Result r =
                 ShellConfigCodec.parse(ShellConfigCodec.serialize(config));
         assertFalse(r.fellBackToDefault(), r.reason());
@@ -158,18 +164,58 @@ class ShellConfigCodecTest {
     void defaultsRejectBadConstruction() {
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("neon", false, 100, true, false, true, false,
-                        "hold", false, "build", null, List.of(), Map.of()));
+                        "hold", false, "build", null, List.of(), Map.of(),
+                        OnboardingState.fresh()));
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 300, true, false, true, false,
-                        "hold", false, "build", null, List.of(), Map.of()));
+                        "hold", false, "build", null, List.of(), Map.of(),
+                        OnboardingState.fresh()));
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 100, true, false, true, false,
                         "hold", false, "build", null, List.of(),
-                        Map.of("ui.nope", new Keybind("ui.nope", 65, "NONE"))));
+                        Map.of("ui.nope", new Keybind("ui.nope", 65, "NONE")),
+                        OnboardingState.fresh()));
         // #164: the quick menu mode is validated like every setting.
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 100, true, false, true, false,
-                        "push-to-open", false, "build", null, List.of(), Map.of()));
+                        "push-to-open", false, "build", null, List.of(), Map.of(),
+                        OnboardingState.fresh()));
+        // #166: the onboarding state is validated like every field.
+        assertThrows(IllegalArgumentException.class,
+                () -> new ShellConfig("dark", false, 100, true, false, true, false,
+                        "hold", false, "build", null, List.of(), Map.of(), null));
+    }
+
+    @Test
+    void onboardingIsAdditiveAndLegacyDocsStayLenient() {
+        // #166: a pre-#166 v1 document (no onboarding field) loads as
+        // fresh — the additive-compat path every field since #162
+        // follows: no migration, version stays 1.
+        ShellConfig base = ShellConfig.defaults();
+        JsonObject doc = ShellConfigCodec.toDocument(base);
+        doc.remove("onboarding");
+        ShellConfigCodec.Result legacy = ShellConfigCodec.parse(doc.toString());
+        assertFalse(legacy.fellBackToDefault(), legacy.reason());
+        assertEquals(OnboardingState.fresh(), legacy.config().onboarding());
+        // Wrong-typed fields and non-string seenHints entries are
+        // lenient too — the document still loads, the bad bits default.
+        JsonObject bad = new JsonObject();
+        bad.addProperty("overlayDone", "yes");
+        JsonArray hints = new JsonArray();
+        hints.add(new JsonPrimitive(42));
+        hints.add(new JsonPrimitive("fill"));
+        bad.add("seenHints", hints);
+        doc.add("onboarding", bad);
+        ShellConfigCodec.Result lenient = ShellConfigCodec.parse(doc.toString());
+        assertFalse(lenient.fellBackToDefault(), lenient.reason());
+        assertFalse(lenient.config().onboarding().overlayDone());
+        assertFalse(lenient.config().onboarding().tipDismissed());
+        assertEquals(Set.of("fill"), lenient.config().onboarding().seenHints());
+        // A top-level wrong-typed onboarding reads as fresh.
+        doc.add("onboarding", new JsonPrimitive("nope"));
+        ShellConfigCodec.Result typed = ShellConfigCodec.parse(doc.toString());
+        assertFalse(typed.fellBackToDefault(), typed.reason());
+        assertEquals(OnboardingState.fresh(), typed.config().onboarding());
     }
 
     @Test
