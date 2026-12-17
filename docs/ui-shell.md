@@ -1,4 +1,4 @@
-# UI shell, P0 tools, job lifecycle, keybind editor, command palette, quick menu and builder surface (#149, #151, #152, #162, #163, #164, #165)
+# UI shell, P0 tools, job lifecycle, keybind editor, command palette, quick menu, builder surface and onboarding (#149, #151, #152, #162, #163, #164, #165, #166)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
@@ -285,6 +285,49 @@ exited back to play with the same key.
   prototype. The builder bind is not in the Delta keybind table (see
   the Keybinds row above).
 
+### Onboarding (#166 UI5a, §32.9 "the UI teaches itself")
+
+First-launch overlay: `OnboardingModel` (pure, MC-free, unit-tested) —
+four skippable steps (enter editor mode / pick a tool / select a
+region / undo), each highlighting the REAL UI element: the screen
+dims, the target rect gets a ring + tint, and a card carries the step
+text with Skip/Back/Next controls. Target rects adapt to the current
+presentation — in builder mode the rail/top bar do not draw, so the
+hotbar strip and the "Editor mode…" chip stand in for them. Opens at
+the first shell open while `overlayDone` is false; consumes EVERY
+input while open (Escape = skip, Enter/→ = next, ← = back); topmost
+over all modals.
+
+- **Learning-by-doing**: the first time a tool is picked, a one-line
+  hint shows — the tool's existing `delta.ui.tool.<id>.desc` key
+  (already translated, already one hint-bar line; no new strings, no
+  wall-of-text). Once per tool, persisted via `seenHints`.
+- **Progressive disclosure mechanism**: the seen channel is
+  once-per-KEY — `firstUse(key)`/`markSeen(key)` take any hint key,
+  so contextual features (mask editor, layers, symmetry) push their
+  hints through the same path when they land (§32.9: mechanism now,
+  content with the feature).
+- **Safe practice**: the one-time tip after the overlay is done
+  ("try tools in a creative test world — every edit is undoable")
+  shows as a status line; the transient status channel IS the
+  dismissal, persisted via `tipDismissed`.
+- **Empty-state audit** (§32.9 item 3): `panels.history.empty` now
+  reads the spec's example ("Edits you make appear here.");
+  `dock.empty` already carries its next action ("apply a preset, or
+  drag a panel here"); `panels.selection.empty`/`panels.jobs.empty`
+  stay honest one-liners (the overlay + first-use hints teach the
+  actions). The blueprint list is a stub panel with no body — a
+  "how to save one, with a button" empty state cannot apply until a
+  blueprint panel body exists (recorded, not stubbed).
+- **Discoverable shortcuts audit** (§32.9 item 7): menus/tooltips
+  already show live shortcut displays (#149, #162, #164) and the
+  palette reveals them (#163). No gap.
+- Capture lane: `DELTA_DEV_UI_ONBOARDING=1` →
+  `snapshot-ui-onboarding.png` (the overlay open at the "tool"
+  step). Every other shell-based lane closes the overlay WITHOUT
+  persisting (`closeOnboardingForCapture`) — the config dir survives
+  local lane runs, so the seeds must stay authoritative.
+
 ## P0 tools (§32.6, §32.7)
 
 **Selection** — click-click or drag (§32.6 dual mode): the first
@@ -461,7 +504,9 @@ Per-player file: `<configDir>/delta/ui/<sanitized-player>-shell.json`
   "dock": { "...": "DockLayoutCodec document, or null for an empty dock" },
   "floaters": [ { "x": 0, "y": 0, "w": 240, "h": 180,
                   "collapsed": false, "content": { "...": "a dock tree node" } } ],
-  "keybinds": { "...": "KeybindCodec overrides document" }
+  "keybinds": { "...": "KeybindCodec overrides document" },
+  "onboarding": { "overlayDone": false, "tipDismissed": false,
+                  "seenHints": [] }
 }
 ```
 
@@ -474,11 +519,13 @@ Rules:
 - Caps: `textScalePct` clamped 75–200 (§32.13); theme validated against
   the bundled theme list on entry (a broken bundle falls back, logged).
 - **Additive settings fields** (#162 `mouseSwapButtons`, #164
-  `quickMenuMode`, #165 `builderAutoCreative`): parsed leniently —
-  absent OR wrong-typed reads as the default (`false` / `"hold"` /
-  `false`) — so a pre-#162 v1 document loads with no migration and
-  the version stays 1. An unknown `quickMenuMode` VALUE is rejected
-  into the fallback path like an unknown preset.
+  `quickMenuMode`, #165 `builderAutoCreative`, #166 `onboarding`):
+  parsed leniently — absent OR wrong-typed reads as the default
+  (`false` / `"hold"` / `false` / `OnboardingState.fresh()`, with
+  non-string `seenHints` entries skipped) — so a pre-#162 v1
+  document loads with no migration and the version stays 1. An
+  unknown `quickMenuMode` VALUE is rejected into the fallback path
+  like an unknown preset.
 - **Reset levels**: *reset layout* keeps settings and restores the current
   preset's tree, clearing floaters; *reset all* restores full defaults.
 - **Export/import** (UI1): a fixed sibling file `<player>-export.json` —
@@ -652,5 +699,16 @@ belongs to it — world building resumes on exit.
   readouts, seeded selection + axis lock + active fill tool in one
   frame); spike sha unchanged; the shell lane proof stays
   `UI SHELL OK`.
+- UI5a (#166): `OnboardingModel` (steps in the spec's 3–5 range,
+  walk/back-clamp, skip/finish, highlight targets, once-per-tool
+  first use, key-generic seen channel, tip eligibility, state
+  round-trip + defensive copy) (+13), the additive `onboarding`
+  codec legs (+1: non-default round trip, legacy-doc leniency incl.
+  wrong-typed fields and non-string entries, null validation) —
+  client 494, total 931, 0 failures. Capture-verified via the new
+  `DELTA_DEV_UI_ONBOARDING=1` lane (the overlay open at the tool
+  step: ring on the real rail, the dimmed shell legible underneath,
+  Skip/Back/Next card); spike sha unchanged; the shell lane proof
+  stays `UI SHELL OK`.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

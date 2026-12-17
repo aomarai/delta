@@ -10,10 +10,11 @@ import java.util.Set;
  * The persisted editor-shell configuration (§32.16 "client preferences
  * (panels, tool settings, theme, keybinds) stored as versioned JSON in
  * the client config directory"): theme name, UI settings (including
- * the quick menu invocation mode, #164, and the builder auto-creative
- * entry, #165), the active preset, the dock tree (nullable — an empty
- * dock is legitimate: every panel detached to floaters), the floaters
- * list and keybind overrides (§32.11 storage is overrides-only).
+ * the quick menu invocation mode, #164, the builder auto-creative
+ * entry, #165, and the onboarding state, #166), the active preset, the
+ * dock tree (nullable — an empty dock is legitimate: every panel
+ * detached to floaters), the floaters list, keybind overrides (§32.11
+ * storage is overrides-only) and the onboarding state (§32.9).
  *
  * <p>Pure immutable data with canonical validation (IllegalArgumentException
  * on violation); {@link ShellConfigCodec} turns violations into the
@@ -26,7 +27,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         boolean railExpanded, boolean hintPinned, boolean hudVisible,
         boolean mouseSwapButtons, String quickMenuMode, boolean builderAutoCreative,
         String preset, DockNode dockRoot, List<FloatingWindow> floaters,
-        Map<String, Keybind> keybindOverrides) {
+        Map<String, Keybind> keybindOverrides, OnboardingState onboarding) {
 
     /** Text scale bounds (§32.13 accessibility: 75%–200%). */
     public static final int MIN_TEXT_SCALE = 75;
@@ -61,6 +62,9 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         if (preset == null || preset.isEmpty()) {
             throw new IllegalArgumentException("preset");
         }
+        if (onboarding == null) {
+            throw new IllegalArgumentException("onboarding");
+        }
         floaters = List.copyOf(floaters);
         keybindOverrides = Map.copyOf(keybindOverrides);
         for (String action : keybindOverrides.keySet()) {
@@ -77,7 +81,8 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         return new ShellConfig(
                 ThemeStore.DEFAULT_THEME,
                 false, 100, true, false, true, false, QM_MODE_HOLD, false,
-                preset.wire(), LayoutPresets.treeFor(preset), List.of(), Map.of());
+                preset.wire(), LayoutPresets.treeFor(preset), List.of(), Map.of(),
+                OnboardingState.fresh());
     }
 
     /** The same config with layout fields replaced (reset levels build on this). */
@@ -85,7 +90,8 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
             String preset) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides);
+                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                onboarding);
     }
 
     /** The same config with one settings field replaced (settings toggles). */
@@ -94,27 +100,39 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
             String theme) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides);
+                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                onboarding);
     }
 
     /** The same config with the quick menu invocation mode replaced (#164). */
     public ShellConfig withQuickMenuMode(String quickMenuMode) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides);
+                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                onboarding);
     }
 
     /** The same config with the keybind overrides replaced (#162 editor). */
     public ShellConfig withKeybinds(Map<String, Keybind> keybindOverrides) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides);
+                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                onboarding);
     }
 
     /** The same config with the builder auto-creative entry replaced (#165). */
     public ShellConfig withBuilderAutoCreative(boolean builderAutoCreative) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides);
+                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                onboarding);
+    }
+
+    /** The same config with the onboarding state replaced (#166 editor). */
+    public ShellConfig withOnboarding(OnboardingState onboarding) {
+        return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
+                hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
+                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                onboarding);
     }
 }

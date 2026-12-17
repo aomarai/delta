@@ -9,7 +9,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The shell config wire format (§32.16 "stored as versioned JSON ...
@@ -25,7 +27,8 @@ import java.util.List;
  *  "dock":&lt;DockLayoutCodec document, or null for an empty dock&gt;,
  *  "floaters":[{"x":0,"y":0,"w":240,"h":180,"collapsed":false,
  *               "content":&lt;DockLayoutCodec tree node&gt;}, ...],
- *  "keybinds":{"ui.undo":{"key":90,"modifier":"CONTROL_OR_COMMAND"}, ...}}
+ *  "keybinds":{"ui.undo":{"key":90,"modifier":"CONTROL_OR_COMMAND"}, ...},
+ *  "onboarding":{"overlayDone":false,"tipDismissed":false,"seenHints":[]}}
  * </pre>
  *
  * The dock arrangement and keybind overrides embed the two UI0 codecs'
@@ -35,7 +38,9 @@ import java.util.List;
  * version falls back. Parse NEVER throws: JSON errors, type errors,
  * validation errors and unknown actions all resolve to
  * {@link ShellConfig#defaults()} with the reason recorded, the same
- * philosophy as {@code DockLayoutCodec.parse}.
+ * philosophy as {@code DockLayoutCodec.parse}. The onboarding state
+ * (#166) is an additive lenient field like the settings flags — a
+ * pre-#166 version-1 document reads it as {@code fresh()}.
  */
 public final class ShellConfigCodec {
 
@@ -84,6 +89,15 @@ public final class ShellConfigCodec {
         }
         out.add("floaters", floaters);
         out.add("keybinds", KeybindCodec.toDocument(c.keybindOverrides()));
+        JsonObject onboarding = new JsonObject();
+        onboarding.addProperty("overlayDone", c.onboarding().overlayDone());
+        onboarding.addProperty("tipDismissed", c.onboarding().tipDismissed());
+        JsonArray seenHints = new JsonArray();
+        for (String id : c.onboarding().seenHintsSorted()) {
+            seenHints.add(id);
+        }
+        onboarding.add("seenHints", seenHints);
+        out.add("onboarding", onboarding);
         return out;
     }
 
@@ -165,10 +179,33 @@ public final class ShellConfigCodec {
             if (binds.fellBack()) {
                 return fallback("keybinds: " + binds.reason());
             }
+            // Onboarding (#166): additive and lenient — absent OR
+            // wrong-typed reads as fresh (the pre-#166 document path,
+            // the same compatibility path as the settings flags). A
+            // seenHints entry that is not a string is skipped, never
+            // fatal; duplicates collapse in the record's Set.
+            OnboardingState onboarding = OnboardingState.fresh();
+            JsonElement obEl = o.get("onboarding");
+            if (obEl != null && obEl.isJsonObject()) {
+                JsonObject ob = obEl.getAsJsonObject();
+                Set<String> seen = new HashSet<>();
+                JsonElement hintsEl = ob.get("seenHints");
+                if (hintsEl != null && hintsEl.isJsonArray()) {
+                    for (JsonElement he : hintsEl.getAsJsonArray()) {
+                        if (he != null && he.isJsonPrimitive()
+                                && he.getAsJsonPrimitive().isString()) {
+                            seen.add(he.getAsString());
+                        }
+                    }
+                }
+                onboarding = new OnboardingState(
+                        optBool(ob, "overlayDone"), optBool(ob, "tipDismissed"),
+                        seen);
+            }
             ShellConfig config = new ShellConfig(theme, reduceMotion, textScalePct,
                     railExpanded, hintPinned, hudVisible, mouseSwapButtons,
                     quickMenuMode, builderAutoCreative, preset, dockRoot,
-                    floaters, binds.overrides());
+                    floaters, binds.overrides(), onboarding);
             return new Result(config, false, "");
         } catch (IllegalArgumentException | IllegalStateException e) {
             return fallback(e.getMessage());
