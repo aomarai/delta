@@ -29,8 +29,11 @@ public sealed interface DeltaFeedback {
     /** The op was admitted; the estimate is the server's, never the client's. */
     record OpAccepted(long requestId, long estimatedCostBlocks) implements DeltaFeedback {}
 
-    /** Mid-job progress tick (§32.12 progress chip input). */
-    record OpProgress(long requestId, long blocksDone, long blocksTotal)
+    /**
+     * Mid-job progress tick (§32.12 progress chip input); {@code phase} is
+     * the job's observable §31.14 stage as the server reported it (#170).
+     */
+    record OpProgress(long requestId, long blocksDone, long blocksTotal, JobPhase phase)
             implements DeltaFeedback {}
 
     /** Terminal success; blocksChanged is the real count for status lines. */

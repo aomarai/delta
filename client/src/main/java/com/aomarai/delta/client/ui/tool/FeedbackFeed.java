@@ -159,7 +159,7 @@ public final class FeedbackFeed {
                     progress = new Progress(tick.requestId(), tick.blocksDone(),
                             tick.blocksTotal());
                     board.onProgress(tick.requestId(), tick.blocksDone(),
-                            tick.blocksTotal());
+                            tick.blocksTotal(), tick.phase());
                 }
                 case DeltaFeedback.OpCompleted completed -> {
                     onCompleted(completed);

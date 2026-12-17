@@ -57,6 +57,9 @@ class ProtocolSchemaSnapshotTest {
         out.append("  maxS2cBytes: ").append(DeltaProtocol.MAX_S2C_PAYLOAD_BYTES).append('\n');
         out.append("rejectReasons: ").append(joinNames(RejectReason.values())).append('\n');
         out.append("errorCodes: ").append(joinNames(ErrorCode.values())).append('\n');
+        // #170 (protocol v7): the progress phase enum is a wire fact like
+        // the rejection reasons and error codes — its names are recorded.
+        out.append("jobPhases: ").append(joinNames(JobPhase.values())).append('\n');
         out.append("payloads:\n");
         for (DeltaPayloads.PayloadSpec<? extends CustomPacketPayload> spec : DeltaPayloads.PAYLOADS) {
             out.append("  - channel: ").append(spec.type().id()).append('\n');

@@ -16,6 +16,7 @@ import com.aomarai.delta.client.ui.tool.ToolState;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.Patch;
 import com.aomarai.delta.core.Selection;
+import com.aomarai.delta.network.JobPhase;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -68,22 +69,34 @@ class PanelRowsTest {
         board.onJobControl(2L, true);
         board.onAccepted(3L, "delta.ui.verb.delete", 100L);
         board.onCompleted(3L);
+        // #170: a fourth row whose progress tick carries the applying phase.
+        board.onAccepted(4L, "delta.ui.verb.fill", 100L);
+        board.onProgress(4L, 50L, 100L, JobPhase.APPLYING);
         List<PanelRows.JobRow> rows = PanelRows.jobRows(board);
-        assertEquals(3, rows.size());
+        assertEquals(4, rows.size());
         assertEquals(1L, rows.get(0).requestId());
         assertEquals("delta.ui.verb.fill", rows.get(0).labelKey());
         assertEquals("delta.ui.panels.jobs.state.cancelling",
                 rows.get(0).stateKey());
+        assertEquals("delta.ui.panels.jobs.phase.waiting_for_chunks",
+                rows.get(0).phaseKey());
         assertTrue(rows.get(0).live());
         assertTrue(rows.get(0).cancelling());
         assertEquals(2L, rows.get(1).requestId());
         assertEquals("delta.ui.panels.jobs.state.paused", rows.get(1).stateKey());
+        assertEquals("delta.ui.panels.jobs.phase.waiting_for_chunks",
+                rows.get(1).phaseKey());
         assertTrue(rows.get(1).resumable());
         assertEquals(3L, rows.get(2).requestId());
         assertEquals("delta.ui.panels.jobs.state.completed",
                 rows.get(2).stateKey());
         assertFalse(rows.get(2).live());
         assertFalse(rows.get(2).resumable());
+        // Terminal rows carry no phase (#170); the live applying row does.
+        assertNull(rows.get(2).phaseKey());
+        assertEquals("delta.ui.panels.jobs.phase.applying",
+                rows.get(3).phaseKey());
+        assertTrue(rows.get(3).live());
     }
 
     @Test

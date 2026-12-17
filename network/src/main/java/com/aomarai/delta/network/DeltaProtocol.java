@@ -28,8 +28,15 @@ public final class DeltaProtocol {
      * {@code E_CANCELLED} rejection code distinguishing a user-initiated
      * job cancel from a §19.4 permission revocation. Additive only: no
      * existing payload changed shape and no existing enum ordinal moved.
+     *
+     * <p>v7 (#170 UI4 follow-up, §31.14): {@code s2c_progress} carries the
+     * job's observable phase — the {@link JobPhase} ordinal
+     * (WAITING_FOR_CHUNKS / APPLYING / FINALIZING; the design's lighting
+     * stage is not a Delta job stage, CL-13). Additive only: the payload
+     * grew one trailing field and no existing enum ordinal moved —
+     * lockstep jar keeps client and server in step (§6.1).
      */
-    public static final int PROTOCOL_VERSION = 6;
+    public static final int PROTOCOL_VERSION = 7;
 
     /** String form of {@link #PROTOCOL_VERSION} for registrar metadata. */
     public static final String PROTOCOL_VERSION_STRING = Integer.toString(PROTOCOL_VERSION);

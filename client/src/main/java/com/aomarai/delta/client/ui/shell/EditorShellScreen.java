@@ -34,6 +34,7 @@ import com.aomarai.delta.client.ui.tool.MoveSettings;
 import com.aomarai.delta.client.ui.tool.ReplaceSettings;
 import com.aomarai.delta.client.ui.tool.SelectionState;
 import com.aomarai.delta.client.ui.tool.ToolState;
+import com.aomarai.delta.client.ui.widgets.TextFit;
 import com.aomarai.delta.core.BlockClass;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.BlockPolicy;
@@ -44,6 +45,7 @@ import com.aomarai.delta.core.ReplaceParameters;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.DeltaFeedback;
 import com.aomarai.delta.network.DeltaFeedbackQueue;
+import com.aomarai.delta.network.JobPhase;
 import com.aomarai.delta.network.PermissionSummaryHandler;
 import com.aomarai.delta.network.S2CEditEstimate;
 import com.aomarai.delta.network.S2CPermissionSummary;
@@ -76,6 +78,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FormattedText;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Abilities;
@@ -2146,8 +2149,14 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         String footer = selected == null || selected.description() == null
                 ? Component.translatable("delta.ui.palette.hint").getString()
                 : selected.description();
-        drawText(footer, sx + s.pad8(),
-                sy + sh - s.pad8() - lineH, c.textSecondary());
+        // #170 UI4 follow-up (#168 measurement): the footer carried no
+        // width clamp — at 2× metrics the hint painted past the
+        // palette's right edge and the screen edge cut it. Truncate to
+        // fit with the ellipsis; the scale-aware textWidth is the
+        // measure (§32.13 reflow-not-clip).
+        drawText(TextFit.fit(footer, this::textWidth, sw - 2 * s.pad8(),
+                        TextFit.ELLIPSIS),
+                sx + s.pad8(), sy + sh - s.pad8() - lineH, c.textSecondary());
     }
 
     // ------------------------------------------------------------------
@@ -2492,22 +2501,43 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // every branch commits through the same undoable path.
         bodyLines.add(Component.translatable("delta.ui.confirm.undo").getString());
         int sw = Math.min(CONFIRM_W, w - 2 * s.pad16());
-        int sh = s.pad8() + lineH + s.pad8()
-                + bodyLines.size() * (lineH + s.pad4()) + lineH + 2 * s.pad8();
+        // #170 UI4 follow-up (#168 measurement, §32.13 reflow-not-clip):
+        // at 2× metrics the 320-wide dialog cannot hold the longest line
+        // (~354 logical vs 288 available) and the content-sized height
+        // reaches ~46 logical px below the screen. The fix wraps every
+        // line to the dialog width (MC's splitter works in RAW font
+        // pixels — the draw seam scales the result back up) and caps the
+        // height; the wrapped body then pans WHOLE rows per wheel notch
+        // (confirmBodyScroll — the same shape as the other modals'
+        // row-index scroll). The wrap allocates per frame like the
+        // bodyLines list it grows from: a transient modal, not a
+        // per-frame render path (L74).
+        int maxTextW = sw - 2 * s.pad8();
+        int rawMax = Math.max(1, (int) (maxTextW / uiScale()));
+        List<String> headingLines = wrapToRawWidth(Component.translatable(
+                "delta.ui.confirm.heading",
+                Component.translatable(pending.verbKey()).getString(),
+                formatCount(pending.blocks())).getString(), rawMax);
+        List<String> wrapped = new ArrayList<>(bodyLines.size() * 2);
+        for (String line : bodyLines) {
+            wrapped.addAll(wrapToRawWidth(line, rawMax));
+        }
+        int pitch = lineH + s.pad4();
+        int headingH = headingLines.size() * lineH
+                + (headingLines.size() - 1) * s.pad4();
+        int contentSh = s.pad8() + headingH + s.pad8()
+                + wrapped.size() * pitch + lineH + 2 * s.pad8();
+        // The height cap: the dialog never reaches below the screen.
+        int availH = h - layTopH - 2 * s.pad4();
+        int sh = Math.min(contentSh, Math.max(availH, 0));
         int sx = (w - sw) / 2;
         int sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
         gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
         gui.renderOutline(sx, sy, sw, sh, c.border());
-        String heading = Component.translatable("delta.ui.confirm.heading",
-                Component.translatable(pending.verbKey()).getString(),
-                formatCount(pending.blocks())).getString();
-        drawText(heading, sx + s.pad8(), sy + s.pad8(),
-                c.textPrimary());
-        int y = sy + 2 * s.pad8() + lineH;
-        for (String line : bodyLines) {
-            drawText(line, sx + s.pad8(), y,
-                    confirmEstimateFailed ? c.textPrimary() : c.textSecondary());
-            y += lineH + s.pad4();
+        int headingY = sy + s.pad8();
+        for (String headingLine : headingLines) {
+            drawText(headingLine, sx + s.pad8(), headingY, c.textPrimary());
+            headingY += pitch;
         }
         // Buttons bottom-right: [Cancel][verb] (§32.12's example layout).
         int by = sy + sh - s.pad8() - lineH - 4;
@@ -2516,6 +2546,20 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // keeps its baseline; the rect recentres around it.
         int bh = Math.max(s.controlMin(), lineH + 8);
         int byTop = by - (bh - lineH) / 2;
+        // The body viewport: whole rows between the heading and the
+        // button row; the scroll index clamps to the previous frame's
+        // measured overflow (the panel bodies' L74 shape).
+        int bodyTop = sy + s.pad8() + headingH + s.pad8();
+        int visibleRows = Math.max(0, (byTop - bodyTop + s.pad4()) / pitch);
+        confirmBodyMaxScroll = Math.max(0, wrapped.size() - visibleRows);
+        confirmBodyScroll = clamp(confirmBodyScroll, 0, confirmBodyMaxScroll);
+        int y = bodyTop - confirmBodyScroll * pitch;
+        int drawn = Math.min(wrapped.size(), confirmBodyScroll + visibleRows);
+        for (int i = confirmBodyScroll; i < drawn; i++) {
+            drawText(wrapped.get(i), sx + s.pad8(), y,
+                    confirmEstimateFailed ? c.textPrimary() : c.textSecondary());
+            y += pitch;
+        }
         String confirmLabel = Component.translatable(pending.verbKey()).getString();
         String cancelLabel = Component
                 .translatable("delta.ui.panels.jobs.cancel").getString();
@@ -2536,6 +2580,23 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 CONFIRM_ACTION_CANCEL));
     }
 
+    /**
+     * Wraps one logical line to {@code rawMax} RAW font pixels (#170):
+     * MC's language splitter, so pseudo-locale filler and RTL text wrap
+     * on real word boundaries. The draw seam scales the wrapped lines up
+     * by the UI factor, so the caller passes the scaled budget divided
+     * by it — one wrap pass serves every text scale.
+     */
+    private List<String> wrapToRawWidth(String line, int rawMax) {
+        List<FormattedText> parts = font.splitIgnoringLanguage(
+                Component.literal(line), rawMax);
+        List<String> out = new ArrayList<>(parts.size());
+        for (FormattedText part : parts) {
+            out.add(part.getString());
+        }
+        return out;
+    }
+
     /** The dialog's recorded button rects: commit runs, cancel dismisses. */
     private boolean handleConfirmClick(double x, double y) {
         for (ConfirmButton b : confirmButtons) {
@@ -2549,6 +2610,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 confirmEstimate = null;
                 confirmEstimateFailed = false;
                 confirmButtons.clear();
+                confirmBodyScroll = 0;
             } else {
                 closeConfirmDialog();
             }
@@ -2608,7 +2670,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // Running row: one progress sample → the labeled "measuring"
         // state before a second sample can derive a rate (§32.12).
         board.onAccepted(9001L, "delta.ui.verb.fill", 250_000L);
-        board.onProgress(9001L, 90_000L, 250_000L);
+        board.onProgress(9001L, 90_000L, 250_000L, JobPhase.APPLYING);
         // Paused row: §31.14's first-class pause, ack-driven.
         board.onAccepted(9002L, "delta.ui.verb.replace", 80_000L);
         board.onJobControl(9002L, true);
@@ -2622,7 +2684,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         DeltaFeedbackQueue.offer(mc.player.getUUID(),
                 new DeltaFeedback.OpAccepted(9004L, 500_000L));
         DeltaFeedbackQueue.offer(mc.player.getUUID(),
-                new DeltaFeedback.OpProgress(9004L, 250_000L, 500_000L));
+                new DeltaFeedback.OpProgress(9004L, 250_000L, 500_000L,
+                        JobPhase.APPLYING));
         // The Jobs floater (§32.7 route) — only if no panel hosts it.
         boolean hosted = false;
         for (FloatingWindow floater : session.floaters()) {
@@ -2644,6 +2707,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         confirmEstimate = new DeltaFeedback.EditEstimate(-1L, 12_480_000L, 3_072,
                 12, 3, 1_048_576L, 24_000L, List.of());
         confirmEstimateFailed = false;
+        confirmBodyScroll = 0;
+        confirmBodyMaxScroll = 0;
         // The command palette overlay (#163 UI3b): topmost modal over
         // the UI4 surfaces, searched — the shell lane proves the
         // composition (the confirm dialog draws beneath it). The query
@@ -3093,6 +3158,16 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (settingsOpen) {
             settingsScroll = clamp(settingsScroll + (int) -scrollY, 0,
                     Math.max(0, SETTINGS_ROWS - settingsVisible));
+            return true;
+        }
+        // The confirm dialog's body pans under its own modal (#170 UI4
+        // follow-up, #168 measurement): at 2× metrics the wrapped
+        // estimate lines outgrow the capped height — one notch = one
+        // body row, clamped to the previous frame's measured overflow
+        // (the modals' shape above).
+        if (pendingConfirm != null) {
+            confirmBodyScroll = clamp(confirmBodyScroll + (int) -scrollY, 0,
+                    confirmBodyMaxScroll);
             return true;
         }
         // #165 (§32.8 :4347 "scroll adjusts when a modifier is held"):
@@ -3674,6 +3749,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         confirmEstimate = null;
         confirmEstimateFailed = false;
         confirmButtons.clear();
+        confirmBodyScroll = 0;
+        confirmBodyMaxScroll = 0;
     }
 
     /** §31.14: dismiss — Escape or the Cancel button. */
@@ -3682,6 +3759,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         confirmEstimate = null;
         confirmEstimateFailed = false;
         confirmButtons.clear();
+        confirmBodyScroll = 0;
+        confirmBodyMaxScroll = 0;
         setStatus("delta.ui.status.confirm_cancelled");
     }
 
@@ -3707,6 +3786,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private DeltaFeedback.EditEstimate confirmEstimate;
     private boolean confirmEstimateFailed;
     private final List<ConfirmButton> confirmButtons = new ArrayList<>();
+    /** The confirm dialog's body scroll: whole rows, one per wheel notch (#170). */
+    private int confirmBodyScroll;
+    /** The previous frame's measured body overflow in rows (the clamp source, L74 shape). */
+    private int confirmBodyMaxScroll;
     /** The progress chip's rect (recorded at draw; click = Jobs floater). */
     private int[] chipRect;
 

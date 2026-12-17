@@ -813,6 +813,15 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 }
             }
         }
+        // #170 UI4 (§31.14): the live row's phase rides the stats line as
+        // the LOWEST-priority segment — it drops first when the column is
+        // tight, and the clip never covers the buttons (hit-target honesty).
+        if (row.phaseKey() != null) {
+            String phasePart = " · " + trans(row.phaseKey());
+            if (textWidth(stats + phasePart) <= textW) {
+                stats = stats + phasePart;
+            }
+        }
         drawText(gui, stats, x, y + lineH, c.textSecondary());
         return y + rowH;
     }

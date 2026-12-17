@@ -10,6 +10,7 @@ import com.aomarai.delta.core.PatchHash;
 import com.aomarai.delta.core.PlacementMode;
 import com.aomarai.delta.core.SectionDelta;
 import com.aomarai.delta.network.DeltaProtocol;
+import com.aomarai.delta.network.JobPhase;
 import com.aomarai.delta.network.S2COpCompleted;
 import com.aomarai.delta.network.S2CProgress;
 import java.util.ArrayList;
@@ -149,6 +150,12 @@ public final class OpJob {
     private final BlockDescriptor[] descriptors;
     /** Packed key of the column this job is parked on; {@link #NO_PARK_KEY} when not (#69). */
     private long parkedColumnKey = NO_PARK_KEY;
+    /**
+     * The §31.14 phase the job reports on progress ticks (#170 UI4): a
+     * queued job opens WAITING_FOR_CHUNKS — its first unit parks on the
+     * column load before any block is applied.
+     */
+    private JobPhase currentPhase = JobPhase.WAITING_FOR_CHUNKS;
     /**
      * The editor tool key (§19.5) this job exercises, or null for undo
      * jobs (#144): permission re-validation resolves the job's tool gate
@@ -388,13 +395,16 @@ public final class OpJob {
                     // park consumes no budget — the deadline-yield shape
                     // above, minus the deadline. tickChanges may hold
                     // entries from sections applied earlier this tick.
+                    currentPhase = JobPhase.WAITING_FOR_CHUNKS; // §31.14 (#170)
                     flush(tickChanges);
                     sendProgressIfDue(false);
                     return false;
                 }
+                currentPhase = JobPhase.APPLYING; // §31.14 (#170)
                 applyUnit(unit, states, tickChanges); // counts its own writes
                 cursor++;
             }
+            currentPhase = JobPhase.FINALIZING; // §31.14 (#170): terminal tail
             flush(tickChanges);
             sendProgressIfDue(true); // final counts before completion
             finished = true; // terminal: mark done before replying so a
@@ -918,7 +928,7 @@ public final class OpJob {
             return;
         }
         reply.accept(new S2CProgress(DeltaProtocol.PROTOCOL_VERSION, requestId,
-                blocksDone, blocksTotal));
+                blocksDone, blocksTotal, currentPhase));
         lastReported = blocksDone;
         lastProgressNanos = now;
     }

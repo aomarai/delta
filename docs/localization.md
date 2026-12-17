@@ -10,7 +10,7 @@ translation contribution process.
 ## Current state
 
 - One shipped locale: `client/src/main/resources/assets/delta/lang/en_us.json`
-  (411 keys as of #169; flat JSON, no nesting).
+  (414 keys as of #170; flat JSON, no nesting).
 - All player-facing text resolves through MC's `Language` — exact key
   lookup plus argument substitution. §22.7 mandates keys-only; the only
   key *composition* in the repo is `OpFeedbackKeys` (below), which derives
@@ -21,14 +21,14 @@ translation contribution process.
 ## Key conventions
 
 Every key is namespaced `delta.` with lowercase snake_case segments.
-Categories and counts as of #169:
+Categories and counts as of #170:
 
 | Prefix | Keys | Purpose |
 | --- | --- | --- |
 | `delta.ui.help.*` | 59 | help mode, cheat sheet (#167) |
 | `delta.ui.menu.*` | 46 | menus |
 | `delta.ui.status.*` | 40 | status bar |
-| `delta.ui.panels.*` | 36 | tool panels |
+| `delta.ui.panels.*` | 39 | tool panels |
 | `delta.ui.keybind.*` / `delta.ui.keybinds.*` | 27 / 9 | keybind editor (#162) |
 | `delta.ui.settings.*` | 23 | settings |
 | `delta.ui.hint.*` | 16 | first-use hints (#166) |

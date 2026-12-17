@@ -132,8 +132,12 @@ class PayloadCodecTest {
 
     @Test
     void progressRoundTrips() {
-        S2CProgress progress = new S2CProgress(1, 42L, 128L, 512L);
-        assertEquals(progress, roundTrip(S2CProgress.CODEC, progress));
+        // #170 UI4 (protocol v7, §31.14): the phase rides as the JobPhase
+        // ordinal — every enum value must survive the round trip.
+        for (JobPhase phase : JobPhase.values()) {
+            S2CProgress progress = new S2CProgress(1, 42L, 128L, 512L, phase);
+            assertEquals(progress, roundTrip(S2CProgress.CODEC, progress));
+        }
     }
 
     @Test
