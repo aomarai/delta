@@ -86,6 +86,20 @@ public final class OnboardingModel {
         return true;
     }
 
+    /**
+     * Replay from Help (§32.9's help panel "interactive tour", #167):
+     * allowed EVEN after the overlay ran once — {@link #open()} is the
+     * first-launch gate, replay() is the user asking for the tour
+     * again. Skipping/finishing the replay keeps overlayDone true.
+     */
+    public boolean replay() {
+        if (stepIndex >= 0) {
+            return false;
+        }
+        stepIndex = 0;
+        return true;
+    }
+
     public boolean isOpen() {
         return stepIndex >= 0;
     }

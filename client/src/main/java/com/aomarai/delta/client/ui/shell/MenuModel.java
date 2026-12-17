@@ -109,7 +109,6 @@ public final class MenuModel {
 
     /** The reason key for rows whose feature has not landed yet. */
     public static final String UNAVAILABLE_UI2 = "delta.ui.menu.unavailable_ui2";
-    public static final String UNAVAILABLE_UI3 = "delta.ui.menu.unavailable_ui3";
     /** Indicator rows (selection modes): the modifier is held, not clicked. */
     public static final String HOLD_MODIFIER = "delta.ui.menu.hold_modifier";
     /** The separator row's label key (rendered as a hairline, never clicked). */
@@ -120,8 +119,6 @@ public final class MenuModel {
     /** Operations rows: fill/replace/move landed with UI2 (#151); the
      * ruler has no tool in any milestone yet (§151 scope names it out). */
     private static final Set<String> DEFERRED_UI2 = Set.of("ui.op.ruler");
-    /** Cheat sheet: UI5b (#167). The keybind editor landed with UI3a (#162). */
-    private static final Set<String> DEFERRED_UI3 = Set.of("ui.cheat_sheet");
 
     private MenuModel() {}
 
@@ -191,8 +188,17 @@ public final class MenuModel {
                 new Section(null, List.of(
                         row("delta.ui.menu.about", "ui.about", facts),
                         row("delta.ui.menu.keybinds", "ui.keybinds", facts),
-                        row("delta.ui.menu.cheat_sheet", "ui.cheat_sheet",
-                                facts))))));
+                        // #167 UI5b (§32.9's help panel): the help-mode
+                        // toggle (shortcut = the live F1 bind), the tour
+                        // replay, the tip list, the cheat sheet (now
+                        // landed — UI5b lifts UI3a's deferral) and the
+                        // docs link.
+                        row("delta.ui.menu.help_mode", DefaultKeybinds.HELP_MODE,
+                                DefaultKeybinds.HELP_MODE, facts),
+                        row("delta.ui.menu.tour", "ui.tour", facts),
+                        row("delta.ui.menu.tips", "ui.tips", facts),
+                        row("delta.ui.menu.cheat_sheet", "ui.cheat_sheet", facts),
+                        row("delta.ui.menu.docs", "ui.docs", facts))))));
         return List.copyOf(menus);
     }
 
@@ -233,9 +239,6 @@ public final class MenuModel {
         }
         if (DEFERRED_UI2.contains(actionId)) {
             return new Item(labelKey, shortcut, actionId, false, UNAVAILABLE_UI2);
-        }
-        if (DEFERRED_UI3.contains(actionId)) {
-            return new Item(labelKey, shortcut, actionId, false, UNAVAILABLE_UI3);
         }
         return new Item(labelKey, shortcut, actionId, true, null);
     }

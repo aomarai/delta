@@ -62,11 +62,28 @@ class MenuModelTest {
         MenuModel.Item keybinds = MenuModel.find(menus, "ui.keybinds").orElseThrow();
         assertTrue(keybinds.enabled());
         assertNull(keybinds.disabledReasonKey());
-        // The cheat sheet is UI5b (#167) — still deferred.
+        // #167 UI5b: the cheat sheet landed — the row is actionable.
         MenuModel.Item cheatSheet =
                 MenuModel.find(menus, "ui.cheat_sheet").orElseThrow();
-        assertFalse(cheatSheet.enabled());
-        assertEquals(MenuModel.UNAVAILABLE_UI3, cheatSheet.disabledReasonKey());
+        assertTrue(cheatSheet.enabled());
+        assertNull(cheatSheet.disabledReasonKey());
+    }
+
+    @Test
+    void helpMenuRowsLandedWithUI5b() {
+        // #167 UI5b (§32.9's help panel): the help-mode toggle, tour,
+        // tips, cheat sheet and docs rows are all actionable, and the
+        // help-mode row shows its live bind as the shortcut token.
+        List<MenuModel.Menu> menus = MenuModel.standardMenus(MenuModel.ShellFacts.none());
+        for (String action : List.of(DefaultKeybinds.HELP_MODE, "ui.tour",
+                "ui.tips", "ui.cheat_sheet", "ui.docs")) {
+            MenuModel.Item item = MenuModel.find(menus, action).orElseThrow();
+            assertTrue(item.enabled(), item.toString());
+            assertNull(item.disabledReasonKey());
+        }
+        assertEquals(DefaultKeybinds.HELP_MODE,
+                MenuModel.find(menus, DefaultKeybinds.HELP_MODE).orElseThrow()
+                        .shortcut());
     }
 
     @Test

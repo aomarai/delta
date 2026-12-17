@@ -1,4 +1,4 @@
-# UI shell, P0 tools, job lifecycle, keybind editor, command palette, quick menu, builder surface and onboarding (#149, #151, #152, #162, #163, #164, #165, #166)
+# UI shell, P0 tools, job lifecycle, keybind editor, command palette, quick menu, builder surface, onboarding and help mode (#149, #151, #152, #162, #163, #164, #165, #166, #167)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
@@ -21,7 +21,8 @@ Layers, one package boundary each:
   game bootstrap (the repo's no-bootstrap convention). Config + codecs
   (`ShellConfig`, `ShellConfigCodec`, `KeybindCodec`), the keybind table
   (`DefaultKeybinds`, `KeybindConflicts`), tool catalog (`ShellTools`),
-  layout presets (`LayoutPresets`), menu model (`MenuModel`), hint bar
+  layout presets (`LayoutPresets`), menu model (`MenuModel`), help
+  composition (`HelpModel`, `HelpDescriptions`), hint bar
   (`HintBar`), Escape cascade (`EscapeCascade`), focus order (`FocusOrder`),
   dock drag surgery (`DockDragController`), live state (`ShellSession`),
   persistence (`ShellStore`, `FloatingWindow`, `EditorMode`).
@@ -82,6 +83,7 @@ classpath; `Ctrl` means `MOD_CONTROL_OR_COMMAND`, i.e. Cmd on macOS):
 | `ui.confirm` | Enter | status — the large-edit confirmation is threshold-gated on the commit paths (#152), Enter itself stays a status |
 | `ui.palette` | Ctrl/Cmd+K | real — opens the command palette (#163 UI3b) |
 | `ui.quick_menu` | Left Alt | real — hold-to-open quick menu; toggle alternative in settings (#164 UI3c) |
+| `ui.help_mode` | F1 | real — toggles help mode: hover any control for a plain-language description (#167 UI5b); vanilla binds no F-keys |
 | builder toggle (global bind, not a router action) | V | real — production `KeyMapping` (`BuilderKeybinds`), remappable in vanilla controls; world-side consume in `BuilderTick`, in-surface consume in the screen's keyPressed (#165 UI3d). Delta-table integration (editor row + overrides storage) is a follow-up — the router only runs inside a screen and the toggle must work from the world |
 
 Every bind is real infrastructure from day one: registered in the router,
@@ -95,7 +97,7 @@ gestures" rule: a routed key always answers visibly.
 The Help → Keybinds menu row and the settings modal's "Keybinds…" row
 (§32.3 "a keybind editor (Help and Settings)") open a modal over the
 shell, backed by the pure `KeybindEditorModel` (zero MC imports,
-unit-tested): the searchable 19-action table (search matches action id
+unit-tested): the searchable 20-action table (search matches action id
 and label key, case-insensitive), press-to-capture, per-key reset,
 reset-all and import/export. Entry rebuilds nothing — the screen
 harvests the vanilla `KeyMapping` codes once (the same conservative
@@ -328,6 +330,43 @@ over all modals.
   persisting (`closeOnboardingForCapture`) — the config dir survives
   local lane runs, so the seeds must stay authoritative.
 
+### Help mode (#167 UI5b, §32.9 item 4)
+
+The help panel — §32.9's "the UI teaches itself" surface — and the
+hover-explanation mode:
+
+- **Help mode (F1)**: the `ui.help_mode` keybind action (bare F1 —
+  vanilla binds no F-keys) toggles `config.helpMode` (additive,
+  persisted): while ON, hovering ANY control shows a plain-language
+  description from ONE table (`HelpDescriptions`, pure, unit-tested:
+  every enabled menu row, every rail tool — reusing its EXISTING
+  `.desc` key, every dock panel, the chip(s), the overlay/confirm
+  buttons and the rail toggle) through ONE render path
+  (`drawHelpTooltip`). The rail tool rows and builder strip slots
+  keep their richer pre-existing hover tooltips (#149/#165 — name +
+  shortcut + description / label + denial reason); the generic path
+  never double-tooltips them. Help mode OFF is zero visual change.
+- **Cheat sheet**: the Help menu row (un-deferred from UI3a — the
+  `DEFERRED_UI3` set, its reason constant and lang key are gone)
+  opens a read-only modal: `HelpModel.cheatSheet(labelOf,
+  shortcutDisplay)` composes EVERY action's label + current bind
+  from the live table, so overrides and rebinds show automatically.
+  ONE modal, TWO views: the same machinery renders the **tip list**
+  (`HelpModel.tips()` — curated lang keys, three categories, every
+  tip grounded in a shipped behaviour). Height-driven window (#172
+  lesson): rows fit what is left, the wheel pans, ANY press or
+  Escape closes.
+- **Tour replay**: `OnboardingModel.replay()` bypasses the
+  `overlayDone` gate of `open()` — the Help menu row replays the
+  first-launch tour without touching persisted state.
+- **Docs link**: the Help menu row opens the repo docs tree
+  (`HelpModel.DOCS_URL`) via `Desktop.browse`; with no browser path
+  the status names the URL (§32.12 "never silence").
+- Capture lane: `DELTA_DEV_UI_HELP=1` → `snapshot-ui-help.png` (the
+  cheat-sheet modal seeded open — the live bind column proves the F1
+  rendering; the hover tooltip needs a cursor the lane does not have,
+  so its table is proven by the pure audit instead).
+
 ## P0 tools (§32.6, §32.7)
 
 **Selection** — click-click or drag (§32.6 dual mode): the first
@@ -498,7 +537,8 @@ Per-player file: `<configDir>/delta/ui/<sanitized-player>-shell.json`
   "settings": {
     "reduceMotion": false, "textScalePct": 100, "railExpanded": true,
     "hintPinned": false, "hudVisible": true, "mouseSwapButtons": false,
-    "quickMenuMode": "hold", "builderAutoCreative": false
+    "quickMenuMode": "hold", "builderAutoCreative": false,
+    "helpMode": false
   },
   "preset": "build",
   "dock": { "...": "DockLayoutCodec document, or null for an empty dock" },
@@ -519,10 +559,11 @@ Rules:
 - Caps: `textScalePct` clamped 75–200 (§32.13); theme validated against
   the bundled theme list on entry (a broken bundle falls back, logged).
 - **Additive settings fields** (#162 `mouseSwapButtons`, #164
-  `quickMenuMode`, #165 `builderAutoCreative`, #166 `onboarding`):
-  parsed leniently — absent OR wrong-typed reads as the default
-  (`false` / `"hold"` / `false` / `OnboardingState.fresh()`, with
-  non-string `seenHints` entries skipped) — so a pre-#162 v1
+  `quickMenuMode`, #165 `builderAutoCreative`, #166 `onboarding`,
+  #167 `helpMode`): parsed leniently — absent OR wrong-typed reads
+  as the default (`false` / `"hold"` / `false` / `OnboardingState.fresh()`
+  / `false`, with non-string `seenHints` entries skipped) — so a
+  pre-#162 v1
   document loads with no migration and the version stays 1. An
   unknown `quickMenuMode` VALUE is rejected into the fallback path
   like an unknown preset.
@@ -710,5 +751,18 @@ belongs to it — world building resumes on exit.
   step: ring on the real rail, the dimmed shell legible underneath,
   Skip/Back/Next card); spike sha unchanged; the shell lane proof
   stays `UI SHELL OK`.
+- UI5b (#167): `HelpModel` (cheat sheet over the live table in
+  order, overrides reflected through `effective`, row validation,
+  curated tip list, docs URL) (+6), `HelpDescriptions` (the audit:
+  every enabled menu row / tool / panel / modal control has a key,
+  unknown ids null) (+5), the tour `replay()` gate (+3), the
+  un-deferred cheat-sheet row + the five new Help rows (+1) and the
+  additive `helpMode` codec legs (+1: non-default round trip +
+  legacy-doc leniency) — client 510, total 947, 0 failures.
+  Capture-verified via the new `DELTA_DEV_UI_HELP=1` lane (the
+  cheat-sheet modal seeded open: height-driven window fits the
+  visible rows, title + label/bind columns compose, the live bind
+  column renders the F1 help-mode row); spike sha byte-identical;
+  the shell lane proof stays `UI SHELL OK`.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

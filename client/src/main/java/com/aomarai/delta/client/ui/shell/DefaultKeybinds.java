@@ -39,6 +39,8 @@ public final class DefaultKeybinds {
     public static final int KEY_DELETE = 261;
     public static final int KEY_LEFT_ALT = 342;
     public static final int KEY_RIGHT_SHIFT = 344;
+    /** GLFW F1 — the help-mode key (#167); vanilla binds no F-keys. */
+    public static final int KEY_F1 = 290;
 
     /** Action ids, registration order. */
     public static final String TOGGLE_EDITOR = "ui.toggle_editor";
@@ -60,6 +62,8 @@ public final class DefaultKeybinds {
     public static final String TOOL_BRUSH = "ui.tool.brush";
     public static final String TOOL_REPLACE = "ui.tool.replace";
     public static final String TOOL_MOVE = "ui.tool.move";
+    /** Help mode (#167 UI5b): hover explanations for every control. */
+    public static final String HELP_MODE = "ui.help_mode";
 
     private static final Map<String, Keybind> TABLE = build();
 
@@ -86,6 +90,10 @@ public final class DefaultKeybinds {
         // modifiers — the hold gesture IS the key, and §32.13 :4587-4588
         // bars chords that cannot be remapped.
         m.put(QUICK_MENU, new Keybind(QUICK_MENU, KEY_LEFT_ALT, Keybind.MOD_NONE_NAME));
+        // #167 UI5b: help mode — bare F1 (§32.9 item 4 "help mode
+        // explains every control in plain language"). Vanilla binds no
+        // F-keys, so the conflict scan stays clean.
+        m.put(HELP_MODE, new Keybind(HELP_MODE, KEY_F1, Keybind.MOD_NONE_NAME));
         m.put(TOOL_SELECT, new Keybind(TOOL_SELECT, KEY_S, Keybind.MOD_NONE_NAME));
         m.put(TOOL_FILL, new Keybind(TOOL_FILL, KEY_F, Keybind.MOD_NONE_NAME));
         m.put(TOOL_BRUSH, new Keybind(TOOL_BRUSH, KEY_B, Keybind.MOD_NONE_NAME));

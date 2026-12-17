@@ -131,6 +131,12 @@ public final class ClientSnapshotHarness {
     /** Stable output name for the onboarding capture. */
     static final String ONBOARDING_SNAPSHOT_NAME = "snapshot-ui-onboarding.png";
 
+    /** UI help gate (#167): "1" captures the cheat-sheet modal. */
+    static final String UI_HELP_ENV = "DELTA_DEV_UI_HELP";
+
+    /** Stable output name for the help capture. */
+    static final String HELP_SNAPSHOT_NAME = "snapshot-ui-help.png";
+
     private static final Logger LOGGER = LoggerFactory.getLogger("delta.client.smoke");
 
     private static final String worldId = gate();
@@ -156,6 +162,9 @@ public final class ClientSnapshotHarness {
     /** UI onboarding mode (#166): read once — the gate is fixed for the session. */
     private static final boolean UI_ONBOARDING = "1".equals(System.getenv(UI_ONBOARDING_ENV));
 
+    /** UI help mode (#167): read once — the gate is fixed for the session. */
+    private static final boolean UI_HELP = "1".equals(System.getenv(UI_HELP_ENV));
+
     static {
         if (ENABLED) {
             // Class init fires at bus registration (mod construction), so
@@ -180,15 +189,19 @@ public final class ClientSnapshotHarness {
             if (UI_ONBOARDING) {
                 LOGGER.info("Delta client smoke: UI onboarding mode on (first-launch overlay seeded open after settle)");
             }
+            if (UI_HELP) {
+                LOGGER.info("Delta client smoke: UI help mode on (cheat-sheet modal seeded open after settle)");
+            }
         } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                || UI_ONBOARDING) {
+                || UI_ONBOARDING || UI_HELP) {
             LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — capture ignored",
                     UI_SPIKE ? UI_SPIKE_ENV
                             : UI_SHELL ? UI_SHELL_ENV
                                     : UI_KEYBINDS ? UI_KEYBINDS_ENV
                                             : UI_QUICKMENU ? UI_QUICKMENU_ENV
                                                     : UI_BUILDER ? UI_BUILDER_ENV
-                                                            : UI_ONBOARDING_ENV,
+                                                            : UI_ONBOARDING ? UI_ONBOARDING_ENV
+                                                                    : UI_HELP_ENV,
                     DEV_ENV);
         }
     }
@@ -319,7 +332,7 @@ public final class ClientSnapshotHarness {
                         LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
                                 SPIKE_WARM_TICKS);
                     } else if (UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                            || UI_ONBOARDING) {
+                            || UI_ONBOARDING || UI_HELP) {
                         shellScreen = new EditorShellScreen();
                         mc.getToastManager().clear();
                         mc.setScreen(shellScreen);
@@ -335,7 +348,7 @@ public final class ClientSnapshotHarness {
                 // The screen renders every frame here: font atlases load
                 // and profiler frames accumulate before the shot.
                 if ((UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                        || UI_ONBOARDING)
+                        || UI_ONBOARDING || UI_HELP)
                         && ticks == 20 && shellScreen != null) {
                     // #152 UI4 / #162 UI3a / #164 UI3c / #165 UI3d / #166 UI5a:
                     // seed the capture state through the screen's dev hook —
@@ -361,6 +374,8 @@ public final class ClientSnapshotHarness {
                         shellScreen.seedBuilderCaptureState();
                     } else if (UI_ONBOARDING) {
                         shellScreen.seedOnboardingCaptureState();
+                    } else if (UI_HELP) {
+                        shellScreen.seedHelpCaptureState();
                     } else {
                         shellScreen.seedUi4CaptureState();
                     }
@@ -495,7 +510,8 @@ public final class ClientSnapshotHarness {
                     : UI_QUICKMENU ? QM_SNAPSHOT_NAME
                             : UI_BUILDER ? BUILDER_SNAPSHOT_NAME
                                     : UI_ONBOARDING ? ONBOARDING_SNAPSHOT_NAME
-                                            : UI_KEYBINDS ? KB_SNAPSHOT_NAME
+                                            : UI_HELP ? HELP_SNAPSHOT_NAME
+                                                    : UI_KEYBINDS ? KB_SNAPSHOT_NAME
                                                     : UI_SHELL ? SHELL_SNAPSHOT_NAME
                                                             : SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
@@ -549,6 +565,16 @@ public final class ClientSnapshotHarness {
                 // the dev hook — same contract as the shell lane (the
                 // profiler token is the payload for the §32.19 budget).
                 LOGGER.info("Delta client smoke: UI ONBOARDING OK world={} profiler={} "
+                                + "snapshot={} bytes={} image={}x{}",
+                        worldId,
+                        shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
+                        out.getAbsolutePath(), out.length(),
+                        img.getWidth(), img.getHeight());
+            } else if (UI_HELP) {
+                // #167 UI5b: the cheat-sheet modal, seeded open through
+                // the dev hook — same contract as the shell lane (the
+                // profiler token is the payload for the §32.19 budget).
+                LOGGER.info("Delta client smoke: UI HELP OK world={} profiler={} "
                                 + "snapshot={} bytes={} image={}x{}",
                         worldId,
                         shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
