@@ -40,7 +40,8 @@ public final class OpFeedbackHandler {
                     accepted.requestId(), accepted.estimatedCostBlocks()));
         } else if (payload instanceof S2CProgress progress) {
             DeltaFeedbackQueue.offer(player, new DeltaFeedback.OpProgress(
-                    progress.requestId(), progress.blocksDone(), progress.blocksTotal()));
+                    progress.requestId(), progress.blocksDone(), progress.blocksTotal(),
+                    progress.phase()));
         } else if (payload instanceof S2COpCompleted completed) {
             DeltaFeedbackQueue.offer(player, new DeltaFeedback.OpCompleted(
                     completed.requestId(), completed.blocksChanged(),

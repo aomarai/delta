@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aomarai.delta.network.DeltaFeedback;
 import com.aomarai.delta.network.DeltaFeedbackQueue;
+import com.aomarai.delta.network.JobPhase;
 import com.aomarai.delta.network.OpFeedbackKeys;
 import java.util.List;
 import java.util.UUID;
@@ -74,7 +75,8 @@ class FeedbackFeedTest {
         assertEquals("delta.ui.status.op_accepted", feed.status().key());
         assertEquals(List.of("delta.ui.op.fill", 100L), feed.status().args());
 
-        DeltaFeedbackQueue.offer(player, new DeltaFeedback.OpProgress(7, 40, 100));
+        DeltaFeedbackQueue.offer(player,
+                new DeltaFeedback.OpProgress(7, 40, 100, JobPhase.APPLYING));
         feed.drain(player);
         assertEquals(40L, feed.progress().orElseThrow().blocksDone());
 

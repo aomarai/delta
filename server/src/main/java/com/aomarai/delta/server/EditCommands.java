@@ -1304,7 +1304,8 @@ public final class EditCommands {
                     DeltaMessages.number(player, progress.blocksDone()),
                     DeltaMessages.number(player, progress.blocksTotal())), false);
             offerFeedback(source, new DeltaFeedback.OpProgress(
-                    progress.requestId(), progress.blocksDone(), progress.blocksTotal()));
+                    progress.requestId(), progress.blocksDone(), progress.blocksTotal(),
+                    progress.phase()));
         } else if (reply instanceof S2COpCompleted completed) {
             source.sendSuccess(() -> Component.translatable(keyPrefix + "completed",
                     DeltaMessages.number(player, completed.blocksChanged()),

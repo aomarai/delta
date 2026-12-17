@@ -94,7 +94,7 @@ Already compliant (unchanged):
   operable. The same actions are reachable through the palette /
   quick menu; a panel-body Tab walk is future work, not a silent gap.
 
-## 5. Text scaling (:4582-4583) — PASS as of #168; documented limit (200% modal overflows)
+## 5. Text scaling (:4582-4583) — PASS as of #170 (the #168 200% modal overflow limit is fixed)
 
 > UI text and controls scale from roughly 75 to 200 percent
 > independent of the game's GUI scale, with layouts that reflow
@@ -121,17 +121,25 @@ Already compliant (unchanged):
   `UI SCALE OK` proof line). 75%: everything fits with margin — the
   palette, the dialog and the footer are on-screen and the controlMin
   floor holds. 200%: shell, rail, top bar, palette and chip reflow
-  without clipping; the measurement caught three content overflows in
-  PRE-EXISTING modals — the documented limit, tracked as follow-up,
-  not fixed in this pass: (a) the palette purpose footer carries no
-  width clamp, so at 2× metrics it paints past the palette's right
-  edge and is cut by the screen edge; (b) the tall confirm dialog
-  (6 body lines, content-sized height, top clamped only) reaches
-  ~46 logical px below the screen — its buttons keep their top ~7
-  logical px on-screen and clickable, and Escape closes it; (c) the
-  dialog's longest body line (~354 logical vs 288 available) bleeds
-  ~66 logical px past the dialog's right edge. Keyboard paths are
-  unaffected in all three.
+  without clipping. The #168 measurement caught three content
+  overflows in PRE-EXISTING modals; #170 fixed all three on these
+  same lanes (palette-open capture plus an unobstructed-dialog
+  variant with the seed's palette step disabled), each re-measured:
+  (a) the palette purpose footer now truncates to fit (`TextFit`) —
+  measured trailing ellipsis INSIDE the palette, whose right border
+  is an unbroken 474-px run where #168 measured 384 px broken by
+  footer ink; (b) the confirm dialog is height-capped to the
+  available band and its body pans whole-row on the wheel under its
+  own modal branch — measured bottom border at y 774-776 physical
+  = 258.7 logical on a 266-logical screen, where #168 measured the
+  bottom ~46 logical px below the screen with the buttons clipped
+  to their top ~7 px; (c) the dialog body wraps at the scaled
+  budget — the raw MC-splitter budget is the scaled `maxTextW ÷
+  uiScale` — and measured body ink ends at x 776 physical inside
+  the unbroken x 1116-1118 right border, where #168 measured the
+  longest line (~354 logical vs 288 available) bleeding ~66 logical
+  px past the edge to x 1268. Keyboard paths are unaffected in all
+  three.
 - Unit tests: `UiScaleTest` — identity at 100%, doubling at 200%,
   75% shrink with the controlMin floor holding at 24, out-of-window
   clamping.
@@ -223,4 +231,11 @@ Already compliant (unchanged):
   design — hit-target heights).
 - Gates (spotless, boundary) green; CI runs on the PR.
 - The 200% lane's pixel measurement caught three pre-existing-modal
-  overflows (§5) — recorded as follow-up, not fixed in this pass.
+  overflows (§5) — recorded as follow-up in #168, FIXED and
+  re-measured in #170: dialog bottom border y 774-776 physical
+  (258.7 logical ≤ the 266-logical screen; was ~46 logical below
+  with buttons clipped), dialog right border an unbroken 609-px run
+  with body ink ending at x 776 (was ink crossing to x 1268),
+  palette footer truncated inside the palette (right-border run 474
+  vs 384 broken). The 100% shell lane re-ran pixel-identical to its
+  pre-#170 capture (max per-pixel diff ≤ 15/765 — font AA noise).

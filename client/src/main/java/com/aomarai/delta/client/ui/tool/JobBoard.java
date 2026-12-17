@@ -1,6 +1,7 @@
 package com.aomarai.delta.client.ui.tool;
 
 import com.aomarai.delta.core.ErrorCode;
+import com.aomarai.delta.network.JobPhase;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,9 +49,11 @@ public final class JobBoard {
      * One tracked job. {@code rateBlocksPerSecond} stays 0 until two
      * progress samples exist; {@code etaMillis} projects the remainder
      * through that rate ({@link #ETA_UNKNOWN} without a rate).
+     * {@code phase} is the server-reported §31.14 stage (#170): a row
+     * opens WAITING_FOR_CHUNKS and each progress tick replaces it.
      */
     public record Row(long requestId, String labelKey, long estimatedCostBlocks,
-            long blocksDone, long blocksTotal, State state,
+            long blocksDone, long blocksTotal, State state, JobPhase phase,
             double rateBlocksPerSecond, long etaMillis) {}
 
     /** Submission-ordered rows; the LinkedHashMap keeps FIFO. */
@@ -97,16 +100,21 @@ public final class JobBoard {
         if (rows.containsKey(requestId)) {
             return;
         }
+        // A queued job opens WAITING_FOR_CHUNKS: its first unit parks on
+        // the column load before any block is applied (§31.14, #170).
         put(requestId, new Row(requestId, labelKey, estimatedCostBlocks, 0L,
-                estimatedCostBlocks, State.RUNNING, 0.0, ETA_UNKNOWN));
+                estimatedCostBlocks, State.RUNNING, JobPhase.WAITING_FOR_CHUNKS,
+                0.0, ETA_UNKNOWN));
     }
 
     /**
      * A progress sample: counts always apply to live rows; the rate and
      * ETA derive from two consecutive samples through the clock (the
-     * §26.4 measured-throughput shape, per job).
+     * §26.4 measured-throughput shape, per job). {@code phase} replaces
+     * the row's stage with the server-reported one (§31.14, #170).
      */
-    public void onProgress(long requestId, long blocksDone, long blocksTotal) {
+    public void onProgress(long requestId, long blocksDone, long blocksTotal,
+            JobPhase phase) {
         Row row = rows.get(requestId);
         if (row == null) {
             return;
@@ -136,7 +144,7 @@ public final class JobBoard {
         sample[1] = blocksDone;
         sample[2] = 1L;
         put(requestId, new Row(row.requestId(), row.labelKey(), row.estimatedCostBlocks(),
-                blocksDone, blocksTotal, state, rate, eta));
+                blocksDone, blocksTotal, state, phase, rate, eta));
     }
 
     /**
@@ -221,8 +229,8 @@ public final class JobBoard {
 
     private static Row withState(Row row, State state) {
         return new Row(row.requestId(), row.labelKey(), row.estimatedCostBlocks(),
-                row.blocksDone(), row.blocksTotal(), state, row.rateBlocksPerSecond(),
-                row.etaMillis());
+                row.blocksDone(), row.blocksTotal(), state, row.phase(),
+                row.rateBlocksPerSecond(), row.etaMillis());
     }
 
     private static boolean isTerminal(State state) {

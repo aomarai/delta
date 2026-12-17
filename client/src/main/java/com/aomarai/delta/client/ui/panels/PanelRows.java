@@ -138,6 +138,7 @@ public final class PanelRows {
     public static final String KEY_JOBS_MEASURING = "delta.ui.panels.jobs.measuring";
     /** State-key prefix: the row state's enum name lowercased. */
     public static final String KEY_JOB_STATE = "delta.ui.panels.jobs.state.";
+    public static final String KEY_JOB_PHASE = "delta.ui.panels.jobs.phase.";
     /** "Pause" — a live row's pause button. */
     public static final String KEY_JOBS_PAUSE = "delta.ui.panels.jobs.pause";
     /** "Resume" — a paused row's resume button (§31.14). */
@@ -199,12 +200,15 @@ public final class PanelRows {
     /**
      * One Jobs panel row (§32.7): the job's label key, its state's lang
      * key, the raw counts and the measured rate/ETA — the draw layer
-     * formats and composes. {@code live} rows carry the control buttons
+     * formats and composes. {@code phaseKey} is the live row's §31.14
+     * stage key (#170); terminal rows carry null — a finished job has no
+     * current phase. {@code live} rows carry the control buttons
      * (pause/resume unless {@code cancelling}, plus cancel).
      */
     public record JobRow(long requestId, String labelKey, String stateKey,
-            long blocksDone, long blocksTotal, double rateBlocksPerSecond,
-            long etaMillis, boolean live, boolean resumable, boolean cancelling) {
+            String phaseKey, long blocksDone, long blocksTotal,
+            double rateBlocksPerSecond, long etaMillis, boolean live,
+            boolean resumable, boolean cancelling) {
         public JobRow {
             Objects.requireNonNull(labelKey, "labelKey");
             Objects.requireNonNull(stateKey, "stateKey");
@@ -225,6 +229,8 @@ public final class PanelRows {
                     || state == JobBoard.State.CANCELLING;
             rows.add(new JobRow(row.requestId(), row.labelKey(),
                     KEY_JOB_STATE + state.name().toLowerCase(Locale.ROOT),
+                    live ? KEY_JOB_PHASE + row.phase().name().toLowerCase(Locale.ROOT)
+                            : null,
                     row.blocksDone(), row.blocksTotal(), row.rateBlocksPerSecond(),
                     row.etaMillis(), live, state == JobBoard.State.PAUSED,
                     state == JobBoard.State.CANCELLING));

@@ -12,12 +12,16 @@ import net.minecraft.resources.Identifier;
  *
  * @param blocksDone  blocks applied so far
  * @param blocksTotal  blocks the operation is expected to touch
+ * @param phase  the job's observable stage (§31.14, protocol v7 #170):
+ *        what the job is doing when this tick reports — the wire carries
+ *        the {@link JobPhase} ordinal
  */
 public record S2CProgress(
         int protocolVersion,
         long requestId,
         long blocksDone,
-        long blocksTotal) implements CustomPacketPayload {
+        long blocksTotal,
+        JobPhase phase) implements CustomPacketPayload {
 
     public static final Type<S2CProgress> TYPE =
             new Type<>(Identifier.fromNamespaceAndPath(DeltaIds.MODID, "s2c_progress"));
@@ -28,12 +32,16 @@ public record S2CProgress(
                 buf.writeVarLong(msg.requestId());
                 buf.writeVarLong(msg.blocksDone());
                 buf.writeVarLong(msg.blocksTotal());
+                // #170 (protocol v7): the §31.14 phase rides as the
+                // JobPhase ordinal — ordinals are append-only (§6.1).
+                buf.writeVarInt(msg.phase().ordinal());
             },
             buf -> new S2CProgress(
                     buf.readVarInt(),
                     buf.readVarLong(),
                     buf.readVarLong(),
-                    buf.readVarLong()));
+                    buf.readVarLong(),
+                    JobPhase.values()[buf.readVarInt()]));
 
     @Override
     public Type<? extends CustomPacketPayload> type() {

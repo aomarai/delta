@@ -266,7 +266,11 @@ is revised, entries fold into it and are removed here.
   is consumed at the loop top of `OpJob.advance`, `failTerminal` runs, and `releaseTickets()`
   drops only the job's own refcounted shares — the column tickets of a co-located job are
   untouched. An admin player cancelling OTHERS' jobs through a player command remains
-  recorded follow-up (the console covers the admin path today).
+  recorded follow-up (the console covers the admin path today). #170 sharpened the
+  record: the §19.4/§34.8.7 node family has no atom for job administration (EditorNodes
+  carries tool, history, clipboard and bypass atoms only), so a player-facing admin
+  cancel needs a sanctioned permission node (e.g. `editor.jobs.others`) first. The
+  console stays the admin route until such a node lands.
 - **Suggested design text (§21.15):** "Cooperative cancellation ends a job through the same
   release hook as completion and failure. Shared column tickets are refcounted, so a cancelled
   job releases only its own shares."
@@ -356,8 +360,45 @@ is revised, entries fold into it and are removed here.
   "Mode" returns with shape/brush modes (UI3+). The case the skipped field would warn
   about — an op that cannot reach far boxes — already surfaces as a dialog-routed estimate
   rejection (E_UNLOADED; mask evaluation is replace-only).
+- **Implementation update (#170):** the skipped field was RE-RECORDED rather than
+  implemented, for two reasons. (1) Delta never skips: an admitted job's park takes a
+  load ticket per column, so the chunk system loads OR GENERATES the column as the job
+  applies (§21.13, `S2CEditEstimate`'s javadoc) — a literal skipped-counter is always 0,
+  dead surface (CL-9 precedent). (2) The "unloaded vs ungenerated" split is not cheaply
+  measurable at request time: a pruned holder makes an unvisited column
+  indistinguishable from a generated-but-unloaded one without a region-disk scan (I/O
+  on the request path — "measure, do not guess"). The far-box danger already surfaces
+  typed: replace's plan-time E_UNLOADED pre-check and a running job's park timeout
+  (dialog-routed rejection). Revisit trigger: #47 backpressure — when a load budget
+  can actually refuse or skip work, the field becomes real. "Mode" was likewise
+  re-confirmed out of scope: M6-c's placement modes (RAW/SMART/STRICT_EVENTS) are
+  config-only event semantics, not the dialog's user-chosen shape/brush mode; the
+  trigger stays the shape/brush mode catalog milestone.
 - **Implementation:** `drawConfirmDialog` body lines + `delta.ui.confirm.undo` (client,
   #152); `EditEstimateHandler` stat fields (server, #152).
+
+## CL-13 — Progress phases are the three the job loop actually runs; remote job-control acks stay in-JVM (§31.14, §32.7)
+
+- **Design text:** §31.14's progress line lists "current phase (waiting for chunks,
+  applying, lighting, finalizing)"; §32.7's Jobs panel implies the client sees job
+  state changes (pause/resume) promptly.
+- **Gap:** Delta's job loop has no lighting stage — light updates ride vanilla's inline
+  block-change notifications inside the apply step, never a phase of their own. And
+  pause/resume acknowledgement rides `DeltaFeedback.OpJobControl`, an in-JVM queue
+  record with no wire footprint (§6.1): on a dedicated server the remote client's
+  command still pauses the job, but its Jobs panel gets no optimistic ack.
+- **Resolved contract:** the wire phase (`JobPhase`, protocol v7, #170) carries the
+  three observable stages — WAITING_FOR_CHUNKS, APPLYING, FINALIZING — and the
+  design's lighting phase is recorded here rather than sent as dead surface (CL-9
+  precedent). Remote acks stay deferred: they need a C2S job-control channel plus an
+  S2C ack payload (a protocol-shaped change), and the single-client in-JVM bridge
+  covers the documented topology today (UI1/UI2).
+- **Revisit trigger:** a milestone sanctioning the wire work for remote job control
+  (#47 backpressure is the natural home), or a design revision giving Delta jobs a
+  lighting stage of their own.
+- **Implementation:** `JobPhase` / `S2CProgress.phase` (network, v7); `OpJob.currentPhase`
+  transitions in `advance()` (server); `JobBoard.Row.phase` → the Jobs panel stats line
+  (client, #170).
 
 ## Register cross-references
 
@@ -365,8 +406,8 @@ is revised, entries fold into it and are removed here.
   and CL-5; the persistence default stays open.
 - **ADR-14** (undo fingerprints exclude block entity data): adopted by the #59 implementation per
   CL-2.
-- **CL-1, CL-4, CL-6, CL-7, CL-8, CL-9, CL-10, CL-11 and CL-12 deliberately carry no ADR:** they clarify
+- **CL-1, CL-4, CL-6, CL-7, CL-8, CL-9, CL-10, CL-11, CL-12 and CL-13 deliberately carry no ADR:** they clarify
   existing design text (§8.2/§19.5, §4.1/§22.6, §8.2/§8.3, and the §26.4/§21.10, §21.15/§21.13,
-  §20.2/M1, §20.5/§22.7, §19.5/§25.3 and §32.12 milestone scopes respectively) rather than choosing between
+  §20.2/M1, §20.5/§22.7, §19.5/§25.3, §32.12 and §31.14/§32.7 milestone scopes respectively) rather than choosing between
   alternatives — ADRs record *new decisions* per AGENTS.md. If a future milestone revisits any
   of these policies, the revisit gets an ADR.
