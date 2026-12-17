@@ -107,6 +107,19 @@ class PanelRowsTest {
         assertEquals("1.5 MiB", PanelRows.formatBytes(1572864L));
     }
 
+    @Test
+    void formattersStaySaneAtTheExtremes() {
+        // #169 UI5d (§32.14 expansion tolerance): the pure formatters
+        // feed the staged-fit job rows and the confirm dialog — extreme
+        // inputs must produce bounded, sane strings, never throw.
+        assertEquals("9,223,372,036,854,775,807", PanelRows.formatCount(Long.MAX_VALUE));
+        String hours = PanelRows.formatDuration(Long.MAX_VALUE);
+        assertTrue(hours.matches("\\d+ h \\d+ m"), hours);
+        String bytes = PanelRows.formatBytes(Long.MAX_VALUE);
+        assertTrue(bytes.endsWith(" GiB"), bytes);
+        assertTrue(bytes.startsWith("8"), bytes);
+    }
+
     // --- tool_settings row composition per tool id ---
 
     @Test
