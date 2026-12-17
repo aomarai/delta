@@ -72,6 +72,43 @@ class OnboardingModelTest {
     }
 
     @Test
+    void replayReopensAfterDone() {
+        // #167 UI5b (§32.9's help panel "interactive tour"): replay
+        // bypasses the first-launch gate — the done state never blocks
+        // a user-requested tour.
+        OnboardingModel m = OnboardingModel.fresh();
+        m.open();
+        m.skip();
+        assertTrue(m.overlayDone());
+        assertTrue(m.replay(), "replay after done opens the overlay");
+        assertTrue(m.isOpen());
+        assertEquals("editor", m.current().orElseThrow().id());
+    }
+
+    @Test
+    void replayWhileOpenIsANoOp() {
+        OnboardingModel m = OnboardingModel.fresh();
+        m.open();
+        assertFalse(m.replay(), "replay while open restarts nothing");
+        assertEquals("editor", m.current().orElseThrow().id());
+    }
+
+    @Test
+    void replayWalksToFinishLikeFirstLaunch() {
+        // #167: a replayed tour ends like the first one — closed, done;
+        // the persisted state never changes through a replay.
+        OnboardingModel m = OnboardingModel.fresh();
+        m.open();
+        m.skip();
+        assertTrue(m.replay());
+        for (int i = 0; i < OnboardingModel.steps().size(); i++) {
+            m.next();
+        }
+        assertFalse(m.isOpen());
+        assertTrue(m.overlayDone());
+    }
+
+    @Test
     void walkAdvancesAndBackClampsAtFirst() {
         OnboardingModel m = OnboardingModel.fresh();
         m.open();

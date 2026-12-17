@@ -29,7 +29,7 @@ class KeybindEditorModelTest {
     void entriesCoverTheDefaultTableInOrder() {
         KeybindEditorModel model = fresh();
         List<KeybindEditorModel.Entry> entries = model.entries();
-        assertEquals(19, entries.size());
+        assertEquals(20, entries.size());
         assertEquals(DefaultKeybinds.actions(), entries.stream()
                 .map(KeybindEditorModel.Entry::actionId).toList());
         // §32.3 :4491 — every row carries its label + category key.
@@ -48,6 +48,13 @@ class KeybindEditorModelTest {
                 .findFirst().orElseThrow();
         assertEquals("delta.ui.keybind.quick_menu", quickMenu.labelKey());
         assertEquals("delta.ui.keybind.cat.tools", quickMenu.categoryKey());
+        // #167: help mode — the "other" category, the live F1 bind.
+        KeybindEditorModel.Entry helpMode = entries.stream()
+                .filter(e -> e.actionId().equals(DefaultKeybinds.HELP_MODE))
+                .findFirst().orElseThrow();
+        assertEquals("delta.ui.keybind.help_mode", helpMode.labelKey());
+        assertEquals("delta.ui.keybind.cat.other", helpMode.categoryKey());
+        assertEquals(DefaultKeybinds.KEY_F1, helpMode.effective().keyCode());
     }
 
     @Test
@@ -62,7 +69,7 @@ class KeybindEditorModelTest {
         model.setSearch("nope");
         assertTrue(model.filtered().isEmpty());
         model.setSearch(null);
-        assertEquals(19, model.filtered().size());
+        assertEquals(20, model.filtered().size());
     }
 
     @Test

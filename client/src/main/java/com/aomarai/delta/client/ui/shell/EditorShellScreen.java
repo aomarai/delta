@@ -45,8 +45,10 @@ import com.aomarai.delta.network.DeltaFeedbackQueue;
 import com.aomarai.delta.network.PermissionSummaryHandler;
 import com.aomarai.delta.network.S2CEditEstimate;
 import com.aomarai.delta.network.S2CPermissionSummary;
+import java.awt.Desktop;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -339,6 +341,24 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * themselves are audited to one hint-bar line).
      */
     private static final int OB_CARD_W = 240;
+
+    // Help panel (#167 UI5b, §32.9): ONE modal, TWO views — the cheat
+    // sheet (every action, label + live bind) or the tip list (curated,
+    // wrapped). Rows resolve ONCE at open (L74: the draw path renders
+    // pre-resolved strings); the window is height-driven like settings
+    // (#172 lesson). Help mode itself (F1) hovers plain-language
+    // descriptions from HelpDescriptions' single table.
+    private boolean helpModalOpen;
+    private String helpTitleKey;
+    private List<HelpModel.Row> helpRows = List.of();
+    private int helpScroll;
+    private int helpVisible;
+
+    /**
+     * The help modal width in logical px (#167): cheat-sheet rows
+     * (label + bind) and wrapped tip lines fit this budget.
+     */
+    private static final int HELP_W = 260;
 
     // Builder surface (#165 UI3d, §32.8): the minimal presentation on
     // this screen — hotbar strip + hint strip + selection readout +
@@ -751,6 +771,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (keybindEditorOpen) {
             drawKeybindEditor(gui, w, h);
         }
+        if (helpModalOpen) {
+            drawHelpModal(gui, w, h);
+        }
         drawStatus(gui);
         drawChip(gui);
         drawToasts(gui);
@@ -769,6 +792,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             // highlight is the point.
             drawOnboarding(gui, w, h);
         }
+        drawHelpTooltip(gui, w, h);
         profiler.endPanel();
         profiler.endFrame(frameStart);
     }
@@ -2533,6 +2557,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (code >= 48 && code <= 57) {
             return String.valueOf((char) code);
         }
+        if (code >= 290 && code <= 301) {
+            // GLFW F1..F12 (#167's help-mode bind; no other Delta
+            // bind uses an F-key).
+            return "F" + (code - 289);
+        }
         return switch (code) {
             case 32 -> "Space";
             case 251, 258 -> "Tab";
@@ -2595,6 +2624,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // The keybind editor is modal (#162): it consumes every press.
         if (keybindEditorOpen) {
             handleKeybindEditorClick(x, y, event);
+            return true;
+        }
+        // The help modal is read-only (#167): ANY press closes it.
+        if (helpModalOpen) {
+            closeHelpModal();
             return true;
         }
         // Settings panel first (topmost overlay).
@@ -2902,6 +2936,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             return true;
         }
+        // The help modal's list pans under its own modal (#167).
+        if (helpModalOpen) {
+            helpScroll = clamp(helpScroll + (int) -scrollY, 0,
+                    Math.max(0, helpRows.size() - helpVisible));
+            return true;
+        }
         // The settings modal scrolls when its rows outgrow the window
         // (#164: the quick-menu-mode row pushed it past the fixed
         // height — the same height-driven window as the palette).
@@ -2973,6 +3013,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 }
                 return true;
             }
+            if (helpModalOpen) {
+                // Escape closes the read-only help modal (#167).
+                closeHelpModal();
+                return true;
+            }
             if (panelContent.keyPressed(key)) {
                 return true;
             }
@@ -3002,6 +3047,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         if (commandPaletteOpen) {
             return handleCommandPaletteKey(event);
+        }
+        if (helpModalOpen) {
+            // Read-only modal (#167): every key is consumed (Escape
+            // closed above) — nothing leaks to the world.
+            return true;
         }
         if (quickMenuOpen) {
             return handleQuickMenuKey(event);
@@ -3138,6 +3188,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             return true;
         }
+        if (helpModalOpen) {
+            // Read-only modal (#167): typing goes nowhere.
+            return true;
+        }
         if (searchFocused && search.length() < SEARCH_MAX) {
             String s = event.codepointAsString();
             if (!s.isEmpty() && !s.chars().anyMatch(ch -> ch < 32 || ch == 127)) {
@@ -3204,6 +3258,14 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             case "ui.export_layout" -> exportLayout();
             case "ui.import_layout" -> importLayout();
             case "ui.about" -> setStatus("delta.ui.status.about");
+            // #167 UI5b (§32.9's help panel): the help-mode toggle
+            // (F1 or menu row), the tour replay, the tip list, the
+            // cheat sheet and the docs link.
+            case DefaultKeybinds.HELP_MODE -> toggleHelpMode();
+            case "ui.tour" -> replayTour();
+            case "ui.tips" -> openTips();
+            case "ui.cheat_sheet" -> openCheatSheet();
+            case "ui.docs" -> openDocs();
             // #151: undo/clipboard/paste/delete carry real behavior
             // (command channel + C2S op path); the palette bind opens
             // the command palette (#163 UI3b — it used to focus the
@@ -4540,6 +4602,258 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         onboarding = new OnboardingModel(OnboardingState.fresh());
         onboarding.open();
         onboarding.next(); // step 2: "tool" — the rail highlight.
+    }
+
+    // ------------------------------------------------------------------
+    // Help panel (#167 UI5b, §32.9): cheat sheet, tips, tour replay,
+    // docs link and help mode's hover tooltip.
+    // ------------------------------------------------------------------
+
+    /**
+     * #167 (§32.9 item 4 "help mode explains every control in plain
+     * language"): toggle the hover-explanation mode — persisted
+     * additive config, status feedback, zero chrome while off.
+     */
+    private void toggleHelpMode() {
+        config = config.withHelpMode(!config.helpMode());
+        saveConfig();
+        setStatus(config.helpMode()
+                ? "delta.ui.status.help_mode_on"
+                : "delta.ui.status.help_mode_off");
+    }
+
+    /** #167: the cheat-sheet view — every action, label + live bind. */
+    private void openCheatSheet() {
+        openHelpModal("delta.ui.help.cheat_sheet_title",
+                HelpModel.cheatSheet(EditorShellScreen::labelOf,
+                        this::shortcutDisplay));
+    }
+
+    /**
+     * #167: the tip list — HelpModel's curated keys resolved and
+     * wrapped ONCE here (L74: the draw path renders pre-resolved
+     * rows; a wrapped tip becomes one Row per display line).
+     */
+    private void openTips() {
+        int innerW = Math.min(HELP_W, width - 2 * theme.spacing().pad16())
+                - 2 * theme.spacing().pad8();
+        List<HelpModel.Row> tips = new ArrayList<>();
+        for (HelpModel.Row tip : HelpModel.tips()) {
+            String text = Component.translatable(tip.text()).getString();
+            if (tip.header()) {
+                tips.add(new HelpModel.Row(text, null, true));
+                continue;
+            }
+            for (String line : wrapBody(text, innerW)) {
+                tips.add(new HelpModel.Row(line, null, false));
+            }
+        }
+        openHelpModal("delta.ui.help.tips_title", tips);
+    }
+
+    /** #167: open the help modal — the one-modal-at-a-time rule (#163). */
+    private void openHelpModal(String titleKey, List<HelpModel.Row> rows) {
+        panelContent.dismissPopups(); // the modal owns the screen (#152 precedent)
+        openMenu = -1;
+        commandPaletteOpen = false;
+        keybindEditorOpen = false;
+        settingsOpen = false;
+        helpTitleKey = titleKey;
+        helpRows = rows;
+        helpScroll = 0;
+        helpModalOpen = true;
+    }
+
+    private void closeHelpModal() {
+        helpModalOpen = false;
+    }
+
+    /**
+     * #167 (§32.9's help panel "interactive tour"): replay the
+     * first-launch overlay — {@link OnboardingModel#replay()} bypasses
+     * the overlayDone gate; the replay never changes persisted state.
+     */
+    private void replayTour() {
+        if (onboarding == null || !onboarding.replay()) {
+            return;
+        }
+        panelContent.dismissPopups();
+        helpModalOpen = false;
+        settingsOpen = false;
+        keybindEditorOpen = false;
+        commandPaletteOpen = false;
+        openMenu = -1;
+    }
+
+    /**
+     * #167 (§32.9's help panel "link to the docs"): the repo docs tree
+     * in the platform browser (§32.12 "open in browser" precedent);
+     * with no browser path the status names the URL — never silence.
+     */
+    private void openDocs() {
+        try {
+            if (Desktop.isDesktopSupported()
+                    && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                Desktop.getDesktop().browse(URI.create(HelpModel.DOCS_URL));
+                setStatus("delta.ui.status.docs_opened");
+            } else {
+                setStatusComponent(Component.literal(HelpModel.DOCS_URL));
+            }
+        } catch (IOException | UnsupportedOperationException e) {
+            setStatusComponent(Component.literal(HelpModel.DOCS_URL));
+        }
+    }
+
+    /**
+     * The help modal (#167): height-driven like settings (#172 lesson) —
+     * rows fit what is left and the wheel pans; ANY press or Escape
+     * closes it (read-only).
+     */
+    private void drawHelpModal(GuiGraphics gui, int w, int h) {
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        int rowH = s.rowHeight();
+        int lineH = font.lineHeight;
+        int sw = Math.min(HELP_W, w - 2 * s.pad16());
+        int chrome = s.pad8() + lineH + s.pad4() + s.pad8();
+        int heightFit = clamp((h - layTopH - 2 * s.pad8() - chrome) / rowH, 1,
+                Math.max(1, helpRows.size()));
+        int visible = Math.min(heightFit, Math.max(1, helpRows.size()));
+        int sh = chrome + visible * rowH; // fits by construction
+        int sx = (w - sw) / 2;
+        int sy = Math.max(layTopH + s.pad4(), (h - sh) / 2);
+        helpVisible = visible;
+        helpScroll = clamp(helpScroll, 0, Math.max(0, helpRows.size() - visible));
+        gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
+        gui.renderOutline(sx, sy, sw, sh, c.border());
+        gui.drawString(font, Component.translatable(helpTitleKey).getString(),
+                sx + s.pad8(), sy + s.pad8(), c.textPrimary());
+        int y = sy + s.pad8() + lineH + s.pad4();
+        for (int i = helpScroll; i < helpRows.size()
+                && i < helpScroll + visible; i++) {
+            HelpModel.Row row = helpRows.get(i);
+            int ry = y + (i - helpScroll) * rowH;
+            gui.drawString(font, row.text(), sx + s.pad8(),
+                    ry + (rowH - font.lineHeight) / 2,
+                    row.header() ? c.accent() : c.textSecondary());
+            if (row.trailing() != null) {
+                int tw = font.width(row.trailing());
+                gui.drawString(font, row.trailing(), sx + sw - s.pad8() - tw,
+                        ry + (rowH - font.lineHeight) / 2, c.textPrimary());
+            }
+        }
+    }
+
+    /**
+     * Help mode's hover tooltip (#167, §32.9 item 4): the ONE generic
+     * path — every control routes through HelpDescriptions' single
+     * table. Rail tool rows and builder strip slots keep their OWN
+     * richer hover tooltips (#149/#165) and are never routed here:
+     * one table, no double tooltip.
+     */
+    private void drawHelpTooltip(GuiGraphics gui, int w, int h) {
+        String id = helpHoverTarget();
+        if (id == null) {
+            return;
+        }
+        String key = HelpDescriptions.keyFor(id);
+        if (key == null) {
+            return;
+        }
+        TokenTheme.Colors c = theme.colors();
+        TokenTheme.Spacing s = theme.spacing();
+        Component tip = Component.translatable(key);
+        int tw = font.width(tip.getString());
+        int lineH = font.lineHeight;
+        gui.drawStringWithBackdrop(font, tip,
+                clamp((int) mx + s.pad8(), s.pad4(),
+                        Math.max(s.pad4(), w - tw - s.pad4())),
+                clamp((int) my + s.pad16(), layTopH + 2,
+                        Math.max(layTopH + 2, h - layTopH - lineH - s.pad4())),
+                c.textPrimary(), c.surface0());
+    }
+
+    /**
+     * The control under the cursor for help mode's tooltip, or null.
+     * Guards: help mode off, any open modal/overlay (the tooltip
+     * describes the chrome, never a dialog), builder mode's stale
+     * editor rects (the strip keeps its own tooltips; the editor-link
+     * chip has none of its own and routes here). Tool rows are NOT
+     * routed: the rail's own tooltip is a superset (#149).
+     */
+    private String helpHoverTarget() {
+        if (session == null || !initialized || !config.helpMode()) {
+            return null;
+        }
+        if (helpModalOpen || settingsOpen || keybindEditorOpen || commandPaletteOpen
+                || quickMenuOpen || pendingConfirm != null
+                || (onboarding != null && onboarding.isOpen())) {
+            return null;
+        }
+        if (session.mode() == EditorMode.BUILDER) {
+            if (bhLinkW > 0 && mx >= bhLinkX && mx < bhLinkX + bhLinkW
+                    && my >= bhLinkY && my < bhLinkY + bhLinkH) {
+                return "chip:editor_link";
+            }
+            return null;
+        }
+        double x = mx;
+        double y = my;
+        if (openMenu >= 0) {
+            // Over an open dropdown: rows only, and only actionable
+            // enabled ones (a disabled row explains itself — §32.5).
+            for (MenuRow row : dropdownRows) {
+                MenuModel.Item item = row.item();
+                if (item != null && !item.isSeparator() && item.enabled()
+                        && item.actionId() != null
+                        && x >= row.x() && x < row.x() + row.w()
+                        && y >= row.y() && y < row.y() + row.h()) {
+                    return "menu:" + item.actionId();
+                }
+            }
+            return null;
+        }
+        for (ConfirmButton b : confirmButtons) {
+            if (x >= b.x() && x < b.x() + b.w() && y >= b.y() && y < b.y() + b.h()) {
+                return b.action() == CONFIRM_ACTION_COMMIT
+                        ? "confirm:commit" : "confirm:cancel";
+            }
+        }
+        if (chipRect != null && x >= chipRect[0] && x < chipRect[0] + chipRect[2]
+                && y >= chipRect[1] && y < chipRect[1] + chipRect[3]) {
+            return "chip:progress";
+        }
+        if (x >= railToggleX && x < railToggleX + railToggleW
+                && y >= railToggleY && y < railToggleY + railToggleH) {
+            return "control:rail_toggle";
+        }
+        // Dock panel HEADERS: the tooltip describes the panel, not
+        // its body widgets (those carry their own affordances).
+        int headerH = theme.spacing().rowHeight();
+        for (DockRenderer.PanelBox box : panelRects) {
+            if (x >= box.x() && x < box.x() + box.w()
+                    && y >= box.y() && y < box.y() + headerH) {
+                return "panel:" + box.id();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * DEV-ONLY capture hook (#167): help mode ON with the cheat-sheet
+     * modal open — the lane proves the modal, its rows and the LIVE
+     * bind column (the help-mode row renders its F1 bind) through the
+     * dev hook. The hover tooltip itself needs a cursor the lane does
+     * not have; its table is audited by HelpDescriptionsTest instead.
+     * Mirrors the other seeds' contract: NEVER called from a release
+     * path; NEVER saves config.
+     */
+    public void seedHelpCaptureState() {
+        if (session == null) {
+            return;
+        }
+        config = config.withHelpMode(true);
+        openCheatSheet();
     }
 
     /**

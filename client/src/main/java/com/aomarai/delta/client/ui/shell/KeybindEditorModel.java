@@ -317,6 +317,8 @@ public final class KeybindEditorModel {
         m.put(DefaultKeybinds.TOOL_BRUSH, "tools");
         m.put(DefaultKeybinds.TOOL_REPLACE, "tools");
         m.put(DefaultKeybinds.TOOL_MOVE, "tools");
+        // #167: help mode is not a tool/selection/history action.
+        m.put(DefaultKeybinds.HELP_MODE, "other");
         return m;
     }
 }

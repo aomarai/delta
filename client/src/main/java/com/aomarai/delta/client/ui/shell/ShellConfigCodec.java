@@ -71,6 +71,7 @@ public final class ShellConfigCodec {
         settings.addProperty("mouseSwapButtons", c.mouseSwapButtons());
         settings.addProperty("quickMenuMode", c.quickMenuMode());
         settings.addProperty("builderAutoCreative", c.builderAutoCreative());
+        settings.addProperty("helpMode", c.helpMode());
         out.add("settings", settings);
         out.addProperty("preset", c.preset());
         out.add("dock", c.dockRoot() == null
@@ -137,8 +138,9 @@ public final class ShellConfigCodec {
             boolean hintPinned = requireBool(settings, "hintPinned");
             boolean hudVisible = requireBool(settings, "hudVisible");
             // Additive fields (#162 swap, #164 quick menu mode, #165
-            // builder auto-creative): parsed LENIENTLY so a v1 document
-            // written before the setting existed still loads — this is
+            // builder auto-creative, #167 help mode): parsed LENIENTLY
+            // so a v1 document written before the setting existed still
+            // loads — this is
             // the additive-compat path ahead of any version bump. An
             // unknown mode VALUE is not lenient: the record's validation
             // rejects it into the fallback path, like an unknown preset.
@@ -146,6 +148,7 @@ public final class ShellConfigCodec {
             String quickMenuMode = optString(settings, "quickMenuMode",
                     ShellConfig.QM_MODE_HOLD);
             boolean builderAutoCreative = optBool(settings, "builderAutoCreative");
+            boolean helpMode = optBool(settings, "helpMode");
             String preset = requireString(o, "preset");
             if (LayoutPresets.Preset.fromWire(preset) == null) {
                 return fallback("unknown preset '" + preset + "'");
@@ -205,7 +208,7 @@ public final class ShellConfigCodec {
             ShellConfig config = new ShellConfig(theme, reduceMotion, textScalePct,
                     railExpanded, hintPinned, hudVisible, mouseSwapButtons,
                     quickMenuMode, builderAutoCreative, preset, dockRoot,
-                    floaters, binds.overrides(), onboarding);
+                    floaters, binds.overrides(), onboarding, helpMode);
             return new Result(config, false, "");
         } catch (IllegalArgumentException | IllegalStateException e) {
             return fallback(e.getMessage());

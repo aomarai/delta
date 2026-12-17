@@ -46,11 +46,30 @@ class ShellConfigCodecTest {
                         new Keybind(DefaultKeybinds.UNDO, 88, Keybind.MOD_CONTROL_NAME)),
                 // #166: a NON-default onboarding state rides the same
                 // round trip (set equality; wire order is sorted).
-                new OnboardingState(true, false, Set.of("fill", "select")));
+                new OnboardingState(true, false, Set.of("fill", "select")),
+                // #167: help mode rides the same round trip.
+                true);
         ShellConfigCodec.Result r =
                 ShellConfigCodec.parse(ShellConfigCodec.serialize(config));
         assertFalse(r.fellBackToDefault(), r.reason());
         assertEquals(config, r.config());
+    }
+
+    @Test
+    void helpModeIsAdditiveAndRoundTrips() {
+        // #167: a NON-default helpMode rides the same round trip, and a
+        // pre-#167 v1 document (no helpMode field) loads as off — the
+        // additive-compat path every field since #162 follows.
+        ShellConfig base = ShellConfig.defaults().withHelpMode(true);
+        ShellConfigCodec.Result r =
+                ShellConfigCodec.parse(ShellConfigCodec.serialize(base));
+        assertFalse(r.fellBackToDefault(), r.reason());
+        assertTrue(r.config().helpMode());
+        JsonObject doc = ShellConfigCodec.toDocument(base);
+        doc.getAsJsonObject("settings").remove("helpMode");
+        ShellConfigCodec.Result legacy = ShellConfigCodec.parse(doc.toString());
+        assertFalse(legacy.fellBackToDefault(), legacy.reason());
+        assertFalse(legacy.config().helpMode());
     }
 
     @Test
@@ -165,25 +184,26 @@ class ShellConfigCodecTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("neon", false, 100, true, false, true, false,
                         "hold", false, "build", null, List.of(), Map.of(),
-                        OnboardingState.fresh()));
+                        OnboardingState.fresh(), false));
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 300, true, false, true, false,
                         "hold", false, "build", null, List.of(), Map.of(),
-                        OnboardingState.fresh()));
+                        OnboardingState.fresh(), false));
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 100, true, false, true, false,
                         "hold", false, "build", null, List.of(),
                         Map.of("ui.nope", new Keybind("ui.nope", 65, "NONE")),
-                        OnboardingState.fresh()));
+                        OnboardingState.fresh(), false));
         // #164: the quick menu mode is validated like every setting.
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 100, true, false, true, false,
                         "push-to-open", false, "build", null, List.of(), Map.of(),
-                        OnboardingState.fresh()));
+                        OnboardingState.fresh(), false));
         // #166: the onboarding state is validated like every field.
         assertThrows(IllegalArgumentException.class,
                 () -> new ShellConfig("dark", false, 100, true, false, true, false,
-                        "hold", false, "build", null, List.of(), Map.of(), null));
+                        "hold", false, "build", null, List.of(), Map.of(),
+                        null, false));
     }
 
     @Test
