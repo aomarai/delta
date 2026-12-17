@@ -1,4 +1,4 @@
-# UI shell, P0 tools, job lifecycle, keybind editor, command palette, quick menu, builder surface, onboarding and help mode (#149, #151, #152, #162, #163, #164, #165, #166, #167)
+# UI shell, P0 tools, job lifecycle, keybind editor, command palette, quick menu, builder surface, onboarding, help mode and accessibility (#149, #151, #152, #162, #163, #164, #165, #166, #167, #168)
 
 The editor shell is the UI1 milestone of the design doc's §32 UI program:
 mode structure (§32.3), tool rail (§32.4), dock and floaters (§32.4,
@@ -618,19 +618,30 @@ belongs to it — world building resumes on exit.
 
 ## Accessibility (§32.13)
 
+The full line-by-line checklist with evidence lives in
+`docs/ui-accessibility.md` (UI5c, #168). Summary:
+
 - Deterministic Tab focus order (rail tools → search → rail toggle →
   hint pin → enabled menu rows), wrapping both ends, with a visible
   focus ring. Panel widgets take focus by click; the focused widget's
   key set runs before the router.
-- Hit-target floor: rows are ≥ 24 px (`controlMin`); the rail toggle and
-  pin button honor it.
+- Hit-target floor: rows are ≥ 24 px (`controlMin`); the rail toggle,
+  pin button and the #168 audit's raised rects (rail rows, search
+  field, scale buttons, close glyphs, chips, dialog and job-row
+  buttons) honor it.
 - Disabled-with-reason everywhere: deferred menu items carry a tooltip
   reason, never a silent no-op (§32.5).
 - A missing icon draws a visible red block — atlas misses are defects,
   never silence.
-- Text scale (75–200%), reduce motion and HUD visibility persist and
-  validate now; **pixel-level application is deferred** — font scaling
-  rides the Typography token hooks that land with UI3+.
+- Text scale (75–200%) and reduce motion APPLY (#168): `UiScale`
+  derives the active theme (metrics reflow; the `controlMin` floor
+  never drops below 24) and the draw seam scales glyphs by the same
+  factor — byte-identical renders at 100%. Reduce motion freezes the
+  busy-dot cycle (2.5 Hz < the 3 Hz flash ceiling). `hudVisible`
+  still persists without pixel application (Deferred below).
+- Narration announces tool changes, rejections and job statuses when
+  the game narrator is active (capability-checked; limits documented
+  in `docs/ui-accessibility.md`).
 - Themes are contrast-checked tokens (CI `ui-token-contrast` job, ADR-22).
 
 ## Deferred (recorded, not stubbed)
@@ -662,8 +673,8 @@ belongs to it — world building resumes on exit.
 - Gizmo drag-resize; technical-classified blocks are hidden from the
   palette; the preview seeds from the bounding box while commits are
   per-box exact (approximation documented).
-- `textScalePct` / `hudVisible` / `reduceMotion` pixel application —
-  UI3+.
+- `hudVisible` pixel application — UI3+ (`textScalePct` and
+  `reduceMotion` apply since #168 UI5c — `docs/ui-accessibility.md`).
 - Flight has no server-side counterpart yet (ADR-24 revisit trigger:
   anti-cheat interference).
 
@@ -764,5 +775,24 @@ belongs to it — world building resumes on exit.
   visible rows, title + label/bind columns compose, the live bind
   column renders the F1 help-mode row); spike sha byte-identical;
   the shell lane proof stays `UI SHELL OK`.
+- UI5c (#168): `UiScale` (metrics scaling: identity at 100%, doubling
+  at 200%, the 75% shrink, the controlMin ≥ 24 floor, out-of-window
+  clamping) (+5), `Motion` (the busy-dot phase freezes under
+  reduce-motion; 2.5 Hz < the 3 Hz flash ceiling) (+3) — client 518,
+  total 955, 0 failures. Text scale and reduce motion now APPLY:
+  `UiScale` derives the active theme (every layout site reads
+  `theme.spacing()`, so one substitution reflows) and the draw seam
+  scales glyphs by the same factor (byte-identical at 100%; the spike
+  sha is invariant). The hit-target audit raised the rail rows
+  (22→24), search field (16→24), scale buttons (20→24), close glyphs
+  (→24² hit rects), the floater collapse zone, the chip / editor-link
+  / dialog / job-row hit rects (→`controlMin`). Narration announces
+  tool changes, rejection toasts and job statuses when the narrator
+  is active (limits documented). Theme cycle / import / scale share
+  ONE `refreshTheme` path — the stale panel theme on cycle is fixed.
+  Capture-verified via the new `DELTA_DEV_UI_TEXTSCALE=75|200` lane
+  (`snapshot-ui-scale.png`, `UI SCALE OK`); spike sha byte-identical;
+  the shell lane proof stays `UI SHELL OK`. Checklist:
+  `docs/ui-accessibility.md`.
 - UI1 capture: 0.62 ms average UI frame at 1280×800 GUI scale 3 (§32.19
   profiler token in the proof line).

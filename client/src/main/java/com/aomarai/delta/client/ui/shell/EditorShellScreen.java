@@ -24,8 +24,10 @@ import com.aomarai.delta.client.ui.panels.PanelHost;
 import com.aomarai.delta.client.ui.panels.PanelRows;
 import com.aomarai.delta.client.ui.profiler.UiProfiler;
 import com.aomarai.delta.client.ui.quick.QuickMenuModel;
+import com.aomarai.delta.client.ui.tokens.Motion;
 import com.aomarai.delta.client.ui.tokens.TokenTheme;
 import com.aomarai.delta.client.ui.tokens.ThemeStore;
+import com.aomarai.delta.client.ui.tokens.UiScale;
 import com.aomarai.delta.client.ui.tool.FeedbackFeed;
 import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.MoveSettings;
@@ -62,6 +64,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import net.minecraft.client.GameNarrator;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
@@ -155,7 +158,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int KEY_UP = 265;
     private static final int KEY_DOWN = 264;
 
-    private static final int RAIL_ROW = 22;
     private static final int RAIL_EXPANDED_W = 120;
     private static final int RAIL_COLLAPSED_W = 32;
     private static final int DOCK_MAX_W = 280;
@@ -179,6 +181,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private final FocusOrder focus = new FocusOrder();
     private List<MenuModel.Menu> menus;
     private TokenTheme theme;
+
+    /** #168 (§32.13): the base bundle; {@code theme} is it scaled by textScalePct. */
+    private TokenTheme baseTheme;
     private IconAtlas.Atlas atlas;
     private DockRenderer dockRenderer;
     // The block palette (#151 §32.7): built once from the registry at
@@ -198,6 +203,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private int settingsVisible = SETTINGS_ROWS;
     private boolean searchFocused;
     private final StringBuilder search = new StringBuilder();
+    /**
+     * The GuiGraphics of the CURRENT frame (#168): render() sets it once
+     * per frame; the text-scale seam helpers draw against it (the same
+     * convention as the mx/my fields above).
+     */
+    private GuiGraphics frameGui;
     private double mx;
     private double my;
 
@@ -451,7 +462,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int SUB_NONE = 0;
     private static final int SUB_MINUS = 1;
     private static final int SUB_PLUS = 2;
-    private static final int SCALE_BUTTON_W = 20;
 
     public EditorShellScreen() {
         super(Component.literal("Delta Editor"));
@@ -505,13 +515,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         session.applyLayout(config);
         session.hintFade().setPinned(config.hintPinned());
-        theme = resolveTheme(config.theme());
         atlas = IconAtlas.loadBaked();
-        dockRenderer = new DockRenderer(theme, font);
-        if (panelContent == null) {
-            panelContent = new PanelContent(theme, font, atlas, session,
-                    palette, this, FEED.board());
-        }
+        // #168 (§32.13): the active theme is the base bundle at the
+        // current text scale — every layout site reflows through it.
+        refreshTheme(config.theme());
         menus = MenuModel.standardMenus(MenuModel.ShellFacts.none());
         registerRouter();
         rebuildFocusOrder();
@@ -562,6 +569,119 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
     }
 
+    /**
+     * #168 (§32.13 text scaling): EVERY theme mutation rides this one
+     * path — resolve the base bundle (validate-on-entry), derive the
+     * ACTIVE theme at the current {@code textScalePct} so layouts
+     * reflow rather than clip ({@link UiScale}), and rebuild the
+     * renderers that capture the theme. Also fixes the pre-#168 staleness:
+     * a theme cycle left the panel bodies on the old theme's colors.
+     */
+    private void refreshTheme(String themeName) {
+        baseTheme = resolveTheme(themeName); // §32.13 validate-on-entry
+        theme = UiScale.theme(baseTheme, config.textScalePct());
+        dockRenderer = new DockRenderer(theme, font, uiScale());
+        panelContent = new PanelContent(theme, font, uiScale(), atlas, session,
+                palette, this, FEED.board());
+    }
+
+    // ------------------------------------------------------------------
+    // §32.13 text-scale seam (#168 UI5c): every glyph draw and width
+    // read goes through here. At 100% these are the raw MC calls —
+    // byte-identical draws; off 100% the pose scales the glyphs by the
+    // SAME factor UiScale scaled the metrics by, so text and layout
+    // reflow together instead of clipping.
+    // ------------------------------------------------------------------
+
+    /** The §32.13 UI scale factor (config textScalePct, clamped 75-200). */
+    private float uiScale() {
+        return UiScale.factor(config.textScalePct());
+    }
+
+    private int textLineH() {
+        float f = uiScale();
+        return f == 1f ? font.lineHeight
+                : Math.max(1, Math.round(font.lineHeight * f));
+    }
+
+    private int textWidth(String text) {
+        float f = uiScale();
+        return f == 1f ? font.width(text)
+                : Math.max(0, Math.round(font.width(text) * f));
+    }
+
+    // gui.pose() is this MC version's 2D matrix stack (Matrix3x2fStack):
+    // two-arg translate/scale, pushMatrix/popMatrix.
+    private void drawText(String text, float x, float y, int color) {
+        float f = uiScale();
+        if (f == 1f) {
+            frameGui.drawString(font, text, (int) x, (int) y, color);
+            return;
+        }
+        frameGui.pose().pushMatrix();
+        frameGui.pose().translate(x, y);
+        frameGui.pose().scale(f, f);
+        frameGui.drawString(font, text, 0, 0, color);
+        frameGui.pose().popMatrix();
+    }
+
+    private void drawText(Component text, float x, float y, int color) {
+        float f = uiScale();
+        if (f == 1f) {
+            frameGui.drawString(font, text, (int) x, (int) y, color);
+            return;
+        }
+        frameGui.pose().pushMatrix();
+        frameGui.pose().translate(x, y);
+        frameGui.pose().scale(f, f);
+        frameGui.drawString(font, text, 0, 0, color);
+        frameGui.pose().popMatrix();
+    }
+
+    private void drawTextBackdrop(Component text, float x, float y, int color,
+            int backdrop) {
+        float f = uiScale();
+        if (f == 1f) {
+            frameGui.drawStringWithBackdrop(font, text, (int) x, (int) y,
+                    color, backdrop);
+            return;
+        }
+        frameGui.pose().pushMatrix();
+        frameGui.pose().translate(x, y);
+        frameGui.pose().scale(f, f);
+        frameGui.drawStringWithBackdrop(font, text, 0, 0, color, backdrop);
+        frameGui.pose().popMatrix();
+    }
+
+    /**
+     * §32.13 assistive technology (#168): announce through the game's
+     * built-in narrator when it is ACTIVE — the capability check the
+     * spec asks for ("verify capabilities"). The narrator option
+     * defaults OFF and the Linux backend needs flite (absent on the
+     * capture lanes); inactive = a silent no-op, never a crash.
+     * Known limits: docs/ui-accessibility.md.
+     */
+    private void narrate(Component message) {
+        GameNarrator narrator = Minecraft.getInstance().getNarrator();
+        if (narrator != null && narrator.isActive()) {
+            narrator.saySystemQueued(message);
+        }
+    }
+
+    /**
+     * #168 (§32.13 hit-target audit): the close-glyph hit rect — at
+     * least controlMin square, grown around the drawn glyph so the
+     * visual stays identical while the hit target meets the floor.
+     */
+    private boolean inHitRect(double px, double py, int rx, int ry, int rw,
+            int rh) {
+        int hit = theme.spacing().controlMin();
+        int gx = rx - Math.max(0, hit - rw) / 2;
+        int gy = ry - Math.max(0, hit - rh) / 2;
+        return px >= gx && px < gx + Math.max(rw, hit)
+                && py >= gy && py < gy + Math.max(rh, hit);
+    }
+
     private void registerRouter() {
         for (String action : DefaultKeybinds.actions()) {
             Keybind bind = DefaultKeybinds.effective(action, config.keybindOverrides());
@@ -597,8 +717,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         for (String category : ShellTools.categoriesIn(ShellTools.all())) {
             for (ShellTools.ToolDef tool : ShellTools.inCategory(category)) {
                 rows.add(new ToolRow(tool, theme.spacing().pad4(), y,
-                        layRailW() - 2 * theme.spacing().pad4(), RAIL_ROW));
-                y += RAIL_ROW + 2;
+                        layRailW() - 2 * theme.spacing().pad4(), railRowH()));
+                y += railRowH() + 2;
             }
             y += theme.spacing().pad8();
         }
@@ -607,6 +727,15 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
     private int layRailW() {
         return config.railExpanded() ? RAIL_EXPANDED_W : RAIL_COLLAPSED_W;
+    }
+
+    /**
+     * #168 (§32.13 hit-target audit): the rail row height WAS 22 — under
+     * the 24-logical-px floor. Rows ride the rowHeight token now (24,
+     * scales with textScalePct like every other row).
+     */
+    private int railRowH() {
+        return theme.spacing().rowHeight();
     }
 
     // ------------------------------------------------------------------
@@ -715,6 +844,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
         ensureInit();
+        frameGui = gui; // #168: the seam helpers draw against this frame
         mx = mouseX;
         my = mouseY;
         drainFeedback();
@@ -805,8 +935,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int x = s.pad8();
         for (int i = 0; i < menus.size(); i++) {
             String label = Component.translatable(menus.get(i).labelKey()).getString();
-            int lw = font.width(label);
-            gui.drawString(font, label, x, (layTopH - font.lineHeight) / 2,
+            int lw = textWidth(label);
+            drawText(label, x, (layTopH - textLineH()) / 2,
                     openMenu == i ? c.accent() : c.textPrimary());
             menuRects.add(new int[] {x - s.pad4(), lw + s.pad8()});
             x += lw + s.pad8();
@@ -814,28 +944,31 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // Mode indicator (§32.3): centered between the menus and the search.
         String modeText = modeIndicatorText();
         int right = w - SEARCH_W - s.pad16();
-        int tw = font.width(modeText);
+        int tw = textWidth(modeText);
         int tx = Math.max(x, (x + right) / 2 - tw / 2);
         if (tx + tw <= right) {
-            gui.drawString(font, modeText, tx, (layTopH - font.lineHeight) / 2,
+            drawText(modeText, tx, (layTopH - textLineH()) / 2,
                     c.textSecondary());
         }
         // Search field (§32.15 text priority lives in charTyped).
         searchX = w - SEARCH_W - s.pad8();
-        searchY = 4;
-        searchH = layTopH - 8;
+        // #168 (§32.13 hit-target audit): the field WAS 16 logical px
+        // tall (layTopH - 8) — under the 24 floor. It fills the bar
+        // now (rowHeight token, scales with textScalePct).
+        searchY = 0;
+        searchH = layTopH;
         gui.fill(searchX, searchY, searchX + SEARCH_W, searchY + searchH, c.surface1());
         boolean searchHot = searchFocused || "search".equals(focus.current().orElse(null));
         gui.renderOutline(searchX, searchY, SEARCH_W, searchH,
                 searchHot ? c.focus() : c.border());
         if (search.length() == 0 && !searchFocused) {
-            gui.drawString(font,
+            drawText(
                     Component.translatable("delta.ui.search.placeholder").getString(),
-                    searchX + s.pad4(), searchY + (searchH - font.lineHeight) / 2,
+                    searchX + s.pad4(), searchY + (searchH - textLineH()) / 2,
                     c.textDisabled());
         } else {
-            gui.drawString(font, search.toString(), searchX + s.pad4(),
-                    searchY + (searchH - font.lineHeight) / 2, c.textPrimary());
+            drawText(search.toString(), searchX + s.pad4(),
+                    searchY + (searchH - textLineH()) / 2, c.textPrimary());
         }
     }
 
@@ -873,7 +1006,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             IconAtlas.IconRect icon = atlas.find(row.tool().icon(), 16).orElse(null);
             int ix = row.x() + s.pad4();
-            int iy = row.y() + (RAIL_ROW - 16) / 2;
+            int iy = row.y() + (railRowH() - 16) / 2;
             if (icon != null) {
                 DockRenderer.drawAtlasRect(gui, atlas, ix, iy, icon);
             } else {
@@ -881,10 +1014,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 gui.fill(ix, iy, ix + 16, iy + 16, c.remove());
             }
             if (railW >= RAIL_EXPANDED_W) {
-                gui.drawString(font,
+                drawText(
                         Component.translatable(row.tool().labelKey()).getString(),
                         ix + 16 + s.pad4(),
-                        row.y() + (RAIL_ROW - font.lineHeight) / 2,
+                        row.y() + (railRowH() - textLineH()) / 2,
                         active ? c.accentText() : c.textPrimary());
             }
             if (("tool:" + row.tool().id()).equals(focus.current().orElse(null))) {
@@ -899,24 +1032,24 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int y = layTopH + s.pad8();
         for (String category : ShellTools.categoriesIn(ShellTools.all())) {
             int count = ShellTools.inCategory(category).size();
-            y += count * (RAIL_ROW + 2);
+            y += count * (railRowH() + 2);
             gui.fill(s.pad4(), y + 2, railW - s.pad4(), y + 3, c.border());
             y += s.pad8();
         }
         // Rail collapse toggle (bottom of the rail).
         railToggleX = s.pad4();
-        railToggleY = layBodyBottom - RAIL_ROW - s.pad4();
+        railToggleY = layBodyBottom - railRowH() - s.pad4();
         railToggleW = railW - 2 * s.pad4();
-        railToggleH = RAIL_ROW;
+        railToggleH = railRowH();
         boolean toggleHot = "rail_toggle".equals(focus.current().orElse(null));
         gui.fill(railToggleX, railToggleY, railToggleX + railToggleW,
                 railToggleY + railToggleH, c.surface2());
         gui.renderOutline(railToggleX, railToggleY, railToggleW, railToggleH,
                 toggleHot ? c.focus() : c.border());
         String mark = config.railExpanded() ? "\u00bb" : "\u00ab";
-        gui.drawString(font, mark,
-                railToggleX + (railToggleW - font.width(mark)) / 2,
-                railToggleY + (railToggleH - font.lineHeight) / 2,
+        drawText(mark,
+                railToggleX + (railToggleW - textWidth(mark)) / 2,
+                railToggleY + (railToggleH - textLineH()) / 2,
                 c.textPrimary());
         // Hover tooltip (§32.4): name, shortcut, one-line description.
         if (hovered != null) {
@@ -926,8 +1059,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 tip.append(" (").append(shortcutDisplay(hovered.shortcutAction()))
                         .append(')');
             }
-            int ty = Math.max(layTopH + 2, (int) my - font.lineHeight);
-            gui.drawStringWithBackdrop(font, Component.literal(tip.toString()),
+            int ty = Math.max(layTopH + 2, (int) my - textLineH());
+            drawTextBackdrop(Component.literal(tip.toString()),
                     railW + s.pad4(), ty, c.textPrimary(), c.surface0());
         }
     }
@@ -939,7 +1072,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             // §32.4: an empty dock is legitimate (everything detached) —
             // say so instead of drawing nothing.
             String empty = Component.translatable("delta.ui.dock.empty").getString();
-            gui.drawStringWithBackdrop(font, Component.literal(empty),
+            drawTextBackdrop(Component.literal(empty),
                     layDockX + theme.spacing().pad8(), layTopH + theme.spacing().pad8(),
                     theme.colors().textSecondary(), theme.colors().surface0());
             return;
@@ -1016,7 +1149,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             bhFactsFor = summary;
             bhSlots = BuilderHotbar.applyDenials(denialReasons(summary));
         }
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         int slotW = BH_SLOT_W;
         int slotH = s.rowHeight();
         int gap = s.pad4();
@@ -1034,7 +1167,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     formatCount(b.maxX() - b.minX() + 1),
                     formatCount(b.maxY() - b.minY() + 1),
                     formatCount(b.maxZ() - b.minZ() + 1));
-            gui.drawStringWithBackdrop(font, size, s.pad8(),
+            drawTextBackdrop(size, s.pad8(),
                     y0 - lineH - s.pad4(), c.textPrimary(), c.surface0());
         }
         bhSlotRects.clear();
@@ -1064,8 +1197,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     gui.fill(ix, iy, ix + 16, iy + 16, c.remove());
                 }
             } else {
-                gui.drawString(font, slot.glyph(),
-                        sx + (slotW - font.width(slot.glyph())) / 2,
+                drawText(slot.glyph(),
+                        sx + (slotW - textWidth(slot.glyph())) / 2,
                         sy + (slotH - lineH) / 2,
                         denied ? c.textDisabled()
                                 : active ? c.accentText() : c.textPrimary());
@@ -1083,14 +1216,15 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 ? mc.player.getAbilities().getFlyingSpeed() : FLY_SPEED_MIN;
         Component flightText = Component.translatable("delta.ui.builder.flight",
                 String.format(Locale.ROOT, "%.2f", speed));
-        gui.drawStringWithBackdrop(font, flightText,
-                w - s.pad8() - font.width(flightText.getString()), y0 - lineH - s.pad4(),
+        drawTextBackdrop(flightText,
+                w - s.pad8() - textWidth(flightText.getString()), y0 - lineH - s.pad4(),
                 c.textPrimary(), c.surface0());
         // The editor link (:4344) — top-right chip.
         String linkText =
                 Component.translatable("delta.ui.builder.editor_link").getString();
-        bhLinkW = font.width(linkText) + s.pad8();
-        bhLinkH = lineH + s.pad4();
+        bhLinkW = textWidth(linkText) + s.pad8();
+        // #168 (§32.13 hit-target audit): ≥ controlMin (was 13 px).
+        bhLinkH = Math.max(s.controlMin(), lineH + s.pad4());
         bhLinkX = w - s.pad8() - bhLinkW;
         bhLinkY = s.pad4();
         boolean linkHot = mx >= bhLinkX && mx < bhLinkX + bhLinkW
@@ -1099,7 +1233,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 withAlpha(c.surface0(), 160));
         gui.renderOutline(bhLinkX, bhLinkY, bhLinkW, bhLinkH,
                 linkHot ? c.focus() : c.border());
-        gui.drawString(font, linkText, bhLinkX + s.pad8() / 2,
+        drawText(linkText, bhLinkX + s.pad8() / 2,
                 bhLinkY + (bhLinkH - lineH) / 2, c.textPrimary());
         // Hover tooltip: the label, plus the denial reason when the
         // server says no (§32.3 :4075-4076 "the reason, not silence").
@@ -1109,9 +1243,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 tip.append(" — ").append(Component.translatable(
                         hovered.deniedReasonKey()));
             }
-            gui.drawStringWithBackdrop(font, tip,
+            drawTextBackdrop(tip,
                     clamp(hoveredX, s.pad8(),
-                            Math.max(s.pad8(), w - font.width(tip.getString()) - s.pad8())),
+                            Math.max(s.pad8(), w - textWidth(tip.getString()) - s.pad8())),
                     y0 - 2 * lineH - 2 * s.pad4(), c.textPrimary(), c.surface0());
         }
     }
@@ -1232,15 +1366,15 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int textColor = withAlpha(c.textPrimary(), alpha);
         int keyText = withAlpha(c.accentText(), alpha);
         int keyBg = withAlpha(c.accent(), alpha);
-        int ty = y + (layTopH - font.lineHeight) / 2;
+        int ty = y + (layTopH - textLineH()) / 2;
         int x = s.pad8();
         int budget = w - s.pad8() * 2 - pinSize - s.pad8();
         List<HintBar.Hint> hints = HintBar.hintsFor(session.activeToolId(),
                 session.shiftHeld(), session.ctrlHeld(), session.axisLock(), null);
         for (HintBar.Hint hint : hints) {
             String text = Component.translatable(hint.textKey()).getString();
-            int labelW = hint.keyLabel() == null ? 0 : font.width(hint.keyLabel());
-            int textW = font.width(text);
+            int labelW = hint.keyLabel() == null ? 0 : textWidth(hint.keyLabel());
+            int textW = textWidth(text);
             int sep = s.pad8();
             if (x + labelW + (labelW == 0 ? 0 : s.pad4()) + textW + sep > budget
                     && x > s.pad8()) {
@@ -1248,10 +1382,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             if (hint.keyLabel() != null) {
                 gui.fill(x, y + 4, x + labelW + s.pad4(), y + layTopH - 4, keyBg);
-                gui.drawString(font, hint.keyLabel(), x + s.pad4() / 2, ty, keyText);
+                drawText(hint.keyLabel(), x + s.pad4() / 2, ty, keyText);
                 x += labelW + s.pad4() + s.pad4();
             }
-            gui.drawString(font, text, x, ty, textColor);
+            drawText(text, x, ty, textColor);
             x += textW + sep;
         }
         // Pin button (§32.6 "can be pinned"): drawn, not glyphed.
@@ -1282,12 +1416,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     0x50000000);
             gui.fill(f.x(), f.y(), f.x() + f.w(), f.y() + drawH, c.surface2());
             gui.fill(f.x(), f.y(), f.x() + f.w(), f.y() + titleH, c.surface1());
-            gui.drawString(font, floaterTitle(f.content()), f.x() + s.pad4(),
-                    f.y() + (titleH - font.lineHeight) / 2, c.textPrimary());
+            drawText(floaterTitle(f.content()), f.x() + s.pad4(),
+                    f.y() + (titleH - textLineH()) / 2, c.textPrimary());
             String mark = f.collapsed() ? "+" : "-";
-            gui.drawString(font, mark,
-                    f.x() + f.w() - font.width(mark) - s.pad4(),
-                    f.y() + (titleH - font.lineHeight) / 2, c.textSecondary());
+            drawText(mark,
+                    f.x() + f.w() - textWidth(mark) - s.pad4(),
+                    f.y() + (titleH - textLineH()) / 2, c.textSecondary());
             if (!f.collapsed()) {
                 int bodyY = f.y() + titleH;
                 int bodyH = drawH - titleH;
@@ -1334,7 +1468,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int wMax = 140;
         for (MenuModel.Section section : menu.sections()) {
             if (section.titleKey() != null) {
-                wMax = Math.max(wMax, font.width(
+                wMax = Math.max(wMax, textWidth(
                         Component.translatable(section.titleKey()).getString())
                         + s.pad16());
             }
@@ -1372,8 +1506,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         for (MenuRow row : rows) {
             if (row.item() == null) {
                 // Section title row.
-                gui.drawString(font, sectionTitleAt(menu, row.y() - layTopH),
-                        row.x() + s.pad8(), row.y() + (rowH - font.lineHeight) / 2,
+                drawText(sectionTitleAt(menu, row.y() - layTopH),
+                        row.x() + s.pad8(), row.y() + (rowH - textLineH()) / 2,
                         c.textDisabled());
                 continue;
             }
@@ -1391,12 +1525,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                         row.y() + rowH, c.surface2());
             }
             int color = item.enabled() ? c.textPrimary() : c.textDisabled();
-            gui.drawString(font, Component.translatable(item.labelKey()).getString(),
-                    row.x() + s.pad8(), row.y() + (rowH - font.lineHeight) / 2, color);
+            drawText(Component.translatable(item.labelKey()).getString(),
+                    row.x() + s.pad8(), row.y() + (rowH - textLineH()) / 2, color);
             String shortcut = shortcutDisplay(item.shortcut());
-            int sw = font.width(shortcut);
-            gui.drawString(font, shortcut, row.x() + row.w() - s.pad8() - sw,
-                    row.y() + (rowH - font.lineHeight) / 2,
+            int sw = textWidth(shortcut);
+            drawText(shortcut, row.x() + row.w() - s.pad8() - sw,
+                    row.y() + (rowH - textLineH()) / 2,
                     item.enabled() ? c.textSecondary() : c.textDisabled());
             if (hover && !item.enabled() && item.disabledReasonKey() != null) {
                 hoveredDisabled = item;
@@ -1408,7 +1542,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             // §32.5: the disabled reason is the tooltip, never silence.
             String reason = Component.translatable(hoveredDisabled.disabledReasonKey())
                     .getString();
-            gui.drawStringWithBackdrop(font, Component.literal(reason),
+            drawTextBackdrop(Component.literal(reason),
                     hoveredX + s.pad8(), hoveredY + 2, c.textPrimary(), c.surface0());
         }
     }
@@ -1430,10 +1564,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
     private int itemRowWidth(MenuModel.Item item) {
         int w = theme.spacing().pad8()
-                + font.width(Component.translatable(item.labelKey()).getString());
+                + textWidth(Component.translatable(item.labelKey()).getString());
         if (!item.isSeparator()) {
             String shortcut = shortcutDisplay(item.shortcut());
-            w += theme.spacing().pad16() + font.width(shortcut);
+            w += theme.spacing().pad16() + textWidth(shortcut);
         }
         return w;
     }
@@ -1443,7 +1577,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         int rowH = s.rowHeight();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         int sw = Math.min(SETTINGS_W, w - 2 * s.pad16());
         // HEIGHT-DRIVEN window (#172 lesson, #164): the quick-menu-mode
         // row pushed the modal past the fixed height — rows now fit
@@ -1461,12 +1595,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 Math.max(0, SETTINGS_ROWS - visible));
         gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
         gui.renderOutline(sx, sy, sw, sh, c.border());
-        gui.drawString(font,
+        drawText(
                 Component.translatable("delta.ui.settings.title").getString(),
                 sx + s.pad8(), sy + s.pad8(), c.textPrimary());
-        settingsCloseX = sx + sw - s.pad8() - font.width("x");
+        settingsCloseX = sx + sw - s.pad8() - textWidth("x");
         settingsCloseY = sy + s.pad8();
-        gui.drawString(font, "x", settingsCloseX, settingsCloseY, c.textSecondary());
+        drawText("x", settingsCloseX, settingsCloseY, c.textSecondary());
         int y = sy + s.pad8() + lineH + s.pad4();
         // §32.3 "a keybind editor (Help and Settings)": the keybinds
         // row opens the editor modal (§32.3 :4490) — the Help menu row
@@ -1538,25 +1672,28 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private void addSettingsRow(GuiGraphics gui, TokenTheme.Colors c,
             TokenTheme.Spacing s, int sx, int y, int sw, int rowH, String rowId,
             String label, String value, int subMinus, int subPlus) {
-        gui.drawString(font, label, sx + s.pad8(), y + (rowH - font.lineHeight) / 2,
+        drawText(label, sx + s.pad8(), y + (rowH - textLineH()) / 2,
                 c.textSecondary());
-        int vw = font.width(value);
+        int vw = textWidth(value);
         if (subMinus == SUB_MINUS) {
-            // Scale row: − value + buttons at the edges.
-            gui.drawString(font, "-", sx + sw - s.pad8() - 2 * SCALE_BUTTON_W - vw,
-                    y + (rowH - font.lineHeight) / 2, c.accent());
-            gui.drawString(font, "+", sx + sw - s.pad8() - SCALE_BUTTON_W,
-                    y + (rowH - font.lineHeight) / 2, c.accent());
-            gui.drawString(font, value, sx + sw - s.pad8() - SCALE_BUTTON_W - vw
-                    - SCALE_BUTTON_W / 2, y + (rowH - font.lineHeight) / 2,
+            // Scale row: − value + buttons at the edges. #168
+            // (§32.13 hit-target audit): the buttons WERE 20 px wide —
+            // under the floor; they ride controlMin now (scales too).
+            int btnW = s.controlMin();
+            drawText("-", sx + sw - s.pad8() - 2 * btnW - vw,
+                    y + (rowH - textLineH()) / 2, c.accent());
+            drawText("+", sx + sw - s.pad8() - btnW,
+                    y + (rowH - textLineH()) / 2, c.accent());
+            drawText(value, sx + sw - s.pad8() - btnW - vw
+                    - btnW / 2, y + (rowH - textLineH()) / 2,
                     c.textPrimary());
-            settingsRows.add(new SettingsRow(sx + sw - s.pad8() - 2 * SCALE_BUTTON_W,
-                    y, SCALE_BUTTON_W, rowH, rowId, SUB_MINUS));
-            settingsRows.add(new SettingsRow(sx + sw - s.pad8() - SCALE_BUTTON_W,
-                    y, SCALE_BUTTON_W, rowH, rowId, SUB_PLUS));
+            settingsRows.add(new SettingsRow(sx + sw - s.pad8() - 2 * btnW,
+                    y, btnW, rowH, rowId, SUB_MINUS));
+            settingsRows.add(new SettingsRow(sx + sw - s.pad8() - btnW,
+                    y, btnW, rowH, rowId, SUB_PLUS));
         } else {
-            gui.drawString(font, value, sx + sw - s.pad8() - vw,
-                    y + (rowH - font.lineHeight) / 2, c.textPrimary());
+            drawText(value, sx + sw - s.pad8() - vw,
+                    y + (rowH - textLineH()) / 2, c.textPrimary());
         }
         // The full row never carries a sub-button: value-area clicks must
         // NOT trigger the scale buttons (§32.13 hit-target honesty).
@@ -1617,7 +1754,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         int rowH = s.rowHeight();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         int btnH = Math.max(lineH + 8, s.controlMin());
         List<KeybindEditorModel.Entry> rows = model.filtered();
         int sw = Math.min(KB_EDITOR_W, w - 2 * s.pad16());
@@ -1644,20 +1781,20 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         kbBoxH = sh;
         gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
         gui.renderOutline(sx, sy, sw, sh, c.border());
-        gui.drawString(font,
+        drawText(
                 Component.translatable("delta.ui.keybinds.title").getString(),
                 sx + s.pad8(), sy + s.pad8(), c.textPrimary());
-        kbCloseX = sx + sw - s.pad8() - font.width("x");
+        kbCloseX = sx + sw - s.pad8() - textWidth("x");
         kbCloseY = sy + s.pad8();
-        gui.drawString(font, "x", kbCloseX, kbCloseY, c.textSecondary());
+        drawText("x", kbCloseX, kbCloseY, c.textSecondary());
         int y = sy + s.pad8() + lineH + s.pad4();
         String capturing = model.capturing();
         if (capturing != null) {
-            gui.drawString(font, Component.translatable(
+            drawText(Component.translatable(
                     "delta.ui.keybinds.capture_prompt", labelOf(capturing)).getString(),
                     sx + s.pad8(), y, c.accent());
         } else {
-            gui.drawString(font, Component
+            drawText(Component
                             .translatable("delta.ui.keybinds.search").getString()
                     + ": " + kbSearch + (kbStop == 0 ? "|" : ""),
                     sx + s.pad8(), y,
@@ -1675,12 +1812,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 gui.fill(sx + 2, ry, sx + sw - 2, ry + rowH, c.surface1());
             }
             String label = Component.translatable(e.labelKey()).getString();
-            gui.drawString(font, label, sx + s.pad8(), ry + (rowH - lineH) / 2,
+            drawText(label, sx + s.pad8(), ry + (rowH - lineH) / 2,
                     focused ? c.textPrimary() : c.textSecondary());
             String cat = Component.translatable(e.categoryKey()).getString();
-            int catW = font.width(cat);
+            int catW = textWidth(cat);
             int rightEdge = sx + sw - s.pad8();
-            gui.drawString(font, cat, rightEdge - catW,
+            drawText(cat, rightEdge - catW,
                     ry + (rowH - lineH) / 2, c.textDisabled());
             // §32.13 not-color-alone: the clash also carries a "!" marker.
             String bindText = modifierPrefix(e.effective().modifier())
@@ -1689,12 +1826,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     + (e.conflicts().isEmpty() ? "" : " !");
             int color = !e.conflicts().isEmpty() ? c.remove()
                     : e.overridden() ? c.accent() : c.textSecondary();
-            int marksW = marks.isEmpty() ? 0 : font.width(marks);
+            int marksW = marks.isEmpty() ? 0 : textWidth(marks);
             int marksX = rightEdge - catW - s.pad8() - marksW;
-            int bindX = marksX - s.pad4() - font.width(bindText);
-            gui.drawString(font, bindText, bindX, ry + (rowH - lineH) / 2, color);
+            int bindX = marksX - s.pad4() - textWidth(bindText);
+            drawText(bindText, bindX, ry + (rowH - lineH) / 2, color);
             if (!marks.isEmpty()) {
-                gui.drawString(font, marks, marksX, ry + (rowH - lineH) / 2, color);
+                drawText(marks, marksX, ry + (rowH - lineH) / 2, color);
             }
             kbRows.add(new KbRow(sx, ry, sw, rowH, e.actionId()));
             if (focused) {
@@ -1703,7 +1840,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         if (rows.isEmpty()) {
             // §32.9 empty state: say what happened, never a blank list.
-            gui.drawString(font, Component.translatable(
+            drawText(Component.translatable(
                     "delta.ui.keybinds.no_matches").getString(),
                     sx + s.pad8(), y + (rowH - lineH) / 2, c.textDisabled());
         }
@@ -1738,7 +1875,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         } else {
             text = rows.size() + "/" + DefaultKeybinds.actions().size();
         }
-        gui.drawString(font, text, sx + sw - s.pad8() - font.width(text), y, color);
+        drawText(text, sx + sw - s.pad8() - textWidth(text), y, color);
     }
 
     /**
@@ -1771,13 +1908,13 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private int addKbButton(GuiGraphics gui, TokenTheme.Colors c,
             TokenTheme.Spacing s, int rightX, int y, int h, int id, int rowCount,
             String label) {
-        int bw = Math.max(font.width(label) + 2 * s.pad8(), s.controlMin());
+        int bw = Math.max(textWidth(label) + 2 * s.pad8(), s.controlMin());
         int x = rightX - bw;
         gui.fill(x, y, x + bw, y + h, c.surface1());
         boolean focused = kbStop == 1 + rowCount + id;
         gui.renderOutline(x, y, bw, h, focused ? c.focus() : c.border());
-        gui.drawString(font, label, x + (bw - font.width(label)) / 2,
-                y + (h - font.lineHeight) / 2,
+        drawText(label, x + (bw - textWidth(label)) / 2,
+                y + (h - textLineH()) / 2,
                 focused ? c.textPrimary() : c.textSecondary());
         kbButtons.add(new KbButton(x, y, bw, h, id));
         return x - s.pad4();
@@ -1872,8 +2009,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             closeCommandPalette(); // outside the box closes (#162 precedent)
             return;
         }
-        if (x >= cpCloseX && x < cpCloseX + font.width("x") && y >= cpCloseY
-                && y < cpCloseY + font.lineHeight) {
+        if (inHitRect(x, y, cpCloseX, cpCloseY, textWidth("x"), textLineH())) {
             closeCommandPalette();
             return;
         }
@@ -1924,7 +2060,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         int rowH = s.rowHeight();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         List<CommandPaletteModel.Entry> rows = model.results();
         int sw = Math.min(CP_PALETTE_W, w - 2 * s.pad16());
         // HEIGHT-DRIVEN window (#172 lesson applied up front): the
@@ -1947,20 +2083,20 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         cpVisible = visible;
         gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
         gui.renderOutline(sx, sy, sw, sh, c.border());
-        gui.drawString(font,
+        drawText(
                 Component.translatable("delta.ui.palette.title").getString(),
                 sx + s.pad8(), sy + s.pad8(), c.textPrimary());
-        cpCloseX = sx + sw - s.pad8() - font.width("x");
+        cpCloseX = sx + sw - s.pad8() - textWidth("x");
         cpCloseY = sy + s.pad8();
-        gui.drawString(font, "x", cpCloseX, cpCloseY, c.textSecondary());
+        drawText("x", cpCloseX, cpCloseY, c.textSecondary());
         int y = sy + s.pad8() + lineH + s.pad4();
-        gui.drawString(font, Component.translatable("delta.ui.palette.search")
+        drawText(Component.translatable("delta.ui.palette.search")
                 .getString() + ": " + cpQuery + "|", sx + s.pad8(), y,
                 c.textPrimary());
         // Info slot: matches / index size — the palette counts what it
         // found, the way the keybind editor counts its rows.
         String info = rows.size() + "/" + model.all().size();
-        gui.drawString(font, info, sx + sw - s.pad8() - font.width(info), y,
+        drawText(info, sx + sw - s.pad8() - textWidth(info), y,
                 c.textDisabled());
         y += lineH + s.pad4();
         // Pull the selection into the window WHEN IT MOVES; wheel panning
@@ -1984,12 +2120,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             if (focused) {
                 gui.fill(sx + 2, ry, sx + sw - 2, ry + rowH, c.surface1());
             }
-            gui.drawString(font, e.label(), sx + s.pad8(),
+            drawText(e.label(), sx + s.pad8(),
                     ry + (rowH - lineH) / 2,
                     focused ? c.textPrimary() : c.textSecondary());
             if (e.shortcut() != null) {
-                int scW = font.width(e.shortcut());
-                gui.drawString(font, e.shortcut(),
+                int scW = textWidth(e.shortcut());
+                drawText(e.shortcut(),
                         sx + sw - s.pad8() - scW, ry + (rowH - lineH) / 2,
                         c.textDisabled());
             }
@@ -2000,7 +2136,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         if (rows.isEmpty()) {
             // §32.9 item 3: a no-results state WITH the next action.
-            gui.drawString(font, Component.translatable(
+            drawText(Component.translatable(
                     "delta.ui.palette.no_matches", cpQuery).getString(),
                     sx + s.pad8(), y + (rowH - lineH) / 2, c.textDisabled());
         }
@@ -2010,7 +2146,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         String footer = selected == null || selected.description() == null
                 ? Component.translatable("delta.ui.palette.hint").getString()
                 : selected.description();
-        gui.drawString(font, footer, sx + s.pad8(),
+        drawText(footer, sx + s.pad8(),
                 sy + sh - s.pad8() - lineH, c.textSecondary());
     }
 
@@ -2164,7 +2300,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         int rowH = s.rowHeight();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         List<QuickMenuModel.Entry> rows = model.entries();
         int sw = Math.min(QM_W, w - 2 * s.pad16());
         // HEIGHT-DRIVEN window (#172 lesson applied up front, #163
@@ -2224,12 +2360,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             if (lit) {
                 gui.fill(sx + 2, ry, sx + sw - 2, ry + rowH, c.surface1());
             }
-            gui.drawString(font, e.label(), sx + s.pad8(),
+            drawText(e.label(), sx + s.pad8(),
                     ry + (rowH - lineH) / 2,
                     lit ? c.textPrimary() : c.textSecondary());
             if (e.shortcut() != null) {
-                int scW = font.width(e.shortcut());
-                gui.drawString(font, e.shortcut(),
+                int scW = textWidth(e.shortcut());
+                drawText(e.shortcut(),
                         sx + sw - s.pad8() - scW, ry + (rowH - lineH) / 2,
                         c.textDisabled());
             }
@@ -2244,13 +2380,13 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (statusComponent == null || System.nanoTime() > statusUntilNs) {
             return;
         }
-        int y = layBodyBottom - font.lineHeight - theme.spacing().pad4();
+        int y = layBodyBottom - textLineH() - theme.spacing().pad4();
         // #165: the builder surface has no rail — the status line sits
         // at the viewport edge instead of the rail offset.
         int x = session.mode() == EditorMode.BUILDER
                 ? theme.spacing().pad8()
                 : layRailW + theme.spacing().pad8();
-        gui.drawStringWithBackdrop(font, statusComponent, x, y,
+        drawTextBackdrop(statusComponent, x, y,
                 theme.colors().textPrimary(), theme.colors().surface0());
     }
 
@@ -2275,10 +2411,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Spacing s = theme.spacing();
         String text = Component.translatable("delta.ui.chip.progress",
                 formatCount(p.blocksDone()), formatCount(p.blocksTotal())).getString();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         int barW = 64;
-        int chipW = 2 * s.pad8() + barW + s.pad8() + font.width(text);
-        int chipH = lineH + 2 * s.pad4();
+        int chipW = 2 * s.pad8() + barW + s.pad8() + textWidth(text);
+        // #168 (§32.13 hit-target audit): ≥ controlMin (was 17 px).
+        int chipH = Math.max(s.controlMin(), lineH + 2 * s.pad4());
         // Bottom band, right-aligned: clamped into the viewport, and one
         // status band ABOVE the status line — the chip (live surface)
         // and the status line (history surface) never overlap (§32.12).
@@ -2296,7 +2433,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 : 0.0;
         int filled = (int) Math.round(barW * frac);
         gui.fill(barX, barY, barX + filled, barY + 6, c.accent());
-        gui.drawString(font, text, barX + barW + s.pad8(),
+        drawText(text, barX + barW + s.pad8(),
                 chipY + (chipH - lineH) / 2, c.textPrimary());
         chipRect = new int[] {chipX, chipY, chipW, chipH};
         if (mx >= chipX && mx < chipX + chipW && my >= chipY
@@ -2323,7 +2460,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         List<String> bodyLines = new ArrayList<>(6);
         if (confirmEstimateFailed) {
             bodyLines.add(Component
@@ -2331,8 +2468,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         } else if (confirmEstimate == null) {
             // §32.12: a labeled measuring state, never an unexplained blank.
             bodyLines.add(Component.translatable("delta.ui.confirm.pending")
-                    .getString() + DOT_PHASES[(int) ((System.nanoTime()
-                    / 400_000_000L) & 3L)]);
+                    // §32.13: reduce-motion freezes the busy-dot cycle
+                    // (2.5 Hz < 3 Hz ceiling audited in Motion).
+                    .getString() + DOT_PHASES[Motion.dotPhaseIndex(
+                    System.nanoTime(), config.reduceMotion())]);
         } else {
             DeltaFeedback.EditEstimate est = confirmEstimate;
             bodyLines.add(Component.translatable("delta.ui.confirm.sections",
@@ -2362,33 +2501,38 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         String heading = Component.translatable("delta.ui.confirm.heading",
                 Component.translatable(pending.verbKey()).getString(),
                 formatCount(pending.blocks())).getString();
-        gui.drawString(font, heading, sx + s.pad8(), sy + s.pad8(),
+        drawText(heading, sx + s.pad8(), sy + s.pad8(),
                 c.textPrimary());
         int y = sy + 2 * s.pad8() + lineH;
         for (String line : bodyLines) {
-            gui.drawString(font, line, sx + s.pad8(), y,
+            drawText(line, sx + s.pad8(), y,
                     confirmEstimateFailed ? c.textPrimary() : c.textSecondary());
             y += lineH + s.pad4();
         }
         // Buttons bottom-right: [Cancel][verb] (§32.12's example layout).
         int by = sy + sh - s.pad8() - lineH - 4;
+        // #168 (§32.13 hit-target audit): the button rect WAS lineH+8 ≈
+        // 17 px — under the floor; it rides controlMin now. The label
+        // keeps its baseline; the rect recentres around it.
+        int bh = Math.max(s.controlMin(), lineH + 8);
+        int byTop = by - (bh - lineH) / 2;
         String confirmLabel = Component.translatable(pending.verbKey()).getString();
         String cancelLabel = Component
                 .translatable("delta.ui.panels.jobs.cancel").getString();
         int bx = sx + sw - s.pad8();
-        int cw = font.width(confirmLabel) + 2 * s.pad8();
+        int cw = textWidth(confirmLabel) + 2 * s.pad8();
         bx -= cw;
-        gui.fill(bx, by - 4, bx + cw, by + lineH + 4, c.surface1());
-        gui.renderOutline(bx, by - 4, cw, lineH + 8, c.accent());
-        gui.drawString(font, confirmLabel, bx + s.pad8(), by, c.textPrimary());
-        confirmButtons.add(new ConfirmButton(bx, by - 4, cw, lineH + 8,
+        gui.fill(bx, byTop, bx + cw, byTop + bh, c.surface1());
+        gui.renderOutline(bx, byTop, cw, bh, c.accent());
+        drawText(confirmLabel, bx + s.pad8(), by, c.textPrimary());
+        confirmButtons.add(new ConfirmButton(bx, byTop, cw, bh,
                 CONFIRM_ACTION_COMMIT));
-        int kw = font.width(cancelLabel) + 2 * s.pad8();
+        int kw = textWidth(cancelLabel) + 2 * s.pad8();
         bx -= s.pad8() + kw;
-        gui.fill(bx, by - 4, bx + kw, by + lineH + 4, c.surface1());
-        gui.renderOutline(bx, by - 4, kw, lineH + 8, c.border());
-        gui.drawString(font, cancelLabel, bx + s.pad8(), by, c.textSecondary());
-        confirmButtons.add(new ConfirmButton(bx, by - 4, kw, lineH + 8,
+        gui.fill(bx, byTop, bx + kw, byTop + bh, c.surface1());
+        gui.renderOutline(bx, byTop, kw, bh, c.border());
+        drawText(cancelLabel, bx + s.pad8(), by, c.textSecondary());
+        confirmButtons.add(new ConfirmButton(bx, byTop, kw, bh,
                 CONFIRM_ACTION_CANCEL));
     }
 
@@ -2752,7 +2896,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             int drawH = f.drawHeight(titleH);
             if (x >= f.x() && x < f.x() + f.w() && y >= f.y() && y < f.y() + drawH) {
                 if (y < f.y() + titleH) {
-                    if (x >= f.x() + f.w() - 20) {
+                    // #168 (§32.13): collapse zone ≥ controlMin.
+                    if (x >= f.x() + f.w() - s.controlMin()) {
                         session.setFloaters(
                                 DockDragController.toggled(session.floaters(), i));
                         syncConfig();
@@ -3867,18 +4012,24 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         long now = System.nanoTime();
         for (FeedbackFeed.Toast toast : FEED.drain(mc.player.getUUID())) {
+            Component message = Component.translatable(toast.messageKey());
             toasts.add(new ToastView(
-                    Component.translatable(toast.messageKey()).getString(),
+                    message.getString(),
                     toast.hintKey() == null ? null
                             : Component.translatable(toast.hintKey()).getString(),
                     toast.codeName(), now + TOAST_TTL_NS));
+            // §32.13: rejection toasts ARE the error announcements.
+            narrate(message);
         }
         while (toasts.size() > MAX_TOASTS) {
             toasts.remove(0); // the oldest goes first
         }
         FeedbackFeed.Status status = FEED.takeStatus();
         if (status != null) {
-            setStatusComponent(composeStatus(status));
+            Component composed = composeStatus(status);
+            setStatusComponent(composed);
+            // §32.13: job results announce through the narrator too.
+            narrate(composed);
         }
         // #152 UI4: the estimate round trip feeds the confirm dialog —
         // its rejection routes to the dialog in place, never the toast
@@ -3967,28 +4118,28 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Spacing s = theme.spacing();
         int y = layTopH + s.pad8();
         for (ToastView toast : toasts) {
-            int textW = font.width(toast.message());
-            int hintW = toast.hint() == null ? 0 : font.width(toast.hint());
+            int textW = textWidth(toast.message());
+            int hintW = toast.hint() == null ? 0 : textWidth(toast.hint());
             int codeW = toast.codeName() == null ? 0
-                    : font.width("[" + toast.codeName() + "]");
+                    : textWidth("[" + toast.codeName() + "]");
             int boxW = Math.max(textW, Math.max(hintW, codeW)) + 2 * s.pad8();
             int lines = 1 + (toast.hint() == null ? 0 : 1)
                     + (toast.codeName() == null ? 0 : 1);
-            int boxH = lines * font.lineHeight + 2 * s.pad4();
+            int boxH = lines * textLineH() + 2 * s.pad4();
             int boxX = width - s.pad8() - boxW;
             gui.fill(boxX, y, boxX + boxW, y + boxH, withAlpha(c.surface0(), 90));
             gui.renderOutline(boxX, y, boxW, boxH, c.border());
             int ty = y + s.pad4();
-            gui.drawString(font, toast.message(), boxX + s.pad8(), ty,
+            drawText(toast.message(), boxX + s.pad8(), ty,
                     c.textPrimary());
-            ty += font.lineHeight;
+            ty += textLineH();
             if (toast.hint() != null) {
-                gui.drawString(font, toast.hint(), boxX + s.pad8(), ty,
+                drawText(toast.hint(), boxX + s.pad8(), ty,
                         c.textSecondary());
-                ty += font.lineHeight;
+                ty += textLineH();
             }
             if (toast.codeName() != null) {
-                gui.drawString(font, "[" + toast.codeName() + "]",
+                drawText("[" + toast.codeName() + "]",
                         boxX + s.pad8(), ty, c.textDisabled());
             }
             y += boxH + s.pad4();
@@ -4040,8 +4191,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         Component text = Component.translatable("delta.ui.status.selection_size",
                 formatCount(Math.abs(x2 - x1) + 1), formatCount(Math.abs(y2 - y1) + 1),
                 formatCount(Math.abs(z2 - z1) + 1));
-        gui.drawStringWithBackdrop(font, text, mouseX + 12,
-                mouseY - font.lineHeight - 4, theme.colors().textPrimary(),
+        drawTextBackdrop(text, mouseX + 12,
+                mouseY - textLineH() - 4, theme.colors().textPrimary(),
                 theme.colors().surface0());
     }
 
@@ -4060,6 +4211,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // Display outlines and the preview op follow the tool (#151).
         syncSelectionVisuals();
         firstUseHint(toolId);
+        // §32.13: a tool change announces through the narrator (#168).
+        ShellTools.byId(toolId).ifPresent(
+                t -> narrate(Component.translatable(t.labelKey())));
     }
 
     private void toggleRail() {
@@ -4073,12 +4227,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         List<String> bundled = ThemeStore.BUNDLED_THEMES;
         int idx = bundled.indexOf(config.theme());
         String next = bundled.get((idx + 1) % bundled.size());
-        theme = resolveTheme(next); // §32.13 validate-on-entry
-        dockRenderer = new DockRenderer(theme, font);
         config = config.with(config.reduceMotion(), config.textScalePct(),
                 config.railExpanded(), config.hintPinned(), config.hudVisible(),
                 config.mouseSwapButtons(), next);
         saveConfig();
+        refreshTheme(next); // #168: ONE theme path — also rebuilds panels
         setStatus("delta.ui.status.theme_set");
     }
 
@@ -4108,8 +4261,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             return;
         }
         config = loaded.config();
-        theme = resolveTheme(config.theme());
-        dockRenderer = new DockRenderer(theme, font);
+        refreshTheme(config.theme()); // #168: ONE theme path
         session.applyLayout(config);
         session.hintFade().setPinned(config.hintPinned());
         saveConfig();
@@ -4135,8 +4287,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     }
 
     private boolean handleSettingsClick(double x, double y) {
-        if (x >= settingsCloseX && x < settingsCloseX + font.width("x")
-                && y >= settingsCloseY && y < settingsCloseY + font.lineHeight) {
+        if (inHitRect(x, y, settingsCloseX, settingsCloseY, textWidth("x"),
+                textLineH())) {
             settingsOpen = false;
             return true;
         }
@@ -4213,6 +4365,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         config = config.with(config.reduceMotion(), next, config.railExpanded(),
                 config.hintPinned(), config.hudVisible(), config.mouseSwapButtons(),
                 config.theme());
+        // #168: re-derive the scaled theme — layout reflows live, the
+        // glyph seam scales by the same factor. No re-open needed.
+        refreshTheme(config.theme());
         saveConfig();
     }
 
@@ -4241,8 +4396,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             keybindEditorOpen = false; // outside the box closes (§32.13)
             return;
         }
-        if (x >= kbCloseX && x < kbCloseX + font.width("x")
-                && y >= kbCloseY && y < kbCloseY + font.lineHeight) {
+        if (inHitRect(x, y, kbCloseX, kbCloseY, textWidth("x"), textLineH())) {
             keybindEditorOpen = false;
             return;
         }
@@ -4713,7 +4867,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         int rowH = s.rowHeight();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         int sw = Math.min(HELP_W, w - 2 * s.pad16());
         int chrome = s.pad8() + lineH + s.pad4() + s.pad8();
         int heightFit = clamp((h - layTopH - 2 * s.pad8() - chrome) / rowH, 1,
@@ -4726,20 +4880,20 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         helpScroll = clamp(helpScroll, 0, Math.max(0, helpRows.size() - visible));
         gui.fill(sx, sy, sx + sw, sy + sh, c.surface2());
         gui.renderOutline(sx, sy, sw, sh, c.border());
-        gui.drawString(font, Component.translatable(helpTitleKey).getString(),
+        drawText(Component.translatable(helpTitleKey).getString(),
                 sx + s.pad8(), sy + s.pad8(), c.textPrimary());
         int y = sy + s.pad8() + lineH + s.pad4();
         for (int i = helpScroll; i < helpRows.size()
                 && i < helpScroll + visible; i++) {
             HelpModel.Row row = helpRows.get(i);
             int ry = y + (i - helpScroll) * rowH;
-            gui.drawString(font, row.text(), sx + s.pad8(),
-                    ry + (rowH - font.lineHeight) / 2,
+            drawText(row.text(), sx + s.pad8(),
+                    ry + (rowH - textLineH()) / 2,
                     row.header() ? c.accent() : c.textSecondary());
             if (row.trailing() != null) {
-                int tw = font.width(row.trailing());
-                gui.drawString(font, row.trailing(), sx + sw - s.pad8() - tw,
-                        ry + (rowH - font.lineHeight) / 2, c.textPrimary());
+                int tw = textWidth(row.trailing());
+                drawText(row.trailing(), sx + sw - s.pad8() - tw,
+                        ry + (rowH - textLineH()) / 2, c.textPrimary());
             }
         }
     }
@@ -4763,9 +4917,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         Component tip = Component.translatable(key);
-        int tw = font.width(tip.getString());
-        int lineH = font.lineHeight;
-        gui.drawStringWithBackdrop(font, tip,
+        int tw = textWidth(tip.getString());
+        int lineH = textLineH();
+        drawTextBackdrop(tip,
                 clamp((int) mx + s.pad8(), s.pad4(),
                         Math.max(s.pad4(), w - tw - s.pad4())),
                 clamp((int) my + s.pad16(), layTopH + 2,
@@ -4857,6 +5011,21 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     }
 
     /**
+     * #168 capture-lane seed: set the text scale WITHOUT persisting
+     * (the config dir survives lane runs — seeds stay authoritative,
+     * the #166 convention), then re-derive the scaled theme.
+     */
+    public void seedTextScaleCaptureState(int pct) {
+        if (session == null) {
+            return;
+        }
+        config = config.with(config.reduceMotion(), pct, config.railExpanded(),
+                config.hintPinned(), config.hudVisible(), config.mouseSwapButtons(),
+                config.theme());
+        refreshTheme(config.theme());
+    }
+
+    /**
      * The first-launch overlay (§32.9 :4353-4354): skippable, four
      * steps, each highlighting the REAL UI element of the CURRENT
      * presentation — in builder mode the rail/top bar do not draw, so
@@ -4872,7 +5041,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         OnboardingModel.Step step = stepOpt.get();
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         boolean builder = session.mode() == EditorMode.BUILDER;
         // The target rect — the real element (§32.9 :4354).
         int tx;
@@ -4969,11 +5138,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         gui.renderOutline(tx, ty, tw, th, c.focus());
         gui.fill(cx, cy, cx + cardW, cy + cardH, c.surface2());
         gui.renderOutline(cx, cy, cardW, cardH, c.border());
-        gui.drawString(font, Component.translatable(step.titleKey()).getString(),
+        drawText(Component.translatable(step.titleKey()).getString(),
                 cx + s.pad8(), cy + s.pad8(), c.accent());
         int y = cy + s.pad8() + lineH + s.pad4();
         for (String line : obLines) {
-            gui.drawString(font, line, cx + s.pad8(), y, c.textPrimary());
+            drawText(line, cx + s.pad8(), y, c.textPrimary());
             y += lineH;
         }
         // Buttons (§32.13 hit-target floor): Skip left, Back + Next right.
@@ -4988,9 +5157,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 "delta.ui.onboarding.back").getString();
         String nextLabel = Component.translatable(nextKey).getString();
         int gap = s.pad4();
-        int skipW = Math.max(font.width(skipLabel) + 2 * s.pad8(), s.controlMin());
-        int backW = Math.max(font.width(backLabel) + 2 * s.pad8(), s.controlMin());
-        int nextW = Math.max(font.width(nextLabel) + 2 * s.pad8(), s.controlMin());
+        int skipW = Math.max(textWidth(skipLabel) + 2 * s.pad8(), s.controlMin());
+        int backW = Math.max(textWidth(backLabel) + 2 * s.pad8(), s.controlMin());
+        int nextW = Math.max(textWidth(nextLabel) + 2 * s.pad8(), s.controlMin());
         int by = cy + cardH - s.pad8() - btnH;
         int nextX = cx + cardW - s.pad8() - nextW;
         int backX = nextX - gap - backW;
@@ -5008,7 +5177,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         List<String> lines = new ArrayList<>();
         StringBuilder line = new StringBuilder();
         for (String word : text.split(" ")) {
-            if (line.length() > 0 && font.width(line + " " + word) > maxWidth) {
+            if (line.length() > 0 && textWidth(line + " " + word) > maxWidth) {
                 lines.add(line.toString());
                 line.setLength(0);
             }
@@ -5030,8 +5199,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         boolean hover = mx >= x && mx < x + bw && my >= y && my < y + bh;
         gui.renderOutline(x, y, bw, bh, hover ? c.focus() : c.border());
         String label = Component.translatable(labelKey).getString();
-        gui.drawString(font, label, x + (bw - font.width(label)) / 2,
-                y + (bh - font.lineHeight) / 2,
+        drawText(label, x + (bw - textWidth(label)) / 2,
+                y + (bh - textLineH()) / 2,
                 hover ? c.textPrimary() : c.textSecondary());
     }
 
