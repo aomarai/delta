@@ -137,6 +137,12 @@ public final class ClientSnapshotHarness {
     /** Stable output name for the help capture. */
     static final String HELP_SNAPSHOT_NAME = "snapshot-ui-help.png";
 
+    /** UI text-scale gate (#168 UI5c): the percent captures the scaled UI. */
+    static final String UI_TEXTSCALE_ENV = "DELTA_DEV_UI_TEXTSCALE";
+
+    /** Stable output name for the text-scale capture. */
+    static final String SCALE_SNAPSHOT_NAME = "snapshot-ui-scale.png";
+
     private static final Logger LOGGER = LoggerFactory.getLogger("delta.client.smoke");
 
     private static final String worldId = gate();
@@ -165,6 +171,23 @@ public final class ClientSnapshotHarness {
     /** UI help mode (#167): read once — the gate is fixed for the session. */
     private static final boolean UI_HELP = "1".equals(System.getenv(UI_HELP_ENV));
 
+    /** UI text-scale mode (#168 UI5c): read once — 0 (absent) = off. */
+    private static final int UI_TEXTSCALE = textScalePct();
+
+    /** Parse the scale lane's percent; missing or unparsable = off. */
+    private static int textScalePct() {
+        String raw = System.getenv(UI_TEXTSCALE_ENV);
+        if (raw == null) {
+            return 0;
+        }
+        try {
+            int pct = Integer.parseInt(raw.trim());
+            return pct > 0 ? pct : 0;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     static {
         if (ENABLED) {
             // Class init fires at bus registration (mod construction), so
@@ -192,8 +215,12 @@ public final class ClientSnapshotHarness {
             if (UI_HELP) {
                 LOGGER.info("Delta client smoke: UI help mode on (cheat-sheet modal seeded open after settle)");
             }
+            if (UI_TEXTSCALE > 0) {
+                LOGGER.info("Delta client smoke: UI text-scale mode on (pct={})"
+                        + " (shell UI reflows at the scaled theme)", UI_TEXTSCALE);
+            }
         } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                || UI_ONBOARDING || UI_HELP) {
+                || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0) {
             LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — capture ignored",
                     UI_SPIKE ? UI_SPIKE_ENV
                             : UI_SHELL ? UI_SHELL_ENV
@@ -201,7 +228,9 @@ public final class ClientSnapshotHarness {
                                             : UI_QUICKMENU ? UI_QUICKMENU_ENV
                                                     : UI_BUILDER ? UI_BUILDER_ENV
                                                             : UI_ONBOARDING ? UI_ONBOARDING_ENV
-                                                                    : UI_HELP_ENV,
+                                                                    : UI_TEXTSCALE > 0
+                                                                            ? UI_TEXTSCALE_ENV
+                                                                            : UI_HELP_ENV,
                     DEV_ENV);
         }
     }
@@ -332,7 +361,7 @@ public final class ClientSnapshotHarness {
                         LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
                                 SPIKE_WARM_TICKS);
                     } else if (UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                            || UI_ONBOARDING || UI_HELP) {
+                            || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0) {
                         shellScreen = new EditorShellScreen();
                         mc.getToastManager().clear();
                         mc.setScreen(shellScreen);
@@ -348,7 +377,7 @@ public final class ClientSnapshotHarness {
                 // The screen renders every frame here: font atlases load
                 // and profiler frames accumulate before the shot.
                 if ((UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                        || UI_ONBOARDING || UI_HELP)
+                        || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0)
                         && ticks == 20 && shellScreen != null) {
                     // #152 UI4 / #162 UI3a / #164 UI3c / #165 UI3d / #166 UI5a:
                     // seed the capture state through the screen's dev hook —
@@ -376,6 +405,15 @@ public final class ClientSnapshotHarness {
                         shellScreen.seedOnboardingCaptureState();
                     } else if (UI_HELP) {
                         shellScreen.seedHelpCaptureState();
+                    } else if (UI_TEXTSCALE > 0) {
+                        // #168 UI5c: the default UI4 content PLUS the text
+                        // scale — set WITHOUT persisting (the config file is
+                        // never touched; the next run still sees the saved
+                        // scale). The screen reflows through the UiScale-
+                        // derived theme; the glyph seam scales the text by
+                        // the same factor.
+                        shellScreen.seedUi4CaptureState();
+                        shellScreen.seedTextScaleCaptureState(UI_TEXTSCALE);
                     } else {
                         shellScreen.seedUi4CaptureState();
                     }
@@ -511,9 +549,10 @@ public final class ClientSnapshotHarness {
                             : UI_BUILDER ? BUILDER_SNAPSHOT_NAME
                                     : UI_ONBOARDING ? ONBOARDING_SNAPSHOT_NAME
                                             : UI_HELP ? HELP_SNAPSHOT_NAME
-                                                    : UI_KEYBINDS ? KB_SNAPSHOT_NAME
-                                                    : UI_SHELL ? SHELL_SNAPSHOT_NAME
-                                                            : SNAPSHOT_NAME);
+                                                    : UI_TEXTSCALE > 0 ? SCALE_SNAPSHOT_NAME
+                                                            : UI_KEYBINDS ? KB_SNAPSHOT_NAME
+                                                            : UI_SHELL ? SHELL_SNAPSHOT_NAME
+                                                                    : SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
             if (out.length() == 0) {
                 fail("empty-snapshot", "bytes=0");
@@ -577,6 +616,17 @@ public final class ClientSnapshotHarness {
                 LOGGER.info("Delta client smoke: UI HELP OK world={} profiler={} "
                                 + "snapshot={} bytes={} image={}x{}",
                         worldId,
+                        shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
+                        out.getAbsolutePath(), out.length(),
+                        img.getWidth(), img.getHeight());
+            } else if (UI_TEXTSCALE > 0) {
+                // #168 UI5c: the shell UI at the configured text scale,
+                // seeded through the dev hook (pct not persisted) — the
+                // reflow-not-clip proof; the 75%/200% runs overwrite the
+                // same artifact and each verifies its own capture.
+                LOGGER.info("Delta client smoke: UI SCALE OK world={} pct={} "
+                                + "profiler={} snapshot={} bytes={} image={}x{}",
+                        worldId, UI_TEXTSCALE,
                         shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
                         out.getAbsolutePath(), out.length(),
                         img.getWidth(), img.getHeight());

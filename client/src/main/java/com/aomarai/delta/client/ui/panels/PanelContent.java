@@ -138,6 +138,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     private double lastMouseY = -1;
     /** Caret column width approximation for the search field. */
     private final float charWidthPx;
+    /** #168 (§32.13): text-scale factor for the glyph draw seam. */
+    private final float uiScale;
 
     // --- per-panel body scroll (offset in px + content height) ---
     // Content heights are measured during the draw; routing clamps
@@ -168,17 +170,20 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             String action) {}
     private final List<JobButtonHit> jobButtons = new ArrayList<>();
 
-    public PanelContent(TokenTheme theme, Font font, IconAtlas.Atlas atlas,
-            ShellSession session, PaletteModel palette, PanelHost host,
-            JobBoard board) {
+    public PanelContent(TokenTheme theme, Font font, float uiScale,
+            IconAtlas.Atlas atlas, ShellSession session, PaletteModel palette,
+            PanelHost host, JobBoard board) {
         this.theme = Objects.requireNonNull(theme, "theme");
         this.font = Objects.requireNonNull(font, "font");
+        this.uiScale = uiScale;
         this.atlas = Objects.requireNonNull(atlas, "atlas");
         this.session = Objects.requireNonNull(session, "session");
         this.palette = Objects.requireNonNull(palette, "palette");
         this.host = Objects.requireNonNull(host, "host");
         this.board = Objects.requireNonNull(board, "board");
-        this.charWidthPx = font.width("n");
+        // #168 (§32.13): the caret column rides the SAME scale factor as
+        // the glyphs; at 1f this is the raw metric (byte-identical).
+        this.charWidthPx = Math.max(1, Math.round(font.width("n") * uiScale));
         fillResetButton = new ButtonWidget(ACT_FILL_RESET, PanelRows.KEY_RESET);
         fillPickButton = new ButtonWidget(ACT_FILL_PICK, PanelRows.KEY_EYEDROPPER);
         replaceResetButton = new ButtonWidget(ACT_REPLACE_RESET, PanelRows.KEY_RESET);
@@ -190,6 +195,37 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         snapGridToggle = new ToggleWidget(ACT_MOVE_SNAP, PanelRows.KEY_SNAP_TO_GRID, false);
         searchField = new TextFieldWidget(ACT_PALETTE_SEARCH,
                 PanelRows.KEY_SEARCH_PLACEHOLDER, SEARCH_MAX_LENGTH, charWidthPx);
+    }
+
+    // ------------------------------------------------------------------
+    // #168 (§32.13) text-scale seam — same pattern as the shell screen:
+    // at 1f the raw MC calls (byte-identical), off 1f the pose scales
+    // the glyphs by the factor UiScale scaled the metrics by.
+    // ------------------------------------------------------------------
+
+    private int textLineH() {
+        return uiScale == 1f ? font.lineHeight
+                : Math.max(1, Math.round(font.lineHeight * uiScale));
+    }
+
+    private int textWidth(String text) {
+        return uiScale == 1f ? font.width(text)
+                : Math.max(0, Math.round(font.width(text) * uiScale));
+    }
+
+    private void drawText(GuiGraphics gui, String text, float x, float y,
+            int color) {
+        if (uiScale == 1f) {
+            gui.drawString(font, text, (int) x, (int) y, color);
+            return;
+        }
+        // gui.pose() is this MC version's 2D matrix stack
+        // (Matrix3x2fStack): two-arg translate/scale, pushMatrix/pop.
+        gui.pose().pushMatrix();
+        gui.pose().translate(x, y);
+        gui.pose().scale(uiScale, uiScale);
+        gui.drawString(font, text, 0, 0, color);
+        gui.pose().popMatrix();
     }
 
     // =================================================================
@@ -311,7 +347,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         int color = row.caption()
                 ? theme.colors().textSecondary()
                 : theme.colors().textPrimary();
-        gui.drawString(font, trans(row.key(), row.args().toArray()), x, y, color);
+        drawText(gui, trans(row.key(), row.args().toArray()), x, y, color);
         return y + theme.spacing().rowHeight();
     }
 
@@ -321,7 +357,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         int bh = Math.max(s.rowHeight(), s.controlMin());
         int cx = x;
         for (ButtonWidget b : buttons) {
-            int bw = Math.max(font.width(trans(b.label())) + 2 * s.pad8(), s.controlMin());
+            int bw = Math.max(textWidth(trans(b.label())) + 2 * s.pad8(),
+                    s.controlMin());
             drawButton(gui, b, cx, y, bw, bh);
             cx += bw + s.pad8();
         }
@@ -336,8 +373,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 ? c.surface1() : c.surface2();
         gui.fill(x, y, x + bw, y + bh, bg);
         String label = trans(b.label());
-        gui.drawString(font, label, x + (bw - font.width(label)) / 2,
-                y + (bh - font.lineHeight) / 2,
+        drawText(gui, label, x + (bw - textWidth(label)) / 2,
+                y + (bh - textLineH()) / 2,
                 b.isEnabled() ? c.textPrimary() : c.textDisabled());
         int border = b.isFocused() ? c.focus()
                 : b.state() == ButtonWidget.State.PRESSED ? c.accent()
@@ -375,9 +412,9 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     private int drawLabeledDropdown(GuiGraphics gui, String labelKey,
             DropdownWidget dd, int x, int y, int innerW) {
         TokenTheme.Spacing s = theme.spacing();
-        int labelW = font.width(trans(labelKey)) + s.pad8();
-        gui.drawString(font, trans(labelKey), x,
-                y + (s.rowHeight() - font.lineHeight) / 2,
+        int labelW = textWidth(trans(labelKey)) + s.pad8();
+        drawText(gui, trans(labelKey), x,
+                y + (s.rowHeight() - textLineH()) / 2,
                 theme.colors().textSecondary());
         drawDropdown(gui, dd, x + labelW, y,
                 Math.max(innerW - labelW, s.controlMin()));
@@ -390,8 +427,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         int h = s.rowHeight();
         dd.setBounds(new LayoutBox(LayoutNode.leaf(), x, y, w, h));
         gui.fill(x, y, x + w, y + h, c.surface1());
-        gui.drawString(font, trans(dd.selected()), x + s.pad8(),
-                y + (h - font.lineHeight) / 2, c.textPrimary());
+        drawText(gui, trans(dd.selected()), x + s.pad8(),
+                y + (h - textLineH()) / 2, c.textPrimary());
         gui.renderOutline(x, y, w, h, dd.isFocused() ? c.focus() : c.border());
         if (dd.isOpen()) {
             // A popup legitimately extends past the panel body — defer
@@ -414,8 +451,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 gui.fill(pb.x(), pb.y(), pb.x() + pb.width(), pb.y() + pb.height(),
                         SELECTED_TINT);
             }
-            gui.drawString(font, trans(dd.options().get(i)), pb.x() + s.pad8(),
-                    pb.y() + (pb.height() - font.lineHeight) / 2, c.textPrimary());
+            drawText(gui, trans(dd.options().get(i)), pb.x() + s.pad8(),
+                    pb.y() + (pb.height() - textLineH()) / 2, c.textPrimary());
             gui.renderOutline(pb.x(), pb.y(), pb.width(), pb.height(), c.border());
         }
     }
@@ -424,9 +461,9 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         TokenTheme.Spacing s = theme.spacing();
         TokenTheme.Colors c = theme.colors();
         int rowH = s.rowHeight();
-        int side = font.lineHeight + 4;
+        int side = textLineH() + 4;
         int bw = Math.min(innerW, side + s.pad8()
-                + font.width(trans(t.labelKey())) + s.pad4());
+                + textWidth(trans(t.labelKey())) + s.pad4());
         t.setBounds(new LayoutBox(LayoutNode.leaf(), x, y, bw, rowH));
         int boxY = y + (rowH - side) / 2;
         gui.fill(x, boxY, x + side, boxY + side, c.surface1());
@@ -434,8 +471,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             gui.fill(x + 3, boxY + 3, x + side - 3, boxY + side - 3, c.accent());
         }
         gui.renderOutline(x, boxY, side, side, t.isFocused() ? c.focus() : c.border());
-        gui.drawString(font, trans(t.labelKey()), x + side + s.pad8(),
-                y + (rowH - font.lineHeight) / 2,
+        drawText(gui, trans(t.labelKey()), x + side + s.pad8(),
+                y + (rowH - textLineH()) / 2,
                 t.isEnabled() ? c.textPrimary() : c.textDisabled());
         return y + rowH + s.pad4();
     }
@@ -490,8 +527,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             } else if (hoveredId != null && hoveredId.equals(row.id())) {
                 gui.fill(cx, rowTop, cx + innerW, rowTop + s.rowHeight(), HOVER_TINT);
             }
-            gui.drawString(font, row.label(), cx + s.pad8(),
-                    rowTop + (s.rowHeight() - font.lineHeight) / 2,
+            drawText(gui, row.label(), cx + s.pad8(),
+                    rowTop + (s.rowHeight() - textLineH()) / 2,
                     theme.colors().textPrimary());
         }
         gui.disableScissor();
@@ -512,8 +549,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         int h = s.rowHeight();
         gui.fill(x, y, x + w, y + h, c.surface1());
         boolean empty = searchField.text().isEmpty();
-        gui.drawString(font, trans(searchField.displayText()), x + s.pad8(),
-                y + (h - font.lineHeight) / 2,
+        drawText(gui, trans(searchField.displayText()), x + s.pad8(),
+                y + (h - textLineH()) / 2,
                 empty ? c.textDisabled() : c.textPrimary());
         if (searchField.isFocused()) {
             int caretX = x + s.pad8()
@@ -560,7 +597,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         }
         int ddW = 0;
         for (String opt : tagDropdown.options()) {
-            ddW = Math.max(ddW, font.width(trans(opt)));
+            ddW = Math.max(ddW, textWidth(trans(opt)));
         }
         ddW = Math.min(innerW, ddW + 2 * s.pad8());
         drawDropdown(gui, tagDropdown, cx, cy, ddW);
@@ -712,26 +749,31 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             int maxW, int rowH) {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
-        int lineH = font.lineHeight;
+        int lineH = textLineH();
         // The button column: cancel rightmost, pause/resume beside it.
         int bx = x + maxW - s.pad8();
         int by = y + (rowH - lineH) / 2;
+        // #168 (§32.13 hit-target audit): the button hit heights WERE
+        // lineH+4 ≈ 13 px — under the floor; controlMin now, the rect
+        // recentred on the label baseline.
+        int hitH = Math.max(s.controlMin(), lineH + 4);
+        int hy = by - (hitH - lineH) / 2;
         if (row.live()) {
             String cancelLabel = trans(PanelRows.KEY_JOBS_CANCEL);
-            int cancelW = font.width(cancelLabel);
+            int cancelW = textWidth(cancelLabel);
             bx -= cancelW;
-            gui.drawString(font, cancelLabel, bx, by, c.accent());
-            jobButtons.add(new JobButtonHit(bx - s.pad4(), by - 2,
-                    cancelW + 2 * s.pad4(), lineH + 4, row.requestId(),
+            drawText(gui, cancelLabel, bx, by, c.accent());
+            jobButtons.add(new JobButtonHit(bx - s.pad4(), hy,
+                    cancelW + 2 * s.pad4(), hitH, row.requestId(),
                     ACT_JOB_CANCEL));
             if (!row.cancelling()) {
                 String pauseLabel = trans(row.resumable()
                         ? PanelRows.KEY_JOBS_RESUME : PanelRows.KEY_JOBS_PAUSE);
-                int pauseW = font.width(pauseLabel);
+                int pauseW = textWidth(pauseLabel);
                 bx -= s.pad8() + pauseW;
-                gui.drawString(font, pauseLabel, bx, by, c.accent());
-                jobButtons.add(new JobButtonHit(bx - s.pad4(), by - 2,
-                        pauseW + 2 * s.pad4(), lineH + 4, row.requestId(),
+                drawText(gui, pauseLabel, bx, by, c.accent());
+                jobButtons.add(new JobButtonHit(bx - s.pad4(), hy,
+                        pauseW + 2 * s.pad4(), hitH, row.requestId(),
                         row.resumable() ? ACT_JOB_RESUME : ACT_JOB_PAUSE));
             }
         }
@@ -739,7 +781,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         String label = row.labelKey().isEmpty()
                 ? trans(PanelRows.KEY_NONE)
                 : trans(row.labelKey());
-        gui.drawString(font, label + " · " + trans(row.stateKey()), x, y,
+        drawText(gui, label + " · " + trans(row.stateKey()), x, y,
                 c.textPrimary());
         // The stats line: progress, then the measured rate/ETA — or the
         // labeled "measuring" state before the second sample (§32.12).
@@ -756,22 +798,22 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                         ? " · " + trans(PanelRows.KEY_JOBS_ETA,
                                 PanelRows.formatDuration(row.etaMillis()))
                         : "";
-                if (font.width(stats + ratePart + etaPart) <= textW) {
+                if (textWidth(stats + ratePart + etaPart) <= textW) {
                     stats = stats + ratePart + etaPart;
-                } else if (font.width(stats + ratePart) <= textW) {
+                } else if (textWidth(stats + ratePart) <= textW) {
                     stats = stats + ratePart;
                 } else if (!etaPart.isEmpty()
-                        && font.width(stats + etaPart) <= textW) {
+                        && textWidth(stats + etaPart) <= textW) {
                     stats = stats + etaPart;
                 }
             } else {
                 String measuring = " · " + trans(PanelRows.KEY_JOBS_MEASURING);
-                if (font.width(stats + measuring) <= textW) {
+                if (textWidth(stats + measuring) <= textW) {
                     stats = stats + measuring;
                 }
             }
         }
-        gui.drawString(font, stats, x, y + lineH, c.textSecondary());
+        drawText(gui, stats, x, y + lineH, c.textSecondary());
         return y + rowH;
     }
 

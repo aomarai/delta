@@ -41,13 +41,56 @@ public final class DockRenderer {
 
     private final TokenTheme theme;
     private final Font font;
+    /** #168 (§32.13): text-scale factor for the glyph draw seam. */
+    private final float uiScale;
     private final LayoutEngine engine = new LayoutEngine();
     private final SizeMeasurer measurer;
 
+    /**
+     * The 2-arg form delegates at scale 1f: raw MC draw calls,
+     * byte-identical to the pre-#168 path (ToolkitSpikeScreen relies
+     * on it — the spike golden sha must not move).
+     */
     public DockRenderer(TokenTheme theme, Font font) {
+        this(theme, font, 1f);
+    }
+
+    public DockRenderer(TokenTheme theme, Font font, float uiScale) {
         this.theme = theme;
         this.font = font;
+        this.uiScale = uiScale;
         this.measurer = node -> theme.spacing().rowHeight();
+    }
+
+    /** Scaled line height for centring text in scaled boxes. */
+    private int textLineH() {
+        return uiScale == 1f ? font.lineHeight
+                : Math.max(1, Math.round(font.lineHeight * uiScale));
+    }
+
+    /** Scaled text-width metric. */
+    private int textWidth(String text) {
+        return uiScale == 1f ? font.width(text)
+                : Math.max(0, Math.round(font.width(text) * uiScale));
+    }
+
+    /**
+     * #168 glyph seam: at 1f the raw MC call; off 1f the pose scales
+     * the glyphs by the SAME factor UiScale scaled the metrics by.
+     */
+    private void drawText(GuiGraphics gui, String text, float x, float y,
+            int color) {
+        if (uiScale == 1f) {
+            gui.drawString(font, text, (int) x, (int) y, color);
+            return;
+        }
+        // gui.pose() is this MC version's 2D matrix stack
+        // (Matrix3x2fStack): two-arg translate/scale, pushMatrix/pop.
+        gui.pose().pushMatrix();
+        gui.pose().translate(x, y);
+        gui.pose().scale(uiScale, uiScale);
+        gui.drawString(font, text, 0, 0, color);
+        gui.pose().popMatrix();
     }
 
     /**
@@ -207,9 +250,9 @@ public final class DockRenderer {
                 gui.fill(hx, hy, hx + header.width(), hy + header.height(),
                         theme.colors().surface1());
                 String title = decorator == null ? null : decorator.panelTitle(p.id());
-                gui.drawString(font, title != null ? title : "panel:" + p.id(),
+                drawText(gui, title != null ? title : "panel:" + p.id(),
                         hx + theme.spacing().pad4(),
-                        hy + (header.height() - font.lineHeight) / 2,
+                        hy + (header.height() - textLineH()) / 2,
                         theme.colors().textPrimary());
                 boolean bodyDrawn = decorator != null && decorator.drawPanelBody(
                         gui, p.id(), bx, by, body.width(), body.height());
@@ -219,7 +262,7 @@ public final class DockRenderer {
                             bx + theme.spacing().pad4() + 16,
                             by + theme.spacing().pad4() + 16,
                             theme.colors().accent());
-                    gui.drawString(font, "elevation-1 body",
+                    drawText(gui, "elevation-1 body",
                             bx + theme.spacing().pad4() + 24,
                             by + theme.spacing().pad4() + 4,
                             theme.colors().textSecondary());
@@ -246,13 +289,13 @@ public final class DockRenderer {
                 int cx = sx;
                 for (int i = 0; i < t.panelIds().size(); i++) {
                     String id = t.panelIds().get(i);
-                    int tw = font.width(id) + theme.spacing().pad8();
+                    int tw = textWidth(id) + theme.spacing().pad8();
                     boolean active = i == t.activeIndex();
                     gui.fill(cx, sy, cx + tw, sy + strip.height(),
                             active ? theme.colors().accent()
                                     : theme.colors().surface1());
-                    gui.drawString(font, id, cx + theme.spacing().pad4(),
-                            sy + (strip.height() - font.lineHeight) / 2,
+                    drawText(gui, id, cx + theme.spacing().pad4(),
+                            sy + (strip.height() - textLineH()) / 2,
                             active ? theme.colors().accentText()
                                     : theme.colors().textSecondary());
                     cx += tw + theme.spacing().pad4();
@@ -262,7 +305,7 @@ public final class DockRenderer {
                 int by = oy + body.y();
                 gui.fill(bx, by, bx + body.width(), by + body.height(),
                         theme.colors().surface1());
-                gui.drawString(font, "tabs: active=" + activeId,
+                drawText(gui, "tabs: active=" + activeId,
                         bx + theme.spacing().pad4(),
                         by + theme.spacing().pad4(),
                         theme.colors().textPrimary());
