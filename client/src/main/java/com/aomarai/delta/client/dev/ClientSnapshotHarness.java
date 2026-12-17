@@ -18,6 +18,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.tutorial.TutorialSteps;
 import net.minecraft.core.BlockPos;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelData;
@@ -143,6 +144,12 @@ public final class ClientSnapshotHarness {
     /** Stable output name for the text-scale capture. */
     static final String SCALE_SNAPSHOT_NAME = "snapshot-ui-scale.png";
 
+    /** UI pseudo-locale gate (#169 UI5d): "1" captures the shell under the pseudo-locale. */
+    static final String UI_PSEUDO_LOCALE_ENV = "DELTA_DEV_UI_PSEUDO_LOCALE";
+
+    /** Stable output name for the pseudo-locale capture. */
+    static final String PSEUDO_SNAPSHOT_NAME = "snapshot-ui-pseudo.png";
+
     private static final Logger LOGGER = LoggerFactory.getLogger("delta.client.smoke");
 
     private static final String worldId = gate();
@@ -173,6 +180,9 @@ public final class ClientSnapshotHarness {
 
     /** UI text-scale mode (#168 UI5c): read once — 0 (absent) = off. */
     private static final int UI_TEXTSCALE = textScalePct();
+
+    /** UI pseudo-locale mode (#169 UI5d): read once — "1" = on. */
+    private static final boolean UI_PSEUDO_LOCALE = "1".equals(System.getenv(UI_PSEUDO_LOCALE_ENV));
 
     /** Parse the scale lane's percent; missing or unparsable = off. */
     private static int textScalePct() {
@@ -219,8 +229,12 @@ public final class ClientSnapshotHarness {
                 LOGGER.info("Delta client smoke: UI text-scale mode on (pct={})"
                         + " (shell UI reflows at the scaled theme)", UI_TEXTSCALE);
             }
+            if (UI_PSEUDO_LOCALE) {
+                LOGGER.info("Delta client smoke: UI pseudo-locale mode on (shell UI "
+                        + "rendered under diacritics + ~40% expansion + markers)");
+            }
         } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0) {
+                || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0 || UI_PSEUDO_LOCALE) {
             LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — capture ignored",
                     UI_SPIKE ? UI_SPIKE_ENV
                             : UI_SHELL ? UI_SHELL_ENV
@@ -228,9 +242,11 @@ public final class ClientSnapshotHarness {
                                             : UI_QUICKMENU ? UI_QUICKMENU_ENV
                                                     : UI_BUILDER ? UI_BUILDER_ENV
                                                             : UI_ONBOARDING ? UI_ONBOARDING_ENV
-                                                                    : UI_TEXTSCALE > 0
-                                                                            ? UI_TEXTSCALE_ENV
-                                                                            : UI_HELP_ENV,
+                                                    : UI_TEXTSCALE > 0
+                                                            ? UI_TEXTSCALE_ENV
+                                                            : UI_PSEUDO_LOCALE
+                                                                    ? UI_PSEUDO_LOCALE_ENV
+                                                                    : UI_HELP_ENV,
                     DEV_ENV);
         }
     }
@@ -361,7 +377,8 @@ public final class ClientSnapshotHarness {
                         LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
                                 SPIKE_WARM_TICKS);
                     } else if (UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                            || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0) {
+                            || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0
+                            || UI_PSEUDO_LOCALE) {
                         shellScreen = new EditorShellScreen();
                         mc.getToastManager().clear();
                         mc.setScreen(shellScreen);
@@ -377,7 +394,8 @@ public final class ClientSnapshotHarness {
                 // The screen renders every frame here: font atlases load
                 // and profiler frames accumulate before the shot.
                 if ((UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
-                        || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0)
+                        || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0
+                        || UI_PSEUDO_LOCALE)
                         && ticks == 20 && shellScreen != null) {
                     // #152 UI4 / #162 UI3a / #164 UI3c / #165 UI3d / #166 UI5a:
                     // seed the capture state through the screen's dev hook —
@@ -414,6 +432,14 @@ public final class ClientSnapshotHarness {
                         // the same factor.
                         shellScreen.seedUi4CaptureState();
                         shellScreen.seedTextScaleCaptureState(UI_TEXTSCALE);
+                    } else if (UI_PSEUDO_LOCALE) {
+                        // #169 UI5d: the default UI4 content under the
+                        // pseudo-locale — injected BEFORE the seed so even
+                        // seed-time resolution sees transformed strings.
+                        // Nothing re-injects a language between here and
+                        // the shot (the lane never reloads resources).
+                        injectPseudoLocale();
+                        shellScreen.seedUi4CaptureState();
                     } else {
                         shellScreen.seedUi4CaptureState();
                     }
@@ -549,10 +575,11 @@ public final class ClientSnapshotHarness {
                             : UI_BUILDER ? BUILDER_SNAPSHOT_NAME
                                     : UI_ONBOARDING ? ONBOARDING_SNAPSHOT_NAME
                                             : UI_HELP ? HELP_SNAPSHOT_NAME
-                                                    : UI_TEXTSCALE > 0 ? SCALE_SNAPSHOT_NAME
-                                                            : UI_KEYBINDS ? KB_SNAPSHOT_NAME
-                                                            : UI_SHELL ? SHELL_SNAPSHOT_NAME
-                                                                    : SNAPSHOT_NAME);
+                                                    : UI_PSEUDO_LOCALE ? PSEUDO_SNAPSHOT_NAME
+                                                            : UI_TEXTSCALE > 0 ? SCALE_SNAPSHOT_NAME
+                                                                    : UI_KEYBINDS ? KB_SNAPSHOT_NAME
+                                                                    : UI_SHELL ? SHELL_SNAPSHOT_NAME
+                                                                            : SNAPSHOT_NAME);
             Files.copy(file.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
             if (out.length() == 0) {
                 fail("empty-snapshot", "bytes=0");
@@ -628,8 +655,18 @@ public final class ClientSnapshotHarness {
                                 + "profiler={} snapshot={} bytes={} image={}x{}",
                         worldId, UI_TEXTSCALE,
                         shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
-                        out.getAbsolutePath(), out.length(),
-                        img.getWidth(), img.getHeight());
+                        out.getAbsolutePath(), out.length(), img.getWidth(), img.getHeight());
+            } else if (UI_PSEUDO_LOCALE) {
+                // #169 UI5d: the shell UI under the pseudo-locale
+                // (diacritics + ~40% expansion + «» markers), seeded
+                // through the dev hook — the §32.14 expansion-tolerance
+                // proof; exit 0 = no crash under long strings, the
+                // no-clipping audit runs offline on the artifact.
+                LOGGER.info("Delta client smoke: PSEUDO LOCALE OK world={} keys={} "
+                                + "profiler={} snapshot={} bytes={} image={}x{}",
+                        worldId, pseudoKeys,
+                        shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
+                        out.getAbsolutePath(), out.length(), img.getWidth(), img.getHeight());
             } else if (UI_KEYBINDS) {
                 // #162 UI3a: the keybind editor modal, seeded through the
                 // dev hook — same contract as the shell lane (the
@@ -738,6 +775,32 @@ public final class ClientSnapshotHarness {
                 + ",sections:" + s.sections() + ",quads:" + s.quads()
                 + ",vertices:" + s.vertices() + ",buildNanos:" + s.buildNanos()
                 + ",meshBytes:" + s.meshBytes();
+    }
+
+    /** Keys in the injected pseudo-locale (the proof line's keys= token). */
+    private static int pseudoKeys;
+
+    /**
+     * #169 UI5d: inject the pseudo-locale Language and self-check it —
+     * markers must survive resolution and %s placeholders must be
+     * preserved exactly (MC formats arguments into the resolved string;
+     * a mangled placeholder breaks the string). A failed self-check is
+     * an infrastructure failure, never a silent pass.
+     */
+    private static void injectPseudoLocale() {
+        PseudoLanguage lang = PseudoLanguage.fromShippedLang();
+        Language.inject(lang);
+        pseudoKeys = lang.keyCount();
+        String probe = Language.getInstance().getOrDefault("delta.ui.menu.help", "?");
+        String argsProbe = Language.getInstance()
+                .getOrDefault("delta.command.fill.accepted", "?");
+        boolean markers = probe.startsWith(PseudoLocale.LEFT_MARKER)
+                && probe.endsWith(PseudoLocale.RIGHT_MARKER);
+        boolean args = PseudoLocale.countPlaceholders(argsProbe) == 1;
+        if (!markers || !args) {
+            fail("pseudo-locale-verify", "markers=" + markers + " args=" + args);
+        }
+        LOGGER.info("Delta client smoke: pseudo-locale injected (keys={})", pseudoKeys);
     }
 
     private static void fail(String reason, String detail) {

@@ -22,6 +22,12 @@
 # the UI1 editor shell (snapshot-ui-shell.png) under the same
 # non-comparing contract — baselines start with UI2's stable tool panels.
 #
+# #169 adds a fourth: the UI pseudo-locale lane
+# (DELTA_DEV_UI_PSEUDO_LOCALE=1) captures the editor shell under
+# diacritics + ~40% expansion + «» markers (snapshot-ui-pseudo.png) —
+# the §32.14 expansion-tolerance leg; same non-comparing contract, the
+# no-clipping audit runs offline on the artifact.
+#
 # Smoke-lane decision (§17.13 "implementer's judgment", MEASURED —
 # L78): FULL-WINDOW BOOT is achievable on ubuntu-latest-class runners.
 # Xvfb + llvmpipe provides GL 4.6 Core on the dev VM; the mod constructs,
@@ -52,7 +58,7 @@ jobs:
   preview:
     name: nightly-preview
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/gradle-env
@@ -170,6 +176,36 @@ jobs:
           mkdir -p snapshot-out
           cp adapter/run/client/snapshot-ui-shell.png snapshot-out/
           cp adapter/run/client/logs/latest.log snapshot-out/client-shell-latest.log
+          exit $rc
+      - name: Run the UI pseudo-locale lane (#169 — non-blocking evidence)
+        # Fourth headless boot on the same staged fixture: the harness
+        # injects the pseudo-locale (diacritics + ~40% expansion + «»
+        # markers, %s placeholders preserved verbatim) at warm tick 20
+        # and captures the seeded editor shell under it
+        # (snapshot-ui-pseudo.png). Exit 0 = no crash under long strings;
+        # the no-clipping audit runs offline on the artifact (§32.14).
+        # Non-comparing, like the other UI legs.
+        env:
+          DELTA_DEV_UI_PSEUDO_LOCALE: '1'
+          DELTA_DEV_CLIENT_SNAPSHOT: delta-nightly
+        run: |
+          set -o pipefail
+          # The shell boot's halt(0) skips shutdown hooks — clear its lock.
+          rm -f adapter/run/client/saves/delta-nightly/session.lock
+          timeout 600 xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :adapter:runClient --no-daemon 2>&1 | tee client-pseudo.log
+          rc=$?
+          echo "pseudo-run rc=$rc"
+          grep -q "PSEUDO LOCALE OK" client-pseudo.log || {
+            echo "::error::PSEUDO LOCALE OK proof line missing"; exit 1; }
+          grep "PSEUDO LOCALE OK" client-pseudo.log | grep -Eq 'bytes=[1-9]' || {
+            echo "::error::pseudo proof line reports bytes=0 — empty screenshot"; exit 1; }
+          grep "PSEUDO LOCALE OK" client-pseudo.log | grep -Eq 'keys=[1-9]' || {
+            echo "::error::pseudo proof line reports keys=0 — pseudo-locale never injected"; exit 1; }
+          test -s adapter/run/client/snapshot-ui-pseudo.png || {
+            echo "::error::pseudo snapshot PNG missing or empty"; exit 1; }
+          mkdir -p snapshot-out
+          cp adapter/run/client/snapshot-ui-pseudo.png snapshot-out/
+          cp adapter/run/client/logs/latest.log snapshot-out/client-pseudo-latest.log
           exit $rc
       - name: Upload preview artifacts (§17.7 pattern)
         if: always()
