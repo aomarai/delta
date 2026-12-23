@@ -148,6 +148,28 @@ tasks.matching { it.name.startsWith('run') }.configureEach {
             'NeoGradle dev runs are not configuration-cache compatible')
 }
 
+// Deployable mod jar: aggregates adapter + sibling modules. The MOD_CLASSES
+// virtual-jar trick above only works in dev runs; a distribution jar needs
+// one real artifact with every module's classes and resources plus the
+// expanded META-INF/neoforge.mods.toml. Opt-in (./gradlew :adapter:modJar)
+// so plain builds don't pay for aggregation.
+tasks.register('modJar', Jar) {
+    dependsOn ':core:classes', ':core:processResources',
+              ':network:classes', ':network:processResources',
+              ':client:classes', ':client:processResources',
+              ':server:classes', ':server:processResources',
+              'classes', 'processResources'
+    archiveBaseName = mod_id
+    archiveVersion = mod_version
+    from sourceSets.main.output
+    ['core', 'network', 'client', 'server'].each { name ->
+        from project(":$name").sourceSets.main.output
+    }
+    manifest {
+        attributes('Manifest-Version': '1.0')
+    }
+}
+
 // Expand mod metadata placeholders into META-INF/neoforge.mods.toml.
 tasks.withType(ProcessResources).configureEach {
     def replaceProperties = [
