@@ -27,6 +27,7 @@ public final class DefaultKeybinds {
     public static final int KEY_C = 67;
     public static final int KEY_D = 68;
     public static final int KEY_F = 70;
+    public static final int KEY_J = 74;
     public static final int KEY_K = 75;
     public static final int KEY_M = 77;
     public static final int KEY_R = 82;
