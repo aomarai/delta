@@ -156,10 +156,12 @@ PASTE rebind colliding with the Fill default, proving the modal, rows,
 markers and the conflict slot in one frame.
 
 Escape is NOT a bind: §32.6 cascade — panel popups/search focus →
-settings → menu → rail search text → pending corner → tool active — and
-it never closes the editor. Tab / Shift+Tab walk the focus order
-(§32.13, wrapping both ends). A focused panel widget consumes its key
-set BEFORE the router runs (F favorites the selected palette row, Enter
+settings → menu → rail search text → pending corner → tool active —
+then, when nothing is left to cancel, it exits the editor (#204: the
+stages cancel, the exhausted press exits). Tab / Shift+Tab walk the
+focus order (§32.13, wrapping both ends). A focused panel widget
+consumes its key set BEFORE the router runs (F favorites the selected
+palette row, Enter
 confirms a dropdown); the focused palette search field eats every key
 (the same contract as the rail search — a letter that is also a tool
 bind must type, never switch tools).

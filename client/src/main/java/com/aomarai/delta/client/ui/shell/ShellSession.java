@@ -164,15 +164,31 @@ public final class ShellSession {
     /**
      * Apply one Escape press (§32.6 cascade): cancel the gesture, else
      * clear pending tool state, else leave the tool for the neutral
-     * cursor, else nothing. NEVER closes the editor (§32.6 property,
-     * executable via {@link EscapeCascade#closesEditor}).
+     * cursor. Returns {@code true} when a layer was cancelled. When
+     * {@code false} (NEUTRAL — nothing left to cancel) the cascade is
+     * exhausted and the caller exits the editor (#204): the stages
+     * themselves never close it, only the exhausted press does.
      */
-    public void advanceEscape() {
+    public boolean advanceEscape() {
         switch (escapeStage()) {
-            case GESTURE -> gesturePending = false;
-            case TOOL_PENDING -> toolStatePending = false;
-            case TOOL_ACTIVE -> clearTool();
-            case NEUTRAL -> { /* nothing left to cancel */ }
+            case GESTURE -> {
+                gesturePending = false;
+                return true;
+            }
+            case TOOL_PENDING -> {
+                toolStatePending = false;
+                return true;
+            }
+            case TOOL_ACTIVE -> {
+                clearTool();
+                return true;
+            }
+            case NEUTRAL -> {
+                return false;
+            }
+            default -> {
+                return false;
+            }
         }
     }
 
