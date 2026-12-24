@@ -84,7 +84,7 @@ classpath; `Ctrl` means `MOD_CONTROL_OR_COMMAND`, i.e. Cmd on macOS):
 | `ui.palette` | Ctrl/Cmd+K | real — opens the command palette (#163 UI3b) |
 | `ui.quick_menu` | Left Alt | real — hold-to-open quick menu; toggle alternative in settings (#164 UI3c) |
 | `ui.help_mode` | F1 | real — toggles help mode: hover any control for a plain-language description (#167 UI5b); vanilla binds no F-keys |
-| builder toggle (global bind, not a router action) | V | real — production `KeyMapping` (`BuilderKeybinds`), remappable in vanilla controls; world-side consume in `BuilderTick`, in-surface consume in the screen's keyPressed (#165 UI3d). Delta-table integration (editor row + overrides storage) is a follow-up — the router only runs inside a screen and the toggle must work from the world |
+| editor toggle (global bind, not a router action) | V | real — production `KeyMapping` (`EditorKeybinds`), remappable in vanilla controls; world-side consume in `EditorTick`, in-surface consume in the screen's keyPressed (V exits). Delta-table integration (editor row + overrides storage) is a follow-up — the router only runs inside a screen and the toggle must work from the world |
 
 Every bind is real infrastructure from day one: registered in the router,
 remappable (overrides-only storage, `KeybindCodec` v1), conflict-checked
@@ -232,60 +232,36 @@ and the palette indexes it (§32.3 :4493 "no hidden gestures").
   wheel pans, the #172 pattern applied to the last fixed-height
   modal.
 
-### Builder surface (#165 UI3d, §32.8, §32.3 mode table)
+### Editor entry (§32.3 mode table)
 
-Builder mode is the casual-builder surface: "intentionally small and
-stays out of the way" (§32.8) — a minimal presentation ON the shell
-screen (no top bar, rail, dock, floaters or menus), entered with the
-global V bind or automatically in creative when configured, and
-exited back to play with the same key.
+V opens the editor directly — there is no separate builder surface;
+the shell screen is the entry point, and the same key exits back to
+play. The ADR-24 flight grant covers the whole shell session.
 
-- **Entry** (§32.3 mode table): the toggle bind (`BuilderKeybinds`,
+- **Entry** (§32.3 mode table): the toggle bind (`EditorKeybinds`,
   production-registered, bare V — free in vanilla and unused by the
-  Delta router) or the settings row "Auto builder in creative"
-  (additive `builderAutoCreative` config field, default off) — the
-  auto rule is edge-triggered per level join (`BuilderTick`), so
-  leaving the surface never immediately re-opens it.
-- **Hotbar strip** — the pure `BuilderHotbar` default set on the
-  number keys 1–9: the five P0 tools, the three axis locks and the
-  grid-snap toggle. Slots activate by number key or click; tools and
-  axis locks route through `handleAction` (the same path as the rail),
-  the snap toggle flips the move tool's setting directly. Named sets,
-  per-player storage and set switching are P1 (parity matrix §34.4);
-  virtual hotbar slots stay with ADR-36 (Proposed).
-- **Denied-with-reason** (§32.3 :4075-4076, §19.4): gated slots read
-  the server's `S2CPermissionSummary` (retained by
-  `PermissionSummaryHandler.latest()` — the UI ladder the handler's
-  contract anticipated): a denied slot draws dimmed with its reason
-  key on hover, and activating it speaks the reason as a status —
-  never silence. The client never re-derives permissions.
-- **Flight** — the ADR-24 grant is shared across modes (one grant for
-  the shell session); since #165 the bookkeeping is the pure
-  `FlightGrant` (saved state includes the flying speed), so exiting
-  builder restores the exact pre-entry abilities — speed included
-  (the acceptance regression, unit-tested). **Shift + wheel** adjusts
-  the granted speed (§32.8 :4347 "scroll adjusts when a modifier is
-  held"); the numeric readout sits above the strip. The bounds are
-  named constants with origin comments (`FLY_SPEED_MIN/MAX/STEP`,
-  AGENTS "limits and budgets" rule); v1 does not persist the speed.
-- **Measurement visibility** (§32.8 :4474-4475): the selection-size
-  readout (the bounding box's measured dimensions while a selection
-  exists), the hint strip (the active tool's actions — the existing
-  `HintBar`) and the job chip stay visible; the status line moves to
-  the viewport edge (no rail to offset it).
+  Delta router) or the settings row "Auto editor in creative"
+  (additive `editorAutoCreative` config field, default off) — the
+  auto rule is edge-triggered per level join (`EditorTick`), so
+  leaving the shell never immediately re-opens it.
+- **Flight** — the ADR-24 grant is one per shell session; the
+  bookkeeping is the pure `FlightGrant` (saved state includes the
+  flying speed), so exiting restores the exact pre-entry abilities —
+  speed included (the acceptance regression, unit-tested). **Shift +
+  wheel** adjusts the granted speed ("scroll adjusts when a modifier
+  is held"). The bounds are named constants with origin comments
+  (`FLY_SPEED_MIN/MAX/STEP`, AGENTS "limits and budgets" rule); v1
+  does not persist the speed.
 - **Transitions** (§32.3 :4073-4076 "mode changes are immediate"):
-  V toggles the surface from any mode (editor → builder keeps the
-  screen open, chrome swaps); the "Editor mode…" link (top-right,
-  §32.8 :4344) opens the editor presentation; V or the exit path
-  restores flight and closes. Tool, selection, axis-lock and hint
-  state survive every transition (pure `ShellSession` tests pin it).
-- **v1 limitations (documented, not stubbed)**: the surface is
+  V exits the shell from the world entry bind; tool, selection,
+  axis-lock and hint state survive every transition (pure
+  `ShellSession` tests pin it).
+- **v1 limitations (documented, not stubbed)**: the shell is
   screen-based — while it is open, viewport input belongs to it
-  (the §32.6 ownership rule; `handleKeybinds` gating was verified
-  against the mapped jar's bytecode for this PR), so world building
-  resumes on exit. A true no-surface in-world HUD ties to the ADR-36
-  prototype. The builder bind is not in the Delta keybind table (see
-  the Keybinds row above).
+  (the §32.6 ownership rule), so world building resumes on exit. A
+  true no-surface in-world HUD ties to the ADR-36 prototype. The
+  editor bind is not in the Delta keybind table (see the Keybinds
+  row above).
 
 ### Onboarding (#166 UI5a, §32.9 "the UI teaches itself")
 
@@ -293,9 +269,7 @@ First-launch overlay: `OnboardingModel` (pure, MC-free, unit-tested) —
 four skippable steps (enter editor mode / pick a tool / select a
 region / undo), each highlighting the REAL UI element: the screen
 dims, the target rect gets a ring + tint, and a card carries the step
-text with Skip/Back/Next controls. Target rects adapt to the current
-presentation — in builder mode the rail/top bar do not draw, so the
-hotbar strip and the "Editor mode…" chip stand in for them. Opens at
+text with Skip/Back/Next controls. Opens at
 the first shell open while `overlayDone` is false; consumes EVERY
 input while open (Escape = skip, Enter/→ = next, ← = back); topmost
 over all modals.
@@ -340,12 +314,12 @@ hover-explanation mode:
   persisted): while ON, hovering ANY control shows a plain-language
   description from ONE table (`HelpDescriptions`, pure, unit-tested:
   every enabled menu row, every rail tool — reusing its EXISTING
-  `.desc` key, every dock panel, the chip(s), the overlay/confirm
+  `.desc` key, every dock panel,   the chip(s), the overlay/confirm
   buttons and the rail toggle) through ONE render path
-  (`drawHelpTooltip`). The rail tool rows and builder strip slots
-  keep their richer pre-existing hover tooltips (#149/#165 — name +
-  shortcut + description / label + denial reason); the generic path
-  never double-tooltips them. Help mode OFF is zero visual change.
+  (`drawHelpTooltip`). The rail tool rows keep their richer
+  pre-existing hover tooltip (#149 — name + shortcut + description);
+  the generic path never double-tooltips them. Help mode OFF is zero
+  visual change.
 - **Cheat sheet**: the Help menu row (un-deferred from UI3a — the
   `DEFERRED_UI3` set, its reason constant and lang key are gone)
   opens a read-only modal: `HelpModel.cheatSheet(labelOf,

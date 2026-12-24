@@ -1,23 +1,23 @@
 package com.aomarai.delta.client.ui.shell;
 
 /**
- * The ADR-24 flight grant/restore bookkeeping (#165 UI3d): the saved
- * pre-entry ability state and the granted flag, PURE (no MC types) so
- * the regression "exiting builder mode restores the pre-entry flight
- * state" is unit-testable without bootstrapping Minecraft. The
- * game-facing layer ({@code EditorShellScreen}) reads the live values
- * from the player's {@code Abilities}, hands them to {@link #grant} on
- * entry, and re-applies {@link #mayfly()}/{@link #flying()}/
+ * The ADR-24 flight grant/restore bookkeeping: the saved pre-entry
+ * ability state and the granted flag, PURE (no MC types) so the
+ * regression "exiting the shell restores the pre-entry flight state"
+ * is unit-testable without bootstrapping Minecraft. The game-facing
+ * layer ({@code EditorShellScreen}) reads the live values from the
+ * player's {@code Abilities}, hands them to {@link #grant} on entry,
+ * and re-applies {@link #mayfly()}/{@link #flying()}/
  * {@link #flySpeed()} when {@link #restore} returns true.
  *
  * <p>ADR-24 semantics preserved exactly: granting is idempotent (a
- * second grant while already granted changes nothing — the editor and
- * builder entry share one grant), restore without a grant is a no-op,
- * and leaving the mode restores the PRIOR values byte-for-byte so
- * creative play outside the shell is untouched. {@code flySpeed} joins
- * the saved state with #165: the builder surface adjusts flight speed
- * (§32.8 "flight speed"), and the mode exit must put the pre-entry
- * speed back even if the editor path never touched it.
+ * second grant while already granted changes nothing — one grant per
+ * shell session), restore without a grant is a no-op, and leaving
+ * the shell restores the PRIOR values byte-for-byte so creative play
+ * outside the shell is untouched. {@code flySpeed} joins the saved
+ * state: Shift+wheel adjusts flight speed while the shell is open,
+ * and the exit must put the pre-entry speed back even if the editor
+ * path never touched it.
  */
 public final class FlightGrant {
 

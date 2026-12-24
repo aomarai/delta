@@ -46,9 +46,7 @@ import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.DeltaFeedback;
 import com.aomarai.delta.network.DeltaFeedbackQueue;
 import com.aomarai.delta.network.JobPhase;
-import com.aomarai.delta.network.PermissionSummaryHandler;
 import com.aomarai.delta.network.S2CEditEstimate;
-import com.aomarai.delta.network.S2CPermissionSummary;
 import java.awt.Desktop;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -79,7 +77,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FormattedText;
-import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Abilities;
 import net.neoforged.fml.loading.FMLPaths;
@@ -139,14 +136,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      */
     private static EditorShellScreen openShell;
 
-    /**
-     * #165: the mode the next screen open starts in — the global
-     * builder entry ({@link #openBuilder}) sets it, {@code ensureInit}
-     * consumes it. Static like {@code SESSION}: the session survives
-     * close/reopen, the pending mode must not leak across opens.
-     */
-    private static EditorMode pendingMode;
-
     /** Harness-facing per-frame panel timings (shell capture proof). */
     public final UiProfiler profiler = new UiProfiler();
 
@@ -170,10 +159,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final int SETTINGS_ROWS = 10;
     private static final long STATUS_TTL_NS = 5_000_000_000L;
     private static final int DRAG_THRESHOLD = 4;
-
-    // Builder strip geometry (#165): the slot chip width; the height is
-    // the token rowHeight and the gap pad4 (drawBuilderHud).
-    private static final int BH_SLOT_W = 30;
 
     private ShellConfig config;
     private ShellSession session;
@@ -374,25 +359,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      */
     private static final int HELP_W = 260;
 
-    // Builder surface (#165 UI3d, §32.8): the minimal presentation on
-    // this screen — hotbar strip + hint strip + selection readout +
-    // flight readout; no rail/dock/panels/top bar. Slot rects are
-    // draw-cached for the click path; the denial cache rebuilds only
-    // when the server's permission summary changes (L74: no
-    // per-frame allocation on the draw path).
-    private List<BuilderHotbar.Slot> bhSlots = BuilderHotbar.defaultSet();
-    /** The summary the denial cache was built from (identity check). */
-    private S2CPermissionSummary bhFactsFor;
-    private final List<int[]> bhSlotRects = new ArrayList<>();
-    private int bhLinkX;
-    private int bhLinkY;
-    private int bhLinkW;
-    private int bhLinkH;
-
-    // ADR-24 flight grant/restore — pure bookkeeping since #165
+    // ADR-24 flight grant/restore — pure bookkeeping
     // ({@link FlightGrant}): the saved state includes the flying speed
-    // the builder surface adjusts (§32.8), so the mode exit restores
-    // it too — the acceptance regression is unit-tested pure.
+    // the shell adjusts (Shift+wheel), so the exit restores it too —
+    // the acceptance regression is unit-tested pure.
     private final FlightGrant flight = new FlightGrant();
 
     // Status feedback (§32.6 last-action line, TTL). UI2 (#151): the
@@ -471,17 +441,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         openShell = this;
     }
 
-    /**
-     * #165 global builder entry (§32.3 mode table "Entry: a toggle
-     * key"): {@code BuilderTick} opens the screen in the builder
-     * presentation when the toggle bind (or the auto-creative rule)
-     * fires from the world.
-     */
-    public static void openBuilder() {
-        pendingMode = EditorMode.BUILDER;
-        Minecraft.getInstance().setScreen(new EditorShellScreen());
-    }
-
     @Override
     public boolean isPauseScreen() {
         // §32.3: the editor coexists with play — the world keeps running.
@@ -526,12 +485,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         registerRouter();
         rebuildFocusOrder();
         grantFlight();
-        if (pendingMode != null) {
-            // #165: the global builder entry rides the mode through a
-            // static (the SESSION shape) — consumed exactly once.
-            session.setMode(pendingMode);
-            pendingMode = null;
-        }
         // #166: the first-launch overlay (§32.9) — open once, ever;
         // the safe-practice tip fires on opens when it is eligible.
         onboarding = new OnboardingModel(config.onboarding());
@@ -753,9 +706,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         Abilities ab = mc.player.getAbilities();
         flight.grant(ab.mayfly, ab.flying, ab.getFlyingSpeed());
         // ADR-24: the editor camera is the player's body; creative-style
-        // flight keeps the builder mobile while movement stays server-subject.
-        // One grant covers the whole shell session — the builder and the
-        // editor share it (#165).
+        // flight keeps the player mobile while movement stays
+        // server-subject. One grant covers the whole shell session.
         ab.mayfly = true;
         ab.flying = true;
         mc.player.onUpdateAbilities();
@@ -814,9 +766,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     }
 
     /**
-     * Leaves editor OR builder surface (#165): mode → normal play,
-     * config saved, flight restored (speed included — ADR-24), screen
-     * closed. The builder toggle exits through here (§32.8).
+     * Leaves the editor: mode → normal play, config saved, flight
+     * restored (speed included — ADR-24), screen closed.
      */
     private void exitEditor() {
         session.setMode(EditorMode.NORMAL);
@@ -828,7 +779,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
     @Override
     public void onClose() {
-        pendingMode = null;
         if (initialized) {
             syncConfig();
             saveConfig();
@@ -865,39 +815,24 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
         long frameStart = System.nanoTime();
         profiler.beginFrame(frameStart);
-        // #165: the builder presentation (§32.8 "intentionally small")
-        // replaces the editor chrome — no top bar, rail, dock or
-        // floaters; the hint strip, status, chip, modals and the
-        // selection readout stay (the minimal HUD: selection size and
-        // the small job indicator).
-        boolean builder = session.mode() == EditorMode.BUILDER;
-        if (!builder) {
-            profiler.beginPanel("topbar");
-            drawTopBar(gui, w);
-            profiler.endPanel();
-            profiler.beginPanel("rail");
-            drawRail(gui);
-            profiler.endPanel();
-            profiler.beginPanel("dock");
-            drawDockArea(gui);
-            profiler.endPanel();
-        }
-        profiler.beginPanel("builder");
-        drawBuilderHud(gui, w, h);
+        profiler.beginPanel("topbar");
+        drawTopBar(gui, w);
+        profiler.endPanel();
+        profiler.beginPanel("rail");
+        drawRail(gui);
+        profiler.endPanel();
+        profiler.beginPanel("dock");
+        drawDockArea(gui);
         profiler.endPanel();
         profiler.beginPanel("hintbar");
         drawHintBar(gui, w, h);
         profiler.endPanel();
-        if (!builder) {
-            profiler.beginPanel("floaters");
-            drawFloaters(gui);
-            profiler.endPanel();
-        }
+        profiler.beginPanel("floaters");
+        drawFloaters(gui);
+        profiler.endPanel();
         profiler.beginPanel("overlay");
-        if (!builder) {
-            drawDropHighlight(gui);
-            drawMenuDropdown(gui);
-        }
+        drawDropHighlight(gui);
+        drawMenuDropdown(gui);
         if (settingsOpen) {
             drawSettings(gui, w, h);
         }
@@ -1109,12 +1044,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     }
 
     // ------------------------------------------------------------------
-    // Builder surface (#165 UI3d, §32.8)
+    // Flight speed (Shift+wheel)
     // ------------------------------------------------------------------
 
     /**
-     * Flight-speed bounds + step for the builder scroll adjustment
-     * (§32.8 :4347 "scroll adjusts when a modifier is held"). Origin of
+     * Flight-speed bounds + step for the Shift+wheel adjustment
+     * ("scroll adjusts when a modifier is held"). Origin of
      * the numbers (AGENTS: "limits and budgets come from configuration
      * or named constants with comments explaining their origin"):
      * vanilla creative flight runs ≈0.05–1.0, the max leaves headroom
@@ -1126,169 +1061,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     private static final float FLY_SPEED_MAX = 2.0f;
     private static final float FLY_SPEED_STEP = 0.05f;
 
-    /**
-     * The builder HUD (§32.8): the hotbar strip (the default set on the
-     * number keys), the selection-size readout, the flight-speed
-     * readout and the editor link (:4344 "a link to open editor mode").
-     * Everything else lives in editor mode — the strip is the only
-     * chrome. No per-frame allocation beyond the hovered tooltip: the
-     * denial cache rebuilds only when the server summary changes (L74).
-     */
-    private void drawBuilderHud(GuiGraphics gui, int w, int h) {
-        if (session.mode() != EditorMode.BUILDER) {
-            bhSlotRects.clear();
-            bhLinkW = 0;
-            return;
-        }
-        // Stale editor hit-rects must never stay clickable (§32.8: the
-        // surface replaces the chrome, it does not layer on it).
-        menuRects.clear();
-        toolRows.clear();
-        TokenTheme.Colors c = theme.colors();
-        TokenTheme.Spacing s = theme.spacing();
-        S2CPermissionSummary summary =
-                PermissionSummaryHandler.latest().orElse(null);
-        if (summary != bhFactsFor) {
-            bhFactsFor = summary;
-            bhSlots = BuilderHotbar.applyDenials(denialReasons(summary));
-        }
-        int lineH = textLineH();
-        int slotW = BH_SLOT_W;
-        int slotH = s.rowHeight();
-        int gap = s.pad4();
-        int stripW = bhSlots.size() * slotW + (bhSlots.size() - 1) * gap
-                + 2 * s.pad8();
-        int x0 = (w - stripW) / 2;
-        int y0 = layBodyBottom - s.pad4() - slotH;
-        // Selection size (§32.8 "minimal HUD: selection size"): the
-        // bounding box's measured dimensions while a selection exists —
-        // the same lang key as the hover readout (§32.6).
-        Optional<Selection> bb = session.toolState().selection().boundingBox();
-        if (bb.isPresent()) {
-            Selection b = bb.get();
-            Component size = Component.translatable("delta.ui.status.selection_size",
-                    formatCount(b.maxX() - b.minX() + 1),
-                    formatCount(b.maxY() - b.minY() + 1),
-                    formatCount(b.maxZ() - b.minZ() + 1));
-            drawTextBackdrop(size, s.pad8(),
-                    y0 - lineH - s.pad4(), c.textPrimary(), c.surface0());
-        }
-        bhSlotRects.clear();
-        BuilderHotbar.Slot hovered = null;
-        int hoveredX = 0;
-        for (int i = 0; i < bhSlots.size(); i++) {
-            BuilderHotbar.Slot slot = bhSlots.get(i);
-            int sx = x0 + s.pad8() + i * (slotW + gap);
-            int sy = y0;
-            boolean active = builderSlotActive(slot);
-            boolean hover = mx >= sx && mx < sx + slotW && my >= sy && my < sy + slotH;
-            boolean denied = slot.deniedReasonKey() != null;
-            gui.fill(sx, sy, sx + slotW, sy + slotH,
-                    active ? c.accent() : hover ? c.surface2()
-                            : withAlpha(c.surface0(), 160));
-            gui.renderOutline(sx, sy, slotW, slotH,
-                    denied ? c.textDisabled() : active ? c.accent()
-                            : hover ? c.focus() : c.border());
-            if (slot.icon() != null) {
-                IconAtlas.IconRect icon = atlas.find(slot.icon(), 16).orElse(null);
-                int ix = sx + (slotW - 16) / 2;
-                int iy = sy + (slotH - 16) / 2;
-                if (icon != null) {
-                    DockRenderer.drawAtlasRect(gui, atlas, ix, iy, icon);
-                } else {
-                    // A missing icon must be a VISIBLE defect (§32.5).
-                    gui.fill(ix, iy, ix + 16, iy + 16, c.remove());
-                }
-            } else {
-                drawText(slot.glyph(),
-                        sx + (slotW - textWidth(slot.glyph())) / 2,
-                        sy + (slotH - lineH) / 2,
-                        denied ? c.textDisabled()
-                                : active ? c.accentText() : c.textPrimary());
-            }
-            bhSlotRects.add(new int[] {sx, sy, slotW, slotH});
-            if (hover) {
-                hovered = slot;
-                hoveredX = sx;
-            }
-        }
-        // Flight-speed readout (§32.8 "numeric readout") — right, above
-        // the strip; Shift+wheel adjusts it (mouseScrolled).
-        Minecraft mc = Minecraft.getInstance();
-        float speed = mc.player != null
-                ? mc.player.getAbilities().getFlyingSpeed() : FLY_SPEED_MIN;
-        Component flightText = Component.translatable("delta.ui.builder.flight",
-                String.format(Locale.ROOT, "%.2f", speed));
-        drawTextBackdrop(flightText,
-                w - s.pad8() - textWidth(flightText.getString()), y0 - lineH - s.pad4(),
-                c.textPrimary(), c.surface0());
-        // The editor link (:4344) — top-right chip.
-        String linkText =
-                Component.translatable("delta.ui.builder.editor_link").getString();
-        bhLinkW = textWidth(linkText) + s.pad8();
-        // #168 (§32.13 hit-target audit): ≥ controlMin (was 13 px).
-        bhLinkH = Math.max(s.controlMin(), lineH + s.pad4());
-        bhLinkX = w - s.pad8() - bhLinkW;
-        bhLinkY = s.pad4();
-        boolean linkHot = mx >= bhLinkX && mx < bhLinkX + bhLinkW
-                && my >= bhLinkY && my < bhLinkY + bhLinkH;
-        gui.fill(bhLinkX, bhLinkY, bhLinkX + bhLinkW, bhLinkY + bhLinkH,
-                withAlpha(c.surface0(), 160));
-        gui.renderOutline(bhLinkX, bhLinkY, bhLinkW, bhLinkH,
-                linkHot ? c.focus() : c.border());
-        drawText(linkText, bhLinkX + s.pad8() / 2,
-                bhLinkY + (bhLinkH - lineH) / 2, c.textPrimary());
-        // Hover tooltip: the label, plus the denial reason when the
-        // server says no (§32.3 :4075-4076 "the reason, not silence").
-        if (hovered != null) {
-            MutableComponent tip = Component.translatable(hovered.labelKey());
-            if (hovered.deniedReasonKey() != null) {
-                tip.append(" — ").append(Component.translatable(
-                        hovered.deniedReasonKey()));
-            }
-            drawTextBackdrop(tip,
-                    clamp(hoveredX, s.pad8(),
-                            Math.max(s.pad8(), w - textWidth(tip.getString()) - s.pad8())),
-                    y0 - 2 * lineH - 2 * s.pad4(), c.textPrimary(), c.surface0());
-        }
-    }
-
-    /** Which state lights a strip slot (#165): tool, axis lock, snap. */
-    private boolean builderSlotActive(BuilderHotbar.Slot slot) {
-        switch (slot.kind()) {
-            case TOOL:
-                return slot.id().substring("tool.".length())
-                        .equals(session.activeToolId());
-            case AXIS_LOCK:
-                return slot.glyph().equals(session.axisLock());
-            case SNAP_TOGGLE:
-            default:
-                return session.toolState().move().snapToGrid();
-        }
-    }
-
-    /** The number-key activation (#165): route or speak the denial. */
-    private void activateBuilderSlot(int index) {
-        if (index < 0 || index >= bhSlots.size()) {
-            return;
-        }
-        BuilderHotbar.Slot slot = bhSlots.get(index);
-        if (slot.deniedReasonKey() != null) {
-            // §32.3 :4075-4076: the denial speaks — never silence.
-            setStatus(slot.deniedReasonKey());
-            return;
-        }
-        if (slot.kind() == BuilderHotbar.Kind.SNAP_TOGGLE) {
-            MoveSettings m = session.toolState().move();
-            session.toolState().setMove(new MoveSettings(!m.snapToGrid()));
-            return;
-        }
-        // Tools and axis locks route through the keybind actions — the
-        // same handleAction path the rail and menu rows use.
-        handleAction(slot.actionId());
-    }
-
-    /** #165: Shift+wheel adjusts the granted flight speed (§32.8 :4347). */
+    /** Shift+wheel adjusts the granted flight speed. */
     private void adjustFlySpeed(float delta) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) {
@@ -1299,64 +1072,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 Math.min(FLY_SPEED_MAX, ab.getFlyingSpeed() + delta));
         ab.setFlyingSpeed(next);
         mc.player.onUpdateAbilities();
-    }
-
-    /**
-     * #165: into the builder surface from editor/normal — the editor
-     * chrome closes (§32.8 "stays out of the way"); the quick menu and
-     * the palette stay reachable (routers run in every mode). The
-     * flight grant is already held (ADR-24 — one grant for the shell
-     * session), so no ability change happens here.
-     */
-    private void enterBuilder() {
-        session.toggleBuilderMode();
-        closeCommandPalette();
-        settingsOpen = false;
-        keybindEditorOpen = false;
-        openMenu = -1;
-        if (searchFocused) {
-            searchFocused = false;
-            search.setLength(0);
-        }
-    }
-
-    /**
-     * #165 §32.8 :4344 "a link to open editor mode": builder → editor,
-     * the chrome returns on the next frame; flight and all session
-     * state are untouched (§32.3 "mode changes are immediate").
-     */
-    private void enterEditorFromBuilder() {
-        session.setMode(EditorMode.EDITOR);
-    }
-
-    /**
-     * The denial map for the strip (§32.3 :4075-4076, §19.4): every
-     * gated slot whose server-summary flag is false carries its reason
-     * key. The client never re-derives permissions — it reads the
-     * server's summary ({@code S2CPermissionSummary}'s contract).
-     */
-    private static Map<String, String> denialReasons(S2CPermissionSummary s) {
-        if (s == null) {
-            return Map.of();
-        }
-        Map<String, String> out = new LinkedHashMap<>();
-        for (BuilderHotbar.Slot slot : BuilderHotbar.defaultSet()) {
-            Optional<BuilderHotbar.ToolGate> gate = BuilderHotbar.gateOf(slot.id());
-            if (gate.isPresent() && !summaryAllows(s, gate.get())) {
-                out.put(slot.id(), BuilderHotbar.deniedReasonKey(slot.id()));
-            }
-        }
-        return out;
-    }
-
-    private static boolean summaryAllows(S2CPermissionSummary s,
-            BuilderHotbar.ToolGate gate) {
-        return switch (gate) {
-            case CAN_USE -> s.canUse();
-            case CAN_MUTATE -> s.canMutate();
-            case CAN_FILL -> s.canFill();
-            case CAN_REPLACE -> s.canReplace();
-        };
     }
 
     private void drawHintBar(GuiGraphics gui, int w, int h) {
@@ -1640,10 +1355,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                         Component.translatable("delta.ui.settings.quick_menu_mode")
                                 .getString(),
                         quickMenuModeName(), SUB_NONE, SUB_NONE),
-                new SettingsDef("builder_auto",
-                        Component.translatable("delta.ui.settings.builder_auto")
+                new SettingsDef("editor_auto",
+                        Component.translatable("delta.ui.settings.editor_auto")
                                 .getString(),
-                        onOff(config.builderAutoCreative()), SUB_NONE, SUB_NONE),
+                        onOff(config.editorAutoCreative()), SUB_NONE, SUB_NONE),
                 new SettingsDef("keybinds",
                         Component.translatable("delta.ui.settings.keybinds")
                                 .getString(),
@@ -2390,11 +2105,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             return;
         }
         int y = layBodyBottom - textLineH() - theme.spacing().pad4();
-        // #165: the builder surface has no rail — the status line sits
-        // at the viewport edge instead of the rail offset.
-        int x = session.mode() == EditorMode.BUILDER
-                ? theme.spacing().pad8()
-                : layRailW + theme.spacing().pad8();
+        int x = layRailW + theme.spacing().pad8();
         drawTextBackdrop(statusComponent, x, y,
                 theme.colors().textPrimary(), theme.colors().surface0());
     }
@@ -2867,25 +2578,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             toggleJobsFloater();
             return true;
         }
-        // #165 builder surface (§32.8): the strip slots and the editor
-        // link take the press; the rest of the body is consumed — the
-        // surface stays out of the way, world input resumes on exit,
-        // and stale editor regions (rail rows, menu rects) never fire.
-        if (session.mode() == EditorMode.BUILDER) {
-            for (int i = 0; i < bhSlotRects.size(); i++) {
-                int[] r = bhSlotRects.get(i);
-                if (x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) {
-                    activateBuilderSlot(i);
-                    return true;
-                }
-            }
-            if (bhLinkW > 0 && x >= bhLinkX && x < bhLinkX + bhLinkW
-                    && y >= bhLinkY && y < bhLinkY + bhLinkH) {
-                enterEditorFromBuilder();
-                return true;
-            }
-            return true;
-        }
         // #151 UI2: panel widgets and open dropdown popups take the
         // press before the chrome below — a popup can extend past its
         // panel body, so this is not gated to the dock strip.
@@ -3170,11 +2862,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     confirmBodyMaxScroll);
             return true;
         }
-        // #165 (§32.8 :4347 "scroll adjusts when a modifier is held"):
-        // Shift + wheel adjusts the granted flight speed in builder
-        // mode; the readout above the strip shows the value.
-        if (session.mode() == EditorMode.BUILDER
-                && Minecraft.getInstance().options.keyShift.isDown()) {
+        // Shift + wheel adjusts the granted flight speed.
+        if (Minecraft.getInstance().options.keyShift.isDown()) {
             adjustFlySpeed(scrollY > 0 ? FLY_SPEED_STEP : -FLY_SPEED_STEP);
             return true;
         }
@@ -3288,21 +2977,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             return true;
         }
-        // #165 builder surface (§32.8): the number keys activate the
-        // hotbar strip; V toggles the surface — from builder it exits
-        // to play, from editor/normal it enters. Bare V matches no
-        // Delta bind (PASTE is Ctrl+V) and the modal branches above
-        // keep priority (capture, palette, quick menu).
-        if (key >= 49 && key <= 57 && session.mode() == EditorMode.BUILDER) {
-            activateBuilderSlot(key - 49);
-            return true;
-        }
+        // V exits the shell from the world entry bind (EditorTick
+        // opens from the world). Bare V matches no Delta bind (PASTE
+        // is Ctrl+V) and the modal branches above keep priority
+        // (capture, palette, quick menu).
         if (key == DefaultKeybinds.KEY_V) {
-            if (session.mode() == EditorMode.BUILDER) {
-                exitEditor();
-            } else {
-                enterBuilder();
-            }
+            exitEditor();
             return true;
         }
         // #151 UI2: a focused panel widget consumes its keys before the
@@ -4410,13 +4090,13 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                                     : ShellConfig.QM_MODE_TOGGLE);
                     saveConfig();
                 }
-                // #165: auto-entry in creative (§32.3 mode table "Entry:
-                // a toggle key, or automatically in creative when
+                // Auto-entry in creative (§32.3 mode table "Entry: a
+                // toggle key, or automatically in creative when
                 // configured"). The row redraws with the new value —
                 // that IS the feedback.
-                case "builder_auto" -> {
-                    config = config.withBuilderAutoCreative(
-                            !config.builderAutoCreative());
+                case "editor_auto" -> {
+                    config = config.withEditorAutoCreative(
+                            !config.editorAutoCreative());
                     saveConfig();
                 }
                 case "keybinds" -> {
@@ -4984,9 +4664,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     /**
      * Help mode's hover tooltip (#167, §32.9 item 4): the ONE generic
      * path — every control routes through HelpDescriptions' single
-     * table. Rail tool rows and builder strip slots keep their OWN
-     * richer hover tooltips (#149/#165) and are never routed here:
-     * one table, no double tooltip.
+     * table. Rail tool rows keep their OWN richer hover tooltip (#149)
+     * and are never routed here: one table, no double tooltip.
      */
     private void drawHelpTooltip(GuiGraphics gui, int w, int h) {
         String id = helpHoverTarget();
@@ -5013,10 +4692,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     /**
      * The control under the cursor for help mode's tooltip, or null.
      * Guards: help mode off, any open modal/overlay (the tooltip
-     * describes the chrome, never a dialog), builder mode's stale
-     * editor rects (the strip keeps its own tooltips; the editor-link
-     * chip has none of its own and routes here). Tool rows are NOT
-     * routed: the rail's own tooltip is a superset (#149).
+     * describes the chrome, never a dialog). Tool rows are NOT routed:
+     * the rail's own tooltip is a superset (#149).
      */
     private String helpHoverTarget() {
         if (session == null || !initialized || !config.helpMode()) {
@@ -5025,13 +4702,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (helpModalOpen || settingsOpen || keybindEditorOpen || commandPaletteOpen
                 || quickMenuOpen || pendingConfirm != null
                 || (onboarding != null && onboarding.isOpen())) {
-            return null;
-        }
-        if (session.mode() == EditorMode.BUILDER) {
-            if (bhLinkW > 0 && mx >= bhLinkX && mx < bhLinkX + bhLinkW
-                    && my >= bhLinkY && my < bhLinkY + bhLinkH) {
-                return "chip:editor_link";
-            }
             return null;
         }
         double x = mx;
@@ -5110,10 +4780,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
 
     /**
      * The first-launch overlay (§32.9 :4353-4354): skippable, four
-     * steps, each highlighting the REAL UI element of the CURRENT
-     * presentation — in builder mode the rail/top bar do not draw, so
-     * the strip and the editor link stand in for them. Dim the
-     * screen, ring + tint the target, card with the step text and the
+     * steps, each highlighting the REAL UI element. Dim the screen,
+     * ring + tint the target, card with the step text and the
      * Skip/Back/Next controls.
      */
     private void drawOnboarding(GuiGraphics gui, int w, int h) {
@@ -5125,7 +4793,6 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         TokenTheme.Colors c = theme.colors();
         TokenTheme.Spacing s = theme.spacing();
         int lineH = textLineH();
-        boolean builder = session.mode() == EditorMode.BUILDER;
         // The target rect — the real element (§32.9 :4354).
         int tx;
         int ty;
@@ -5133,40 +4800,24 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int th;
         switch (step.target()) {
             case TOPBAR -> {
-                if (builder && bhLinkW > 0) {
-                    tx = bhLinkX;
-                    ty = bhLinkY;
-                    tw = bhLinkW;
-                    th = bhLinkH;
-                } else {
-                    tx = 0;
-                    ty = 0;
-                    tw = w;
-                    th = layTopH;
-                }
+                tx = 0;
+                ty = 0;
+                tw = w;
+                th = layTopH;
             }
             case RAIL -> {
-                if (builder && bhSlotRects.size() >= 9) {
-                    int[] first = bhSlotRects.get(0);
-                    int[] last = bhSlotRects.get(8);
-                    tx = first[0] - s.pad4();
-                    ty = first[1] - s.pad4();
-                    tw = last[0] + last[2] - first[0] + 2 * s.pad4();
-                    th = first[3] + 2 * s.pad4();
-                } else {
-                    tx = 0;
-                    ty = layTopH;
-                    tw = layRailW;
-                    th = layBodyBottom - layTopH;
-                }
-            }
-            case VIEWPORT -> {
-                tx = builder ? 0 : layRailW;
+                tx = 0;
                 ty = layTopH;
-                tw = builder ? w : w - layRailW;
+                tw = layRailW;
                 th = layBodyBottom - layTopH;
             }
-            default -> { // HINTBAR — drawn in both modes.
+            case VIEWPORT -> {
+                tx = layRailW;
+                ty = layTopH;
+                tw = w - layRailW;
+                th = layBodyBottom - layTopH;
+            }
+            default -> { // HINTBAR.
                 tx = 0;
                 ty = h - layTopH;
                 tw = w;
@@ -5190,10 +4841,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int cy;
         switch (step.target()) {
             case RAIL -> {
-                // Editor: beside the rail column; builder: above the
-                // strip (both are near it — the card never covers it).
-                cx = builder ? (w - cardW) / 2 : tx + tw + s.pad8();
-                cy = builder ? ty - cardH - s.pad8() : ty + s.pad16();
+                // Beside the rail column — the card never covers it.
+                cx = tx + tw + s.pad8();
+                cy = ty + s.pad16();
             }
             case VIEWPORT -> {
                 cx = tx + Math.max(s.pad8(), (tw - cardW) / 2);
@@ -5203,8 +4853,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 cx = (w - cardW) / 2;
                 cy = ty - cardH - s.pad8();
             }
-            default -> { // TOPBAR — under the bar, chip-centered in builder.
-                cx = builder ? tx + tw / 2 - cardW / 2 : (w - cardW) / 2;
+            default -> { // TOPBAR — under the bar.
+                cx = (w - cardW) / 2;
                 cy = ty + th + s.pad8();
             }
         }
@@ -5287,24 +4937,4 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 hover ? c.textPrimary() : c.textSecondary());
     }
 
-    /**
-     * DEV-ONLY capture-lane seed (#165): the builder presentation with
-     * a seeded selection box, the fill tool active and the X axis
-     * locked — the hotbar strip (slot states), the hint strip, the
-     * selection-size readout and the flight readout render
-     * deterministically: the strip is centered and cursor-independent,
-     * the lane has no mouse. Mirrors {@code seedQuickMenuCaptureState}.
-     * NEVER called from a release path; NEVER saves config.
-     */
-    public void seedBuilderCaptureState() {
-        if (session == null) {
-            return;
-        }
-        session.setMode(EditorMode.BUILDER);
-        session.setActiveToolId("fill");
-        session.toggleAxisLock("X");
-        SelectionState sel = session.toolState().selection();
-        sel.clear();
-        sel.addBox(Selection.box(10, 64, -20, 19, 67, -11));
-    }
 }

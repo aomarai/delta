@@ -10,8 +10,8 @@ import java.util.Set;
  * The persisted editor-shell configuration (§32.16 "client preferences
  * (panels, tool settings, theme, keybinds) stored as versioned JSON in
  * the client config directory"): theme name, UI settings (including
- * the quick menu invocation mode, #164, the builder auto-creative
- * entry, #165, the onboarding state, #166, and help mode, #167), the
+ * the quick menu invocation mode, #164, the editor auto-creative
+ * entry, the onboarding state, #166, and help mode, #167), the
  * active preset, the
  * dock tree (nullable — an empty dock is legitimate: every panel
  * detached to floaters), the floaters list, keybind overrides (§32.11
@@ -26,7 +26,7 @@ import java.util.Set;
  */
 public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
         boolean railExpanded, boolean hintPinned, boolean hudVisible,
-        boolean mouseSwapButtons, String quickMenuMode, boolean builderAutoCreative,
+        boolean mouseSwapButtons, String quickMenuMode, boolean editorAutoCreative,
         String preset, DockNode dockRoot, List<FloatingWindow> floaters,
         Map<String, Keybind> keybindOverrides, OnboardingState onboarding,
         boolean helpMode) {
@@ -92,7 +92,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
             String preset) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                editorAutoCreative, preset, dockRoot, floaters, keybindOverrides,
                 onboarding, helpMode);
     }
 
@@ -102,7 +102,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
             String theme) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                editorAutoCreative, preset, dockRoot, floaters, keybindOverrides,
                 onboarding, helpMode);
     }
 
@@ -110,7 +110,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
     public ShellConfig withQuickMenuMode(String quickMenuMode) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                editorAutoCreative, preset, dockRoot, floaters, keybindOverrides,
                 onboarding, helpMode);
     }
 
@@ -118,15 +118,15 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
     public ShellConfig withKeybinds(Map<String, Keybind> keybindOverrides) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                editorAutoCreative, preset, dockRoot, floaters, keybindOverrides,
                 onboarding, helpMode);
     }
 
-    /** The same config with the builder auto-creative entry replaced (#165). */
-    public ShellConfig withBuilderAutoCreative(boolean builderAutoCreative) {
+    /** The same config with the editor auto-creative entry replaced. */
+    public ShellConfig withEditorAutoCreative(boolean editorAutoCreative) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                editorAutoCreative, preset, dockRoot, floaters, keybindOverrides,
                 onboarding, helpMode);
     }
 
@@ -134,7 +134,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
     public ShellConfig withOnboarding(OnboardingState onboarding) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                editorAutoCreative, preset, dockRoot, floaters, keybindOverrides,
                 onboarding, helpMode);
     }
 
@@ -142,7 +142,7 @@ public record ShellConfig(String theme, boolean reduceMotion, int textScalePct,
     public ShellConfig withHelpMode(boolean helpMode) {
         return new ShellConfig(theme, reduceMotion, textScalePct, railExpanded,
                 hintPinned, hudVisible, mouseSwapButtons, quickMenuMode,
-                builderAutoCreative, preset, dockRoot, floaters, keybindOverrides,
+                editorAutoCreative, preset, dockRoot, floaters, keybindOverrides,
                 onboarding, helpMode);
     }
 }

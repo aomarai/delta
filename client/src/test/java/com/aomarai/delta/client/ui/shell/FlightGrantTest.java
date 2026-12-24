@@ -7,11 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * ADR-24 flight bookkeeping (#165 UI3d): grant saves the pre-entry
- * abilities, restore hands them back exactly — including the flying
- * speed the builder surface adjusts (§32.8 "flight speed"). The
- * acceptance regression lives here: exiting builder mode restores the
- * pre-entry flight state, speed included.
+ * ADR-24 flight bookkeeping: grant saves the pre-entry abilities,
+ * restore hands them back exactly — including the flying speed
+ * Shift+wheel adjusts while the shell is open. The acceptance
+ * regression lives here: exiting the shell restores the pre-entry
+ * flight state, speed included.
  */
 class FlightGrantTest {
 
@@ -30,8 +30,8 @@ class FlightGrantTest {
     void secondGrantIsANoOpAndKeepsTheFirstSavedState() {
         FlightGrant grant = new FlightGrant();
         assertTrue(grant.grant(false, false, 0.05f));
-        // The editor and builder entry share one grant: a second grant
-        // must NOT overwrite the saved state with mid-flight values.
+        // One grant per shell session: a second grant must NOT
+        // overwrite the saved state with mid-flight values.
         assertFalse(grant.grant(true, true, 1.0f));
         assertTrue(grant.restore());
         assertFalse(grant.mayfly(), "saved state is the FIRST entry's");
@@ -50,9 +50,8 @@ class FlightGrantTest {
     void restoreHandsBackTheExactPriorStateIncludingSpeed() {
         FlightGrant grant = new FlightGrant();
         grant.grant(true, false, 0.2f);
-        // The builder surface adjusts flight speed mid-session (§32.8);
-        // the mode exit puts the pre-entry speed back — the #165
-        // acceptance regression, pure.
+        // Shift+wheel adjusts flight speed mid-session; the shell exit
+        // puts the pre-entry speed back — the acceptance regression, pure.
         assertTrue(grant.restore());
         assertTrue(grant.mayfly());
         assertFalse(grant.flying());
