@@ -7,8 +7,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * §32.6 escape contract: one press cancels one layer (gesture → tool
- * pending → tool → nothing), NEUTRAL saturates, and the editor NEVER
- * closes on Escape — the property is executable, not just documented.
+ * pending → tool → nothing), NEUTRAL saturates, and no cascade STAGE
+ * closes the editor — the property is executable, not just documented.
+ * Amended by #204: the exhausted (NEUTRAL) press exits screen-side.
  */
 class EscapeCascadeTest {
 
@@ -43,13 +44,14 @@ class EscapeCascadeTest {
     }
 
     @Test
-    void escapeNeverClosesTheEditor() {
-        // §32.6: "It never closes the editor unexpectedly."
+    void cascadeStagesNeverCloseTheEditor() {
+        // §32.6: no stage closes the editor — only the exhausted
+        // NEUTRAL press exits, and that is screen-side (#204).
         assertFalse(EscapeCascade.closesEditor());
         EscapeCascade.Stage stage = EscapeCascade.Stage.GESTURE;
         for (int i = 0; i < 10; i++) {
             assertFalse(EscapeCascade.closesEditor(),
-                    "press " + i + " closed the editor");
+                    "stage " + stage + " closed the editor");
             stage = EscapeCascade.next(stage);
         }
         assertEquals(EscapeCascade.Stage.NEUTRAL, stage);

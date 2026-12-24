@@ -3,14 +3,14 @@ package com.aomarai.delta.client.ui.shell;
 /**
  * The consistent-cancel cascade of §32.6: "Escape cancels the current
  * gesture, then clears the tool's pending state, then (if nothing is
- * pending) leaves the tool for the neutral cursor. It never closes the
- * editor unexpectedly."
+ * pending) leaves the tool for the neutral cursor."
  *
  * <p>Pure state machine: {@link #next} advances one stage per Escape
- * press and saturates at {@link Stage#NEUTRAL} (further presses are
- * no-ops — exiting the editor is the mode toggle's job, §32.3, never
- * Escape). {@link #closesEditor} pins the never-close property as an
- * executable fact.
+ * press and saturates at {@link Stage#NEUTRAL}. The stages themselves
+ * never close the editor — {@link #closesEditor} pins that as an
+ * executable fact. Amended by #204: once the cascade saturates (a
+ * press lands on NEUTRAL with nothing left to cancel), the screen
+ * exits the editor — Esc is the intuitive exit, V stays the toggle.
  */
 public final class EscapeCascade {
 
@@ -52,7 +52,10 @@ public final class EscapeCascade {
         return Stage.NEUTRAL;
     }
 
-    /** The §32.6 property, executable: no cascade stage closes the editor. */
+    /**
+     * The §32.6 property, executable: no cascade STAGE closes the
+     * editor (the exhausted press exits screen-side, #204).
+     */
     public static boolean closesEditor() {
         return false;
     }

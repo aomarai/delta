@@ -128,19 +128,21 @@ class ShellSessionTest {
         session.setGesturePending(true);
         session.setToolStatePending(true);
         assertEquals(EscapeCascade.Stage.GESTURE, session.escapeStage());
-        session.advanceEscape();
+        assertTrue(session.advanceEscape());
         assertFalse(session.gesturePending());
         assertTrue(session.toolStatePending());
 
-        session.advanceEscape(); // TOOL_PENDING
+        assertTrue(session.advanceEscape()); // TOOL_PENDING
         assertFalse(session.toolStatePending());
         assertEquals(EscapeCascade.Stage.TOOL_ACTIVE, session.escapeStage());
 
-        session.advanceEscape(); // TOOL_ACTIVE → neutral cursor
+        assertTrue(session.advanceEscape()); // TOOL_ACTIVE → neutral cursor
         assertNull(session.activeToolId());
         assertEquals(EscapeCascade.Stage.NEUTRAL, session.escapeStage());
 
-        session.advanceEscape(); // saturates, never closes
+        // Exhausted: returns false so the screen exits (#204); the
+        // session itself never changes mode on Escape.
+        assertFalse(session.advanceEscape());
         assertEquals(EditorMode.NORMAL, session.mode());
         assertEquals(EscapeCascade.Stage.NEUTRAL, session.escapeStage());
     }

@@ -2891,12 +2891,13 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             return true;
         }
         if (key == KEY_ESCAPE) {
-            // §32.6: Escape cancels layers, NEVER closes the editor.
-            // The quick menu draws topmost (#164), so its ESC goes
-            // first; then the command palette (#163); then the modal
-            // confirm dialog's ESC cancels the dialog (§31.14); then
-            // the panel layer's ESC (open popups, palette search
-            // focus) — it owns those semantics (§32.13).
+            // §32.6 (amended #204): Escape cancels layers first, then
+            // exits the editor when nothing is left to cancel. The
+            // quick menu draws topmost (#164), so its ESC goes first;
+            // then the command palette (#163); then the modal confirm
+            // dialog's ESC cancels the dialog (§31.14); then the panel
+            // layer's ESC (open popups, palette search focus) — it
+            // owns those semantics (§32.13).
             if (quickMenuOpen) {
                 if (qmModel != null) {
                     qmModel.escape();
@@ -2948,7 +2949,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 cancelPendingGesture();
                 return true;
             }
-            session.advanceEscape();
+            // #204: the cascade is exhausted — nothing left to cancel.
+            // Esc exits the editor (inner layers closed above, in order).
+            if (!session.advanceEscape()) {
+                exitEditor();
+            }
             return true;
         }
         if (keybindEditorOpen) {
