@@ -900,10 +900,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         gui.renderOutline(searchX, searchY, SEARCH_W, searchH,
                 searchHot ? c.focus() : c.border());
         if (search.length() == 0 && !searchFocused) {
+            // #200: placeholder is body text — textSecondary (≥4.5:1),
+            // not textDisabled (3:1 component target, reads as black).
             drawText(
                     Component.translatable("delta.ui.search.placeholder").getString(),
                     searchX + s.pad4(), searchY + (searchH - textLineH()) / 2,
-                    c.textDisabled());
+                    c.textSecondary());
         } else {
             drawText(search.toString(), searchX + s.pad4(),
                     searchY + (searchH - textLineH()) / 2, c.textPrimary());
@@ -1223,10 +1225,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         int hoveredY = 0;
         for (MenuRow row : rows) {
             if (row.item() == null) {
-                // Section title row.
+                // Section title row — body text: textSecondary (#200).
                 drawText(sectionTitleAt(menu, row.y() - layTopH),
                         row.x() + s.pad8(), row.y() + (rowH - textLineH()) / 2,
-                        c.textDisabled());
+                        c.textSecondary());
                 continue;
             }
             MenuModel.Item item = row.item();
@@ -1535,8 +1537,9 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             String cat = Component.translatable(e.categoryKey()).getString();
             int catW = textWidth(cat);
             int rightEdge = sx + sw - s.pad8();
+            // Body text — textSecondary (#200), not textDisabled.
             drawText(cat, rightEdge - catW,
-                    ry + (rowH - lineH) / 2, c.textDisabled());
+                    ry + (rowH - lineH) / 2, c.textSecondary());
             // §32.13 not-color-alone: the clash also carries a "!" marker.
             String bindText = modifierPrefix(e.effective().modifier())
                     + keyName(e.effective().keyCode());
@@ -1560,7 +1563,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             // §32.9 empty state: say what happened, never a blank list.
             drawText(Component.translatable(
                     "delta.ui.keybinds.no_matches").getString(),
-                    sx + s.pad8(), y + (rowH - lineH) / 2, c.textDisabled());
+                    sx + s.pad8(), y + (rowH - lineH) / 2, c.textSecondary());
         }
         // Footer buttons, right-aligned (§32.13: hit targets ≥ controlMin).
         int by = sy + sh - s.pad8() - btnH;
@@ -1580,7 +1583,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             TokenTheme.Spacing s, int sx, int sw, int y,
             List<KeybindEditorModel.Entry> rows) {
         String text;
-        int color = c.textDisabled();
+        int color = c.textSecondary(); // info slot is body text (#200)
         if (kbModel != null && kbStop >= 1 && kbStop <= rows.size()) {
             List<String> conflicts = rows.get(kbStop - 1).conflicts();
             if (!conflicts.isEmpty()) {
@@ -1815,7 +1818,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         // found, the way the keybind editor counts its rows.
         String info = rows.size() + "/" + model.all().size();
         drawText(info, sx + sw - s.pad8() - textWidth(info), y,
-                c.textDisabled());
+                c.textSecondary()); // body text (#200)
         y += lineH + s.pad4();
         // Pull the selection into the window WHEN IT MOVES; wheel panning
         // persists until the next selection change (the cpLastSel gate).
@@ -1845,7 +1848,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 int scW = textWidth(e.shortcut());
                 drawText(e.shortcut(),
                         sx + sw - s.pad8() - scW, ry + (rowH - lineH) / 2,
-                        c.textDisabled());
+                        c.textSecondary()); // body text (#200)
             }
             cpRows.add(new CpRow(sx, ry, sw, rowH, i));
             if (focused) {
@@ -1856,7 +1859,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             // §32.9 item 3: a no-results state WITH the next action.
             drawText(Component.translatable(
                     "delta.ui.palette.no_matches", cpQuery).getString(),
-                    sx + s.pad8(), y + (rowH - lineH) / 2, c.textDisabled());
+                    sx + s.pad8(), y + (rowH - lineH) / 2, c.textSecondary());
         }
         // Purpose footer (§32.9 item 7): the selected entry's
         // description; the keyboard hint when there is nothing to say.
@@ -2091,7 +2094,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 int scW = textWidth(e.shortcut());
                 drawText(e.shortcut(),
                         sx + sw - s.pad8() - scW, ry + (rowH - lineH) / 2,
-                        c.textDisabled());
+                        c.textSecondary()); // body text (#200)
             }
             qmRows.add(new QmRow(sx, ry, sw, rowH, i));
             if (lit) {
@@ -3903,7 +3906,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             if (toast.codeName() != null) {
                 drawText("[" + toast.codeName() + "]",
-                        boxX + s.pad8(), ty, c.textDisabled());
+                        boxX + s.pad8(), ty, c.textSecondary()); // body text (#200)
             }
             y += boxH + s.pad4();
         }
