@@ -2955,6 +2955,21 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             updateOrbitDrag(x, y);
             return;
         }
+        // #212: hover-open — while a menu is open, moving across the
+        // menu bar switches the open menu without a click (the first
+        // entry still opens on click, so casual pointer travel never
+        // opens a menu).
+        if (openMenu >= 0 && y < layTopH) {
+            for (int i = 0; i < menuRects.size(); i++) {
+                int[] r = menuRects.get(i);
+                if (x >= r[0] && x < r[0] + r[1]) {
+                    if (i != openMenu) {
+                        openMenu = i;
+                    }
+                    break;
+                }
+            }
+        }
         // #151 UI2: hover broadcast — each widget resets its own hover
         // from its bounds (the only way a stale highlight clears).
         panelContent.mouseMoved(x, y);
