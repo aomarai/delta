@@ -14,26 +14,26 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 
 /**
- * Game-bus half of the builder toggle bind (#165 UI3d): {@code
- * consumeClick} on the registered V mapping opens the shell screen in
- * the builder presentation when no screen is up — the {@link ShellTick}
- * shape, but PRODUCTION (no dev-env gate: §32.3 mode table "Entry: a
- * toggle key"). Inside an open surface the same key is consumed by the
- * screen's own keyPressed (enter/exit), so the tick never double-fires —
- * the mutual exclusion is the {@code mc.screen == null} guard, exactly
- * like the {@code ShellKeybinds} + {@code ShellTick} pair.
+ * Game-bus half of the editor toggle bind: {@code consumeClick} on the
+ * registered V mapping opens the shell screen when no screen is up —
+ * the {@link ShellTick} shape, but PRODUCTION (no dev-env gate:
+ * §32.3 mode table "Entry: a toggle key"). Inside an open shell the
+ * same key is consumed by the screen's own keyPressed (exit), so the
+ * tick never double-fires — the mutual exclusion is the
+ * {@code mc.screen == null} guard, exactly like the {@code
+ * ShellKeybinds} + {@code ShellTick} pair.
  *
- * <p>Also the "automatically in builder mode in creative when
- * configured" entry (§32.3 mode table, #165 settings row): evaluated
- * EDGE-TRIGGERED per level join — the rule fires once per join and
- * disarms until the next one, so leaving the surface (V) cannot
- * immediately re-open it. The config is read once per level join
- * (cached here; §32.16 file semantics — a tick never hits disk).
+ * <p>Also the "automatically open the editor in creative when
+ * configured" entry (§32.3 mode table): evaluated EDGE-TRIGGERED per
+ * level join — the rule fires once per join and disarms until the next
+ * one, so leaving the shell (V) cannot immediately re-open it. The
+ * config is read once per level join (cached here; §32.16 file
+ * semantics — a tick never hits disk).
  */
 @EventBusSubscriber(modid = DeltaMod.MODID, value = Dist.CLIENT)
-public final class BuilderTick {
+public final class EditorTick {
 
-    private BuilderTick() {}
+    private EditorTick() {}
 
     /** Cached config for the current level join (null until first read). */
     private static ShellConfig tickConfig;
@@ -50,16 +50,16 @@ public final class BuilderTick {
         if (mc.player == null || mc.level == null) {
             return;
         }
-        KeyMapping km = BuilderKeybinds.toggleBuilder();
+        KeyMapping km = EditorKeybinds.toggleEditor();
         if (km != null && mc.screen == null && km.consumeClick()) {
-            EditorShellScreen.openBuilder();
+            mc.setScreen(new EditorShellScreen());
             return;
         }
-        autoEnterBuilder(mc);
+        autoEnterEditor(mc);
     }
 
-    /** §32.3: "automatically in builder mode in creative when configured". */
-    private static void autoEnterBuilder(Minecraft mc) {
+    /** §32.3: "automatically open the editor in creative when configured". */
+    private static void autoEnterEditor(Minecraft mc) {
         if (mc.screen != null) {
             return;
         }
@@ -69,15 +69,15 @@ public final class BuilderTick {
             tickConfig = loadConfig(mc);
         }
         if (!autoEligible || tickConfig == null
-                || !tickConfig.builderAutoCreative()) {
+                || !tickConfig.editorAutoCreative()) {
             return;
         }
         if (!mc.player.isCreative()) {
             return;
         }
-        // Once per join — leaving the surface must not re-open it.
+        // Once per join — leaving the shell must not re-open it.
         autoEligible = false;
-        EditorShellScreen.openBuilder();
+        mc.setScreen(new EditorShellScreen());
     }
 
     private static ShellConfig loadConfig(Minecraft mc) {
@@ -86,7 +86,7 @@ public final class BuilderTick {
         if (loaded.fellBackToDefault()) {
             // §32.15: the fallback is recorded, never fatal, never
             // silent — the same contract as the screen's ensureInit.
-            DeltaMod.LOGGER.warn("Delta builder config fallback: {}",
+            DeltaMod.LOGGER.warn("Delta editor config fallback: {}",
                     loaded.reason());
         }
         return loaded.config();

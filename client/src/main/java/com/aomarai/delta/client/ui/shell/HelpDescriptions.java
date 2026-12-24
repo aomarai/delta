@@ -21,16 +21,15 @@ import java.util.Map;
  *   <li>{@code panel:<id>} — the dock panel headers, stub panels
  *       included (the key exists before the body does — #166
  *       recorded the blueprint stub);</li>
- *   <li>{@code chip:progress}, {@code chip:editor_link};</li>
+ *   <li>{@code chip:progress};</li>
  *   <li>{@code ob:skip|back|next}, {@code confirm:commit|cancel};</li>
  *   <li>{@code control:rail_toggle}.</li>
  * </ul>
  *
- * <p>The rail tool rows and builder strip slots ALSO carry their own
- * always-on hover tooltips from #149/#165 (name + shortcut + desc /
- * label + denial reason) — a superset of the table entry — so help
- * mode routes every OTHER control through this table and one draw
- * path, and never double-tooltips those two surfaces.
+ * <p>The rail tool rows ALSO carry their own always-on hover tooltip
+ * from #149 (name + shortcut + desc) — a superset of the table entry
+ * — so help mode routes every OTHER control through this table and
+ * one draw path, and never double-tooltips that surface.
  *
  * <p>Pure (zero MC imports), unit-tested: {@code HelpDescriptionsTest}
  * audits the enumeration — every enabled menu row, every tool, every
@@ -76,7 +75,6 @@ public final class HelpDescriptions {
             table.put("panel:" + panel, helpKey("panel", panel));
         }
         table.put("chip:progress", "delta.ui.help.chip.progress");
-        table.put("chip:editor_link", "delta.ui.help.chip.editor_link");
         table.put("ob:skip", "delta.ui.help.ob.skip");
         table.put("ob:back", "delta.ui.help.ob.back");
         table.put("ob:next", "delta.ui.help.ob.next");

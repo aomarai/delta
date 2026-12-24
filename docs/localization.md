@@ -35,12 +35,11 @@ Categories and counts as of #170:
 | `delta.ui.tool.*` | 15 | tool names |
 | `delta.command.admin.*` | 15 | `/delta` admin commands |
 | `delta.ui.onboarding.*` | 13 | first-launch onboarding (#166) |
-| `delta.ui.builder.*` | 11 | builder HUD |
 | `delta.ui.confirm.*` | 10 | confirm dialogs |
 | `delta.ui.verb.*` / `delta.ui.panel.*` | 6 / 5 | verbs, panel titles |
 | `delta.ui.palette.*` | 4 | palette UI |
 | `delta.command.*` (undo/paste/fill/status/save/load/cut/copy/resume/pause/job/cancel) | 22 | command feedback |
-| `delta.ui.mode.*` / `delta.ui.quickmenu.*` | 3 / 2 | modes, quick menu |
+| `delta.ui.mode.*` / `delta.ui.quickmenu.*` | 2 / 2 | modes, quick menu |
 | `delta.ui.search.*` / `delta.ui.dock.*` / `delta.ui.chip.*` | 1 each | search, dock, chips |
 | `key.delta.*` | 3 | keybind display names (vanilla `key.` prefix — MC lists them in Controls) |
 | `delta.op_rejected.<CODE>` / `delta.op_hint.<CODE>` | 13 / 13 | server refusal + actionable hint, derived |

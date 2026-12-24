@@ -70,7 +70,7 @@ public final class ShellConfigCodec {
         settings.addProperty("hudVisible", c.hudVisible());
         settings.addProperty("mouseSwapButtons", c.mouseSwapButtons());
         settings.addProperty("quickMenuMode", c.quickMenuMode());
-        settings.addProperty("builderAutoCreative", c.builderAutoCreative());
+        settings.addProperty("editorAutoCreative", c.editorAutoCreative());
         settings.addProperty("helpMode", c.helpMode());
         out.add("settings", settings);
         out.addProperty("preset", c.preset());
@@ -137,8 +137,8 @@ public final class ShellConfigCodec {
             boolean railExpanded = requireBool(settings, "railExpanded");
             boolean hintPinned = requireBool(settings, "hintPinned");
             boolean hudVisible = requireBool(settings, "hudVisible");
-            // Additive fields (#162 swap, #164 quick menu mode, #165
-            // builder auto-creative, #167 help mode): parsed LENIENTLY
+            // Additive fields (#162 swap, #164 quick menu mode, editor
+            // auto-creative, #167 help mode): parsed LENIENTLY
             // so a v1 document written before the setting existed still
             // loads — this is
             // the additive-compat path ahead of any version bump. An
@@ -147,7 +147,7 @@ public final class ShellConfigCodec {
             boolean mouseSwapButtons = optBool(settings, "mouseSwapButtons");
             String quickMenuMode = optString(settings, "quickMenuMode",
                     ShellConfig.QM_MODE_HOLD);
-            boolean builderAutoCreative = optBool(settings, "builderAutoCreative");
+            boolean editorAutoCreative = optBool(settings, "editorAutoCreative");
             boolean helpMode = optBool(settings, "helpMode");
             String preset = requireString(o, "preset");
             if (LayoutPresets.Preset.fromWire(preset) == null) {
@@ -207,7 +207,7 @@ public final class ShellConfigCodec {
             }
             ShellConfig config = new ShellConfig(theme, reduceMotion, textScalePct,
                     railExpanded, hintPinned, hudVisible, mouseSwapButtons,
-                    quickMenuMode, builderAutoCreative, preset, dockRoot,
+                    quickMenuMode, editorAutoCreative, preset, dockRoot,
                     floaters, binds.overrides(), onboarding, helpMode);
             return new Result(config, false, "");
         } catch (IllegalArgumentException | IllegalStateException e) {

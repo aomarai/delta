@@ -58,7 +58,7 @@ class HelpDescriptionsTest {
 
     @Test
     void modalControlsHaveDescriptions() {
-        List<String> controls = List.of("chip:progress", "chip:editor_link",
+        List<String> controls = List.of("chip:progress",
                 "ob:skip", "ob:back", "ob:next", "confirm:commit",
                 "confirm:cancel", "control:rail_toggle");
         for (String id : controls) {

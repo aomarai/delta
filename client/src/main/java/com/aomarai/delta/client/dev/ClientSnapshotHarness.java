@@ -120,12 +120,6 @@ public final class ClientSnapshotHarness {
     /** Stable output name for the quick menu capture. */
     static final String QM_SNAPSHOT_NAME = "snapshot-ui-quickmenu.png";
 
-    /** UI builder gate (#165): "1" captures the builder surface strip. */
-    static final String UI_BUILDER_ENV = "DELTA_DEV_UI_BUILDER";
-
-    /** Stable output name for the builder capture. */
-    static final String BUILDER_SNAPSHOT_NAME = "snapshot-ui-builder.png";
-
     /** UI onboarding gate (#166): "1" captures the first-launch overlay. */
     static final String UI_ONBOARDING_ENV = "DELTA_DEV_UI_ONBOARDING";
 
@@ -168,9 +162,6 @@ public final class ClientSnapshotHarness {
 
     /** UI quick menu mode (#164): read once — the gate is fixed for the session. */
     private static final boolean UI_QUICKMENU = "1".equals(System.getenv(UI_QUICKMENU_ENV));
-
-    /** UI builder mode (#165): read once — the gate is fixed for the session. */
-    private static final boolean UI_BUILDER = "1".equals(System.getenv(UI_BUILDER_ENV));
 
     /** UI onboarding mode (#166): read once — the gate is fixed for the session. */
     private static final boolean UI_ONBOARDING = "1".equals(System.getenv(UI_ONBOARDING_ENV));
@@ -216,9 +207,6 @@ public final class ClientSnapshotHarness {
             if (UI_QUICKMENU) {
                 LOGGER.info("Delta client smoke: UI quick menu mode on (settings modal + menu seed after settle)");
             }
-            if (UI_BUILDER) {
-                LOGGER.info("Delta client smoke: UI builder mode on (builder strip seed after settle)");
-            }
             if (UI_ONBOARDING) {
                 LOGGER.info("Delta client smoke: UI onboarding mode on (first-launch overlay seeded open after settle)");
             }
@@ -233,15 +221,14 @@ public final class ClientSnapshotHarness {
                 LOGGER.info("Delta client smoke: UI pseudo-locale mode on (shell UI "
                         + "rendered under diacritics + ~40% expansion + markers)");
             }
-        } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
+        } else if (UI_SPIKE || UI_SHELL || UI_KEYBINDS || UI_QUICKMENU
                 || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0 || UI_PSEUDO_LOCALE) {
             LOGGER.warn("Delta client smoke: {}=1 but world gate {} is unset — capture ignored",
                     UI_SPIKE ? UI_SPIKE_ENV
                             : UI_SHELL ? UI_SHELL_ENV
                                     : UI_KEYBINDS ? UI_KEYBINDS_ENV
                                             : UI_QUICKMENU ? UI_QUICKMENU_ENV
-                                                    : UI_BUILDER ? UI_BUILDER_ENV
-                                                            : UI_ONBOARDING ? UI_ONBOARDING_ENV
+                                                    : UI_ONBOARDING ? UI_ONBOARDING_ENV
                                                     : UI_TEXTSCALE > 0
                                                             ? UI_TEXTSCALE_ENV
                                                             : UI_PSEUDO_LOCALE
@@ -376,7 +363,7 @@ public final class ClientSnapshotHarness {
                         phase = Phase.OPEN_SCREEN;
                         LOGGER.info("Delta client smoke: UI spike screen opened, warming {} ticks",
                                 SPIKE_WARM_TICKS);
-                    } else if (UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
+                    } else if (UI_SHELL || UI_KEYBINDS || UI_QUICKMENU
                             || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0
                             || UI_PSEUDO_LOCALE) {
                         shellScreen = new EditorShellScreen();
@@ -393,19 +380,18 @@ public final class ClientSnapshotHarness {
             case OPEN_SCREEN -> {
                 // The screen renders every frame here: font atlases load
                 // and profiler frames accumulate before the shot.
-                if ((UI_SHELL || UI_KEYBINDS || UI_QUICKMENU || UI_BUILDER
+                if ((UI_SHELL || UI_KEYBINDS || UI_QUICKMENU
                         || UI_ONBOARDING || UI_HELP || UI_TEXTSCALE > 0
                         || UI_PSEUDO_LOCALE)
                         && ticks == 20 && shellScreen != null) {
-                    // #152 UI4 / #162 UI3a / #164 UI3c / #165 UI3d / #166 UI5a:
+                    // #152 UI4 / #162 UI3a / #164 UI3c / #166 UI5a:
                     // seed the capture state through the screen's dev hook —
                     // after the first render (ensureInit) so the session,
                     // feed and layout fields all exist. The keybind lane
                     // seeds the editor modal, the quick menu lane the
-                    // settings modal with the menu above it, the builder
-                    // lane the builder presentation with a selection, and
-                    // the onboarding lane the first-launch overlay —
-                    // instead of the Jobs panel.
+                    // settings modal with the menu above it, and the
+                    // onboarding lane the first-launch overlay — instead
+                    // of the Jobs panel.
                     // #166: close the first-launch overlay BEFORE the
                     // lane seed — ensureInit ran on the first render, so
                     // the model exists now; WITHOUT persisting (the
@@ -417,8 +403,6 @@ public final class ClientSnapshotHarness {
                         shellScreen.seedKeybindEditorCaptureState();
                     } else if (UI_QUICKMENU) {
                         shellScreen.seedQuickMenuCaptureState();
-                    } else if (UI_BUILDER) {
-                        shellScreen.seedBuilderCaptureState();
                     } else if (UI_ONBOARDING) {
                         shellScreen.seedOnboardingCaptureState();
                     } else if (UI_HELP) {
@@ -572,9 +556,8 @@ public final class ClientSnapshotHarness {
         try {
             File out = new File(mc.gameDirectory, UI_SPIKE ? SPIKE_SNAPSHOT_NAME
                     : UI_QUICKMENU ? QM_SNAPSHOT_NAME
-                            : UI_BUILDER ? BUILDER_SNAPSHOT_NAME
-                                    : UI_ONBOARDING ? ONBOARDING_SNAPSHOT_NAME
-                                            : UI_HELP ? HELP_SNAPSHOT_NAME
+                            : UI_ONBOARDING ? ONBOARDING_SNAPSHOT_NAME
+                                    : UI_HELP ? HELP_SNAPSHOT_NAME
                                                     : UI_PSEUDO_LOCALE ? PSEUDO_SNAPSHOT_NAME
                                                             : UI_TEXTSCALE > 0 ? SCALE_SNAPSHOT_NAME
                                                                     : UI_KEYBINDS ? KB_SNAPSHOT_NAME
@@ -608,18 +591,6 @@ public final class ClientSnapshotHarness {
                 // contract as the shell lane (the profiler token is
                 // the payload for the §32.19 budget).
                 LOGGER.info("Delta client smoke: UI QUICKMENU OK world={} profiler={} "
-                                + "snapshot={} bytes={} image={}x{}",
-                        worldId,
-                        shellScreen == null ? "none" : shellScreen.profiler.proofToken(),
-                        out.getAbsolutePath(), out.length(),
-                        img.getWidth(), img.getHeight());
-            } else if (UI_BUILDER) {
-                // #165 UI3d: the builder presentation (hotbar strip,
-                // hint strip, selection-size and flight readouts),
-                // seeded through the dev hook — same contract as the
-                // shell lane (the profiler token is the payload for the
-                // §32.19 budget).
-                LOGGER.info("Delta client smoke: UI BUILDER OK world={} profiler={} "
                                 + "snapshot={} bytes={} image={}x{}",
                         worldId,
                         shellScreen == null ? "none" : shellScreen.profiler.proofToken(),

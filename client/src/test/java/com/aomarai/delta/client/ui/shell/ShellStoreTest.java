@@ -113,8 +113,8 @@ class ShellStoreTest {
         ShellConfig reset = ShellStore.resetLayout(custom);
         assertEquals("light", reset.theme());
         assertEquals(150, reset.textScalePct());
-        // #165: the settings half (incl. the builder flag) survives a reset.
-        assertTrue(reset.builderAutoCreative());
+        // The settings half (incl. the editor flag) survives a reset.
+        assertTrue(reset.editorAutoCreative());
         // #166: so does the onboarding state (settings-class data).
         assertEquals(custom.onboarding(), reset.onboarding());
         // #167: help mode is settings-class data — it survives too.

@@ -281,24 +281,25 @@ class ShellConfigCodecTest {
     }
 
     @Test
-    void builderAutoCreativeIsAdditiveAndLegacyDocsStayLenient() {
+    void editorAutoCreativeIsAdditiveAndLegacyDocsStayLenient() {
         ShellConfig base = ShellConfig.defaults();
-        assertFalse(base.builderAutoCreative());
-        // #165: the flag survives the codec round-trip.
-        ShellConfig on = base.withBuilderAutoCreative(true);
-        assertTrue(on.builderAutoCreative());
+        assertFalse(base.editorAutoCreative());
+        // The flag survives the codec round-trip.
+        ShellConfig on = base.withEditorAutoCreative(true);
+        assertTrue(on.editorAutoCreative());
         ShellConfigCodec.Result round =
                 ShellConfigCodec.parse(ShellConfigCodec.serialize(on));
         assertFalse(round.fellBackToDefault(), round.reason());
-        assertTrue(round.config().builderAutoCreative());
-        // A pre-#165 v1 document (field absent) still loads: the lenient
-        // parse defaults it to false — additive compat, no migration.
+        assertTrue(round.config().editorAutoCreative());
+        // A pre-rename v1 document (field absent) still loads: the
+        // lenient parse defaults it to false — additive compat, no
+        // migration.
         JsonObject doc = JsonParser.parseString(ShellConfigCodec.serialize(base))
                 .getAsJsonObject();
-        doc.getAsJsonObject("settings").remove("builderAutoCreative");
+        doc.getAsJsonObject("settings").remove("editorAutoCreative");
         ShellConfigCodec.Result legacy = ShellConfigCodec.parse(doc.toString());
         assertFalse(legacy.fellBackToDefault(), legacy.reason());
-        assertFalse(legacy.config().builderAutoCreative());
+        assertFalse(legacy.config().editorAutoCreative());
     }
 
 }

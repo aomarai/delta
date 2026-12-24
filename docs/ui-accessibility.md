@@ -226,9 +226,9 @@ Already compliant (unchanged):
   955, 0 failures.
 - Capture lanes: `DELTA_DEV_UI_TEXTSCALE=75` / `=200` →
   `snapshot-ui-scale.png` + `UI SCALE OK`; all pre-existing lanes
-  re-run exit 0 (HELP / SHELL / SPIKE / BUILDER / ONB); spike golden
-  sha byte-identical (shell / builder / onboarding pixels change by
-  design — hit-target heights).
+  re-run exit 0 (HELP / SHELL / SPIKE / ONB); spike golden
+  sha byte-identical (shell / onboarding pixels change by design —
+  hit-target heights).
 - Gates (spotless, boundary) green; CI runs on the PR.
 - The 200% lane's pixel measurement caught three pre-existing-modal
   overflows (§5) — recorded as follow-up in #168, FIXED and

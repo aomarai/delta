@@ -13,9 +13,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * §32.3 session contract: "leaving editor mode preserves tool and
- * settings state" — the toggle round trip keeps every live field, the
- * escape cascade advances layers, the editor toggle never enters the
- * builder, and the builder toggle (#165) round-trips without resets.
+ * settings state" — the toggle round trip keeps every live field and
+ * the escape cascade advances layers.
  */
 class ShellSessionTest {
 
@@ -56,7 +55,7 @@ class ShellSessionTest {
     }
 
     @Test
-    void toggleNeverEntersBuilder() {
+    void toggleModeOnlyNormalAndEditor() {
         ShellSession session = new ShellSession(ShellConfig.defaults());
         for (int i = 0; i < 6; i++) {
             session.toggleMode();
@@ -66,36 +65,24 @@ class ShellSessionTest {
     }
 
     @Test
-    void builderToggleRoundTripPreservesEverything() {
+    void toggleModeRoundTripPreservesEverything() {
         ShellSession session = new ShellSession(ShellConfig.defaults());
         session.setActiveToolId("move");
         session.toggleAxisLock("X");
         session.updateModifiers(false, true, false);
         session.setLastAction("moved");
 
-        session.toggleBuilderMode();
-        assertEquals(EditorMode.BUILDER, session.mode());
-        session.toggleBuilderMode();
+        session.toggleMode();
+        assertEquals(EditorMode.EDITOR, session.mode());
+        session.toggleMode();
         assertEquals(EditorMode.NORMAL, session.mode());
 
         // §32.3 :4073-4076: mode changes are immediate — nothing was
-        // reset by the builder round trip.
+        // reset by the mode round trip.
         assertEquals("move", session.activeToolId());
         assertEquals("X", session.axisLock());
         assertTrue(session.ctrlHeld());
         assertEquals("moved", session.lastAction());
-    }
-
-    @Test
-    void builderEnteredFromEditorAndExitReturnsToNormal() {
-        ShellSession session = new ShellSession(ShellConfig.defaults());
-        session.toggleMode(); // → EDITOR
-        session.toggleBuilderMode();
-        assertEquals(EditorMode.BUILDER, session.mode(),
-                "the toggle bind reaches the builder from any mode");
-        session.toggleBuilderMode();
-        assertEquals(EditorMode.NORMAL, session.mode(),
-                "exiting builder returns to normal play, not back to the editor");
     }
 
     @Test
