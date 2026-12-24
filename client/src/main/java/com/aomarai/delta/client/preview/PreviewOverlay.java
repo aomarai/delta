@@ -135,6 +135,15 @@ public final class PreviewOverlay {
         if (session.operation() == null && DEV_PREVIEW_ENABLED && !demoSeeded) {
             seedDevDemoOperation();
         }
+        // Display-only outlines (selection tool, #151 §32.6): the region
+        // itself, drawn while no operation is committed yet. Independent
+        // of the operation — the live drag box and committed boxes live
+        // here, so they draw even when the operation is null (#211).
+        for (SelectionOutline display : session.displayOutlines()) {
+            for (int edge = 0; edge < SelectionOutline.edgeCount(); edge++) {
+                Gizmos.line(display.start(edge), display.end(edge), OUTLINE_COLOR);
+            }
+        }
         PreviewOp operation = session.operation();
         if (operation == null) {
             return;
@@ -148,13 +157,6 @@ public final class PreviewOverlay {
         SelectionOutline outline = session.outline();
         for (int edge = 0; edge < SelectionOutline.edgeCount(); edge++) {
             Gizmos.line(outline.start(edge), outline.end(edge), OUTLINE_COLOR);
-        }
-        // Display-only outlines (selection tool, #151 §32.6): the region
-        // itself, drawn while no operation is committed yet.
-        for (SelectionOutline display : session.displayOutlines()) {
-            for (int edge = 0; edge < SelectionOutline.edgeCount(); edge++) {
-                Gizmos.line(display.start(edge), display.end(edge), OUTLINE_COLOR);
-            }
         }
     }
 
