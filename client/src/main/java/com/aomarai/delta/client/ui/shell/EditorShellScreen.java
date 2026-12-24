@@ -365,6 +365,23 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     // the acceptance regression is unit-tested pure.
     private final FlightGrant flight = new FlightGrant();
 
+    // #202 free camera (ADR-24 revisit): WASD flight in tick(), C+drag
+    // orbits a pivot (Shift pans it), C+wheel zooms the FOV, J jumps
+    // to the crosshair block. Player-body camera — server-subject,
+    // chunk-safe. The pure geometry lives in {@link CameraRig}.
+    private boolean cameraHeld;
+    private boolean orbitDrag;
+    private double orbitLastX;
+    private double orbitLastY;
+    private double orbitYaw;
+    private double orbitPitch;
+    private double orbitPivotX;
+    private double orbitPivotY;
+    private double orbitPivotZ;
+    private double orbitDistance;
+    private Integer savedFov;
+    private boolean wasMoving;
+
     // Status feedback (§32.6 last-action line, TTL). UI2 (#151): the
     // feed's structured events compose into Components — numbers are
     // locale-formatted at composition, never baked into lang keys.
@@ -774,7 +791,16 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         syncConfig();
         saveConfig();
         restoreFlight();
+        restoreCamera();
         Minecraft.getInstance().setScreen(null);
+    }
+
+    /** #202: put the pre-zoom FOV back (saved on the first zoom). */
+    private void restoreCamera() {
+        if (savedFov != null) {
+            Minecraft.getInstance().options.fov().set(savedFov);
+            savedFov = null;
+        }
     }
 
     @Override
@@ -783,11 +809,49 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             syncConfig();
             saveConfig();
             restoreFlight();
+            restoreCamera();
         }
         if (openShell == this) {
             openShell = null;
         }
         super.onClose();
+    }
+
+    /**
+     * #202: WASD flight. The shell consumes keys, so vanilla movement
+     * never runs while it is open — drive the player body from the
+     * vanilla key mappings (remap-friendly) instead: W/S fly along
+     * the look vector, A/D strafe, Space/Shift vertical, at the
+     * granted flight speed. Server-subject (ADR-24).
+     */
+    @Override
+    public void tick() {
+        super.tick();
+        if (!initialized) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || !flight.granted()) {
+            return;
+        }
+        boolean fwd = mc.options.keyUp.isDown();
+        boolean back = mc.options.keyDown.isDown();
+        boolean left = mc.options.keyLeft.isDown();
+        boolean right = mc.options.keyRight.isDown();
+        boolean up = mc.options.keyJump.isDown();
+        boolean down = mc.options.keyShift.isDown();
+        if (fwd || back || left || right || up || down) {
+            double[] v = CameraRig.movementVelocity(mc.player.getYRot(),
+                    mc.player.getXRot(), fwd, back, left, right, up, down,
+                    mc.player.getAbilities().getFlyingSpeed());
+            mc.player.setDeltaMovement(v[0], v[1], v[2]);
+            wasMoving = true;
+        } else if (wasMoving) {
+            // Hands off: stop the body (it flies, so it would not
+            // fall — zeroing is the stop signal).
+            mc.player.setDeltaMovement(0.0, 0.0, 0.0);
+            wasMoving = false;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1072,6 +1136,121 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 Math.min(FLY_SPEED_MAX, ab.getFlyingSpeed() + delta));
         ab.setFlyingSpeed(next);
         mc.player.onUpdateAbilities();
+    }
+
+    // ------------------------------------------------------------------
+    // #202 free camera
+    // ------------------------------------------------------------------
+
+    /**
+     * The orbit pivot: the selection's bounding-box centre when a
+     * selection is committed, else the block under the cursor, else
+     * the player. Returns {@code {x, y, z}}.
+     */
+    private double[] cameraPivot(Minecraft mc, double x, double y) {
+        List<Selection> boxes = session.toolState().selection().boxes();
+        if (!boxes.isEmpty()) {
+            long minX = Long.MAX_VALUE;
+            long minY = Long.MAX_VALUE;
+            long minZ = Long.MAX_VALUE;
+            long maxX = Long.MIN_VALUE;
+            long maxY = Long.MIN_VALUE;
+            long maxZ = Long.MIN_VALUE;
+            for (Selection box : boxes) {
+                minX = Math.min(minX, box.minX());
+                minY = Math.min(minY, box.minY());
+                minZ = Math.min(minZ, box.minZ());
+                maxX = Math.max(maxX, box.maxX());
+                maxY = Math.max(maxY, box.maxY());
+                maxZ = Math.max(maxZ, box.maxZ());
+            }
+            return new double[] {(minX + maxX + 1) / 2.0,
+                    (minY + maxY + 1) / 2.0, (minZ + maxZ + 1) / 2.0};
+        }
+        Optional<BlockPos> hit = CursorPick.pickAtMouse(mc, x, y, width, height);
+        if (hit.isPresent()) {
+            return new double[] {hit.get().getX() + 0.5,
+                    hit.get().getY() + 0.5, hit.get().getZ() + 0.5};
+        }
+        return new double[] {mc.player.getX(), mc.player.getY(), mc.player.getZ()};
+    }
+
+    /** Begin an orbit drag (C+LMB): capture the pivot and the orbit. */
+    private void startOrbitDrag(double x, double y) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        double[] pivot = cameraPivot(mc, x, y);
+        orbitPivotX = pivot[0];
+        orbitPivotY = pivot[1];
+        orbitPivotZ = pivot[2];
+        orbitYaw = mc.player.getYRot();
+        orbitPitch = CameraRig.clampPitch(mc.player.getXRot());
+        double dx = mc.player.getX() - orbitPivotX;
+        double dy = mc.player.getY() - orbitPivotY;
+        double dz = mc.player.getZ() - orbitPivotZ;
+        orbitDistance = CameraRig.clampDistance(Math.sqrt(dx * dx + dy * dy + dz * dz));
+        orbitLastX = x;
+        orbitLastY = y;
+        orbitDrag = true;
+    }
+
+    /**
+     * Advance an orbit drag: plain drag rotates around the pivot;
+     * Shift+drag pans the pivot in the ground plane. The player body
+     * is placed on the orbit and aimed at the pivot each step.
+     */
+    private void updateOrbitDrag(double x, double y) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        double dx = x - orbitLastX;
+        double dy = y - orbitLastY;
+        orbitLastX = x;
+        orbitLastY = y;
+        if (mc.options.keyShift.isDown()) {
+            double[] p = CameraRig.panPivot(orbitPivotX, orbitPivotY,
+                    orbitPivotZ, orbitYaw, dx, dy);
+            orbitPivotX = p[0];
+            orbitPivotY = p[1];
+            orbitPivotZ = p[2];
+        } else {
+            orbitYaw -= dx * 0.25;
+            orbitPitch = CameraRig.clampPitch(orbitPitch - dy * 0.25);
+        }
+        double[] pos = CameraRig.orbitPosition(orbitPivotX, orbitPivotY,
+                orbitPivotZ, orbitYaw, orbitPitch, orbitDistance);
+        mc.player.setPos(pos[0], pos[1], pos[2]);
+        double[] look = CameraRig.lookAt(pos[0], pos[1], pos[2],
+                orbitPivotX, orbitPivotY, orbitPivotZ);
+        mc.player.setYRot((float) look[0]);
+        mc.player.setXRot((float) look[1]);
+    }
+
+    /** J: teleport the body onto the crosshair block's top. */
+    private void jumpToBlock() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || !flight.granted()) {
+            return;
+        }
+        Optional<BlockPos> hit = CursorPick.pickAtMouse(mc,
+                width / 2.0, height / 2.0, width, height);
+        hit.ifPresent(pos -> mc.player.setPos(
+                pos.getX() + 0.5, pos.getY() + 1.01, pos.getZ() + 0.5));
+    }
+
+    /** C+wheel: zoom the FOV (pre-zoom value saved for restore). */
+    private void zoomFov(int delta) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        if (savedFov == null) {
+            savedFov = mc.options.fov().get();
+        }
+        mc.options.fov().set(CameraRig.clampFov(mc.options.fov().get() + delta));
     }
 
     private void drawHintBar(GuiGraphics gui, int w, int h) {
@@ -2688,6 +2867,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             return true; // the dock strip consumes non-header clicks
         }
+        // #202: C + LMB orbits around a pivot (Shift pans it). The
+        // drag owns the pointer until release or C release.
+        if (cameraHeld && swapButton(event.button()) == 0) {
+            startOrbitDrag(x, y);
+            return true;
+        }
         // Viewport (#151): the active tool acts through the cursor-ray
         // pick — the shell consumes its own viewport area. The world
         // keeps RUNNING behind the screen (§32.3 non-modal), but input
@@ -2703,6 +2888,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     public boolean mouseReleased(MouseButtonEvent event) {
         if (!initialized) {
             return false;
+        }
+        // #202: release ends an orbit drag.
+        if (orbitDrag) {
+            orbitDrag = false;
+            return true;
         }
         if (selectDragArmed && swapButton(event.button()) == 0) {
             // §32.6 dual mode: a drag past the threshold completes the
@@ -2757,6 +2947,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         }
         mx = x;
         my = y;
+        // #202: an orbit drag owns the pointer until release.
+        if (orbitDrag) {
+            updateOrbitDrag(x, y);
+            return;
+        }
         // #151 UI2: hover broadcast — each widget resets its own hover
         // from its bounds (the only way a stale highlight clears).
         panelContent.mouseMoved(x, y);
@@ -2860,6 +3055,11 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (pendingConfirm != null) {
             confirmBodyScroll = clamp(confirmBodyScroll + (int) -scrollY, 0,
                     confirmBodyMaxScroll);
+            return true;
+        }
+        // #202: C + wheel zooms the FOV (saved/restored on exit).
+        if (cameraHeld) {
+            zoomFov(scrollY > 0 ? 5 : -5);
             return true;
         }
         // Shift + wheel adjusts the granted flight speed.
@@ -2977,6 +3177,18 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             return true;
         }
+        // #202: C holds the free-camera modifier (drag orbits, wheel
+        // zooms); J jumps to the crosshair block. Both bare — COPY is
+        // Ctrl+C, so bare C is free. The modal branches above keep
+        // priority.
+        if (key == DefaultKeybinds.KEY_C) {
+            cameraHeld = true;
+            return true;
+        }
+        if (key == DefaultKeybinds.KEY_J) {
+            jumpToBlock();
+            return true;
+        }
         // V exits the shell from the world entry bind (EditorTick
         // opens from the world). Bare V matches no Delta bind (PASTE
         // is Ctrl+V) and the modal branches above keep priority
@@ -3044,6 +3256,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      */
     @Override
     public boolean keyReleased(KeyEvent event) {
+        // #202: releasing C ends the camera modifier and any orbit.
+        if (event.key() == DefaultKeybinds.KEY_C) {
+            cameraHeld = false;
+            orbitDrag = false;
+            return true;
+        }
         if (event.key() == quickMenuKeyCode() && quickMenuOpen && qmModel != null
                 && qmModel.mode() == QuickMenuModel.Mode.HOLD) {
             QuickMenuModel.Entry ran = qmModel.release(qmRowAt((int) mx, (int) my));
