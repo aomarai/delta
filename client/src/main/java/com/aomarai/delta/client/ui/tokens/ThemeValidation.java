@@ -24,7 +24,10 @@ public final class ThemeValidation {
         List<String> out = new ArrayList<>();
         TokenTheme.Colors c = theme.colors();
 
-        // Normal text on every surface elevation.
+        // Normal text on every surface elevation. #200: textSecondary
+        // is body text everywhere (menus, palettes, modals) — it was
+        // checked only on surface0, so a dim secondary on surface1/2
+        // shipped unguarded. All three elevations now.
         check(out, theme, "textPrimary", c.textPrimary(), "surface0",
                 c.surface0(), Contrast.TEXT_NORMAL);
         check(out, theme, "textPrimary", c.textPrimary(), "surface1",
@@ -33,6 +36,10 @@ public final class ThemeValidation {
                 c.surface2(), Contrast.TEXT_NORMAL);
         check(out, theme, "textSecondary", c.textSecondary(), "surface0",
                 c.surface0(), Contrast.TEXT_NORMAL);
+        check(out, theme, "textSecondary", c.textSecondary(), "surface1",
+                c.surface1(), Contrast.TEXT_NORMAL);
+        check(out, theme, "textSecondary", c.textSecondary(), "surface2",
+                c.surface2(), Contrast.TEXT_NORMAL);
 
         // Meaningful components and indicators: semantic families, accent,
         // focus and disabled text all sit at the 3:1 component target.
@@ -50,8 +57,12 @@ public final class ThemeValidation {
                 Contrast.FOCUS_INDICATOR);
         check(out, theme, "focus", c.focus(), "surface1", c.surface1(),
                 Contrast.FOCUS_INDICATOR);
+        check(out, theme, "textDisabled", c.textDisabled(), "surface0",
+                c.surface0(), Contrast.TEXT_LARGE_AND_COMPONENTS);
         check(out, theme, "textDisabled", c.textDisabled(), "surface1",
                 c.surface1(), Contrast.TEXT_LARGE_AND_COMPONENTS);
+        check(out, theme, "textDisabled", c.textDisabled(), "surface2",
+                c.surface2(), Contrast.TEXT_LARGE_AND_COMPONENTS);
         check(out, theme, "accentText", c.accentText(), "accent", c.accent(),
                 Contrast.TEXT_NORMAL);
 
