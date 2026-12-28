@@ -11,6 +11,7 @@ import com.aomarai.delta.client.ui.tokens.TokenTheme;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.Identifier;
@@ -97,35 +98,91 @@ public final class DockRenderer {
      * The dock→layout mapping: panels are header + body, splits become
      * weighted rows/columns (weights = the dock ratio, so
      * largest-remainder rounding keeps the ratio px-identical on every
-     * platform), tab groups a strip + the active body.
+     * platform), tab groups a strip + the active body. A collapsed
+     * panel's body is fixed at 0 — the header alone remains (§32.4
+     * collapsible panels, #213).
      */
     public LayoutNode dockToLayout(DockNode node) {
-        int gap = theme.spacing().pad4();
+        return dockToLayout(node, theme.spacing(), Set.of());
+    }
+
+    /** Collapse-aware form of {@link #dockToLayout(DockNode)}. */
+    public LayoutNode dockToLayout(DockNode node, Set<String> collapsed) {
+        return dockToLayout(node, theme.spacing(), collapsed);
+    }
+
+    /**
+     * The mapping itself, spacing-parameterized so the collapse geometry
+     * is unit-testable without a Font.
+     */
+    public static LayoutNode dockToLayout(DockNode node, TokenTheme.Spacing spacing,
+            Set<String> collapsed) {
+        int gap = spacing.pad4();
         return switch (node) {
             case DockNode.Panel p -> LayoutNode.column(gap,
-                    new LayoutNode.Child(SizeSpec.fixed(theme.spacing().rowHeight()),
+                    new LayoutNode.Child(SizeSpec.fixed(spacing.rowHeight()),
                             LayoutNode.leaf()),
-                    new LayoutNode.Child(SizeSpec.grow(1, 0, 10000),
+                    new LayoutNode.Child(
+                            collapsed.contains(p.id()) ? SizeSpec.fixed(0)
+                                    : SizeSpec.grow(1, 0, 10000),
                             LayoutNode.leaf()));
             case DockNode.Split s -> {
                 double w1 = s.ratio() * 100.0;
                 double w2 = (1.0 - s.ratio()) * 100.0;
-                LayoutNode first = dockToLayout(s.first());
-                LayoutNode second = dockToLayout(s.second());
+                LayoutNode first = dockToLayout(s.first(), spacing, collapsed);
+                LayoutNode second = dockToLayout(s.second(), spacing, collapsed);
                 if (s.orientation() == DockNode.Split.Orientation.HORIZONTAL) {
                     yield LayoutNode.row(gap,
-                            new LayoutNode.Child(SizeSpec.grow(w1, 80, 10000), first),
-                            new LayoutNode.Child(SizeSpec.grow(w2, 80, 10000), second));
+                            splitChild(s.first(), w1, 80, first, spacing, collapsed),
+                            splitChild(s.second(), w2, 80, second, spacing, collapsed));
                 }
                 yield LayoutNode.column(gap,
-                        new LayoutNode.Child(SizeSpec.grow(w1, 40, 10000), first),
-                        new LayoutNode.Child(SizeSpec.grow(w2, 40, 10000), second));
+                        splitChild(s.first(), w1, 40, first, spacing, collapsed),
+                        splitChild(s.second(), w2, 40, second, spacing, collapsed));
             }
             case DockNode.TabGroup t -> LayoutNode.column(gap,
-                    new LayoutNode.Child(SizeSpec.fixed(theme.spacing().rowHeight()),
+                    new LayoutNode.Child(SizeSpec.fixed(spacing.rowHeight()),
                             LayoutNode.leaf()),
                     new LayoutNode.Child(SizeSpec.grow(1, 0, 10000),
                             LayoutNode.leaf()));
+        };
+    }
+
+    /**
+     * A split child: a fully-collapsed subtree takes its fixed content
+     * height (header + gap, plus children for nested splits) so the
+     * expanded sibling reflows into the freed space; anything else
+     * grows by weight.
+     */
+    private static LayoutNode.Child splitChild(DockNode node, double weight, int min,
+            LayoutNode child, TokenTheme.Spacing spacing, Set<String> collapsed) {
+        Integer fixed = fixedHeight(node, spacing, collapsed);
+        if (fixed != null) {
+            return new LayoutNode.Child(SizeSpec.fixed(fixed), child);
+        }
+        return new LayoutNode.Child(SizeSpec.grow(weight, min, 10000), child);
+    }
+
+    /**
+     * The fixed height a subtree needs when every leaf is collapsed
+     * (header + gap per panel; nested splits sum/max), or null when
+     * any leaf is expanded or a tab group (both must grow).
+     */
+    private static Integer fixedHeight(DockNode node, TokenTheme.Spacing spacing,
+            Set<String> collapsed) {
+        return switch (node) {
+            case DockNode.Panel p -> collapsed.contains(p.id())
+                    ? spacing.rowHeight() + spacing.pad4() : null;
+            case DockNode.Split s -> {
+                Integer first = fixedHeight(s.first(), spacing, collapsed);
+                Integer second = fixedHeight(s.second(), spacing, collapsed);
+                if (first == null || second == null) {
+                    yield null;
+                }
+                yield s.orientation() == DockNode.Split.Orientation.VERTICAL
+                        ? first + spacing.pad4() + second : Math.max(first, second);
+            }
+            case DockNode.TabGroup t -> null;
         };
     }
 
@@ -168,8 +225,14 @@ public final class DockRenderer {
      */
     public void drawDock(GuiGraphics gui, DockNode root, int ox, int oy, int w, int h,
             PanelDecorator decorator) {
-        LayoutResult result = engine.layout(dockToLayout(root), w, h, measurer);
-        drawDockNode(gui, root, result.boxes().iterator(), ox, oy, decorator);
+        drawDock(gui, root, ox, oy, w, h, decorator, Set.of());
+    }
+
+    /** The collapse-aware form: collapsed panels draw header-only. */
+    public void drawDock(GuiGraphics gui, DockNode root, int ox, int oy, int w, int h,
+            PanelDecorator decorator, Set<String> collapsed) {
+        LayoutResult result = engine.layout(dockToLayout(root, collapsed), w, h, measurer);
+        drawDockNode(gui, root, result.boxes().iterator(), ox, oy, decorator, collapsed);
         if (decorator != null) {
             decorator.drawPopups(gui);
         }
@@ -185,8 +248,14 @@ public final class DockRenderer {
      * made absolute.
      */
     public List<PanelBox> panelBoxes(DockNode root, int ox, int oy, int w, int h) {
+        return panelBoxes(root, ox, oy, w, h, Set.of());
+    }
+
+    /** The collapse-aware form of {@link #panelBoxes}. */
+    public List<PanelBox> panelBoxes(DockNode root, int ox, int oy, int w, int h,
+            Set<String> collapsed) {
         List<PanelBox> out = new ArrayList<>();
-        collectPanels(root, engine.layout(dockToLayout(root), w, h, measurer)
+        collectPanels(root, engine.layout(dockToLayout(root, collapsed), w, h, measurer)
                 .boxes().iterator(), ox, oy, out);
         return out;
     }
@@ -230,7 +299,8 @@ public final class DockRenderer {
 
     /** Walks the dock tree in lockstep with the engine's pre-order boxes. */
     private void drawDockNode(GuiGraphics gui, DockNode node,
-            Iterator<LayoutBox> boxes, int ox, int oy, PanelDecorator decorator) {
+            Iterator<LayoutBox> boxes, int ox, int oy, PanelDecorator decorator,
+            Set<String> collapsed) {
         LayoutBox box = boxes.next();
         int x = ox + box.x();
         int y = oy + box.y();
@@ -254,18 +324,29 @@ public final class DockRenderer {
                         hx + theme.spacing().pad4(),
                         hy + (header.height() - textLineH()) / 2,
                         theme.colors().textPrimary());
-                boolean bodyDrawn = decorator != null && decorator.drawPanelBody(
-                        gui, p.id(), bx, by, body.width(), body.height());
-                if (!bodyDrawn) {
-                    gui.fill(bx + theme.spacing().pad4(),
-                            by + theme.spacing().pad4(),
-                            bx + theme.spacing().pad4() + 16,
-                            by + theme.spacing().pad4() + 16,
-                            theme.colors().accent());
-                    drawText(gui, "elevation-1 body",
-                            bx + theme.spacing().pad4() + 24,
-                            by + theme.spacing().pad4() + 4,
-                            theme.colors().textSecondary());
+                // The collapse chevron (#213): right-aligned, clickable
+                // anywhere on the header strip (the shell hit-tests it).
+                boolean isCollapsed = collapsed.contains(p.id());
+                String chevron = isCollapsed ? "▸" : "▾";
+                drawText(gui, chevron,
+                        hx + header.width() - theme.spacing().pad4() - textWidth(chevron),
+                        hy + (header.height() - textLineH()) / 2,
+                        theme.colors().textSecondary());
+                boolean bodyDrawn = false;
+                if (body.height() > 0) {
+                    bodyDrawn = decorator != null && decorator.drawPanelBody(
+                            gui, p.id(), bx, by, body.width(), body.height());
+                    if (!bodyDrawn) {
+                        gui.fill(bx + theme.spacing().pad4(),
+                                by + theme.spacing().pad4(),
+                                bx + theme.spacing().pad4() + 16,
+                                by + theme.spacing().pad4() + 16,
+                                theme.colors().accent());
+                        drawText(gui, "elevation-1 body",
+                                bx + theme.spacing().pad4() + 24,
+                                by + theme.spacing().pad4() + 4,
+                                theme.colors().textSecondary());
+                    }
                 }
                 gui.renderOutline(x, y, box.width(), box.height(),
                         theme.colors().border());
@@ -275,8 +356,8 @@ public final class DockRenderer {
                 // it tiles into its children, and each child consumes its own
                 // box at the top of its recursive call (engine pre-order
                 // emits exactly one box per LayoutNode — LayoutEngine.place).
-                drawDockNode(gui, s.first(), boxes, ox, oy, decorator);
-                drawDockNode(gui, s.second(), boxes, ox, oy, decorator);
+                drawDockNode(gui, s.first(), boxes, ox, oy, decorator, collapsed);
+                drawDockNode(gui, s.second(), boxes, ox, oy, decorator, collapsed);
             }
             case DockNode.TabGroup t -> {
                 // Container box consumed above; strip and body are the two

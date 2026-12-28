@@ -424,6 +424,10 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     // between frames read the last draw's snapshot (empty pre-first-draw:
     // the panel layer no-ops safely).
     private final List<DockRenderer.PanelBox> panelRects = new ArrayList<>();
+    /** The dock panels' rects (floaters excluded) for header hit-tests. */
+    private final List<DockRenderer.PanelBox> dockPanelRects = new ArrayList<>();
+    /** Collapsed docked panel ids (#213): header-only until re-expanded. */
+    private final Set<String> collapsedPanels = new HashSet<>();
     private int searchX;
     private int searchY;
     private int searchH;
@@ -1083,10 +1087,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                     theme.colors().textSecondary(), theme.colors().surface0());
             return;
         }
-        panelRects.addAll(dockRenderer.panelBoxes(root, layDockX, layTopH,
-                layDockW, layBodyBottom - layTopH));
+        dockPanelRects.clear();
+        dockPanelRects.addAll(dockRenderer.panelBoxes(root, layDockX, layTopH,
+                layDockW, layBodyBottom - layTopH, collapsedPanels));
+        panelRects.addAll(dockPanelRects);
         dockRenderer.drawDock(gui, root, layDockX, layTopH, layDockW,
-                layBodyBottom - layTopH, panelContent);
+                layBodyBottom - layTopH, panelContent, collapsedPanels);
     }
 
     private void drawDropHighlight(GuiGraphics gui) {
@@ -2761,6 +2767,18 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 && y < chipRect[1] + chipRect[3]) {
             toggleJobsFloater();
             return true;
+        }
+        // #213: a press on a docked panel's header strip toggles its
+        // collapse (header-only ↔ full body) before the body routing.
+        int panelHeaderH = theme.spacing().rowHeight();
+        for (DockRenderer.PanelBox pb : dockPanelRects) {
+            if (x >= pb.x() && x < pb.x() + pb.w()
+                    && y >= pb.y() && y < pb.y() + panelHeaderH) {
+                if (!collapsedPanels.remove(pb.id())) {
+                    collapsedPanels.add(pb.id());
+                }
+                return true;
+            }
         }
         // #151 UI2: panel widgets and open dropdown popups take the
         // press before the chrome below — a popup can extend past its
