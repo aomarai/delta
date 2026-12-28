@@ -18,6 +18,7 @@ import com.aomarai.delta.client.ui.widgets.ButtonWidget;
 import com.aomarai.delta.client.ui.widgets.DropdownWidget;
 import com.aomarai.delta.client.ui.widgets.ScrollListWidget;
 import com.aomarai.delta.client.ui.widgets.TextFieldWidget;
+import com.aomarai.delta.client.ui.widgets.TextFit;
 import com.aomarai.delta.client.ui.widgets.ToggleWidget;
 import java.util.ArrayList;
 import java.util.List;
@@ -340,7 +341,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             cy = drawToggle(gui, snapGridToggle, cx, cy, innerW);
         }
         for (PanelRows.PanelRow row : PanelRows.toolSettingsRows(toolId, ts)) {
-            cy = drawRow(gui, row, cx, cy);
+            cy = drawRow(gui, row, cx, cy, innerW);
         }
         switch (toolId == null ? "" : toolId) {
             case "fill" -> cy = drawButtonRow(gui, cx, cy, innerW,
@@ -357,11 +358,19 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         gui.disableScissor();
     }
 
-    private int drawRow(GuiGraphics gui, PanelRows.PanelRow row, int x, int y) {
+    /**
+     * One text row, fitted to {@code maxW}: a row never paints past
+     * the panel body (the legend captions are the long ones — narrow
+     * docks ellipsize instead of overflowing).
+     */
+    private int drawRow(GuiGraphics gui, PanelRows.PanelRow row, int x, int y,
+            int maxW) {
         int color = row.caption()
                 ? theme.colors().textSecondary()
                 : theme.colors().textPrimary();
-        drawText(gui, trans(row.key(), row.args().toArray()), x, y, color);
+        String text = TextFit.fit(trans(row.key(), row.args().toArray()),
+                this::textWidth, maxW, TextFit.ELLIPSIS);
+        drawText(gui, text, x, y, color);
         return y + theme.spacing().rowHeight();
     }
 
@@ -471,7 +480,9 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         int h = s.rowHeight();
         dd.setBounds(new LayoutBox(LayoutNode.leaf(), x, y, w, h));
         gui.fill(x, y, x + w, y + h, c.surface1());
-        drawText(gui, trans(dd.selected()), x + s.pad8(),
+        String selected = TextFit.fit(trans(dd.selected()), this::textWidth,
+                w - 2 * s.pad8(), TextFit.ELLIPSIS);
+        drawText(gui, selected, x + s.pad8(),
                 y + (h - textLineH()) / 2, c.textPrimary());
         gui.renderOutline(x, y, w, h, dd.isFocused() ? c.focus() : c.border());
         if (dd.isOpen()) {
@@ -495,7 +506,9 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 gui.fill(pb.x(), pb.y(), pb.x() + pb.width(), pb.y() + pb.height(),
                         SELECTED_TINT);
             }
-            drawText(gui, trans(dd.options().get(i)), pb.x() + s.pad8(),
+            String option = TextFit.fit(trans(dd.options().get(i)), this::textWidth,
+                    pb.width() - 2 * s.pad8(), TextFit.ELLIPSIS);
+            drawText(gui, option, pb.x() + s.pad8(),
                     pb.y() + (pb.height() - textLineH()) / 2, c.textPrimary());
             gui.renderOutline(pb.x(), pb.y(), pb.width(), pb.height(), c.border());
         }
@@ -515,7 +528,9 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             gui.fill(x + 3, boxY + 3, x + side - 3, boxY + side - 3, c.accent());
         }
         gui.renderOutline(x, boxY, side, side, t.isFocused() ? c.focus() : c.border());
-        drawText(gui, trans(t.labelKey()), x + side + s.pad8(),
+        String label = TextFit.fit(trans(t.labelKey()), this::textWidth,
+                Math.max(0, innerW - side - s.pad8()), TextFit.ELLIPSIS);
+        drawText(gui, label, x + side + s.pad8(),
                 y + (rowH - textLineH()) / 2,
                 t.isEnabled() ? c.textPrimary() : c.textDisabled());
         return y + rowH + s.pad4();
@@ -650,7 +665,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         if (overflow > 0) {
             enableScissorRect(gui, cx, cy, innerW, s.rowHeight());
             cy = drawRow(gui, PanelRows.PanelRow.caption(
-                    PanelRows.KEY_TAG_OVERFLOW, overflow), cx, cy);
+                    PanelRows.KEY_TAG_OVERFLOW, overflow), cx, cy, innerW);
             gui.disableScissor();
         }
         return cy;
@@ -715,7 +730,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         int cy = top - scroll;
         enableScissorRect(gui, x, y, w, h);
         for (PanelRows.PanelRow row : selRows) {
-            cy = drawRow(gui, row, x + s.pad8(), cy);
+            cy = drawRow(gui, row, x + s.pad8(), cy, w - 2 * s.pad8());
         }
         selectionContentH = selRows.size() * s.rowHeight();
         gui.disableScissor();
@@ -735,10 +750,11 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         enableScissorRect(gui, x, y, w, h);
         if (rows.isEmpty()) {
             drawRow(gui, PanelRows.PanelRow.caption(PanelRows.KEY_HISTORY_EMPTY),
-                    x + s.pad8(), cy);
+                    x + s.pad8(), cy, w - 2 * s.pad8());
         } else {
             for (PanelRows.HistoryRow row : rows) {
-                cy = drawRow(gui, historyRow(row), x + s.pad8(), cy);
+                cy = drawRow(gui, historyRow(row), x + s.pad8(), cy,
+                        w - 2 * s.pad8());
             }
         }
         historyContentH = (rows.isEmpty() ? 1 : rows.size()) * s.rowHeight();
@@ -774,7 +790,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         enableScissorRect(gui, x, y, w, h);
         if (rows.isEmpty()) {
             drawRow(gui, PanelRows.PanelRow.caption(PanelRows.KEY_JOBS_EMPTY),
-                    x + s.pad8(), cy);
+                    x + s.pad8(), cy, w - 2 * s.pad8());
         } else {
             for (PanelRows.JobRow row : rows) {
                 cy = drawJobRow(gui, row, x + s.pad8(), cy, w - 2 * s.pad8(), rowH);
@@ -825,8 +841,9 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         String label = row.labelKey().isEmpty()
                 ? trans(PanelRows.KEY_NONE)
                 : trans(row.labelKey());
-        drawText(gui, label + " · " + trans(row.stateKey()), x, y,
-                c.textPrimary());
+        String firstLine = TextFit.fit(label + " · " + trans(row.stateKey()),
+                this::textWidth, textW, TextFit.ELLIPSIS);
+        drawText(gui, firstLine, x, y, c.textPrimary());
         // The stats line: progress, then the measured rate/ETA — or the
         // labeled "measuring" state before the second sample (§32.12).
         // Segments append only when they FIT the text column: overflow
