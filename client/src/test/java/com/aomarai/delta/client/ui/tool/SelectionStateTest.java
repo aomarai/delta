@@ -206,6 +206,31 @@ class SelectionStateTest {
     }
 
     @Test
+    void shapesComposeAppendOnlyAndCountInReadouts() {
+        SelectionState state = new SelectionState();
+        state.addBox(box(0, 0, 0, 1, 1, 1)); // 8
+        assertTrue(state.addShape(Selection.sphere(10, 10, 10, 1))); // bbox 27
+        assertEquals(1, state.boxes().size());
+        assertEquals(1, state.shapes().size());
+        assertEquals(2, state.all().size());
+        assertEquals(35L, state.volume());
+        assertBox(box(0, 0, 0, 11, 11, 11), state.boundingBox().orElseThrow());
+        state.clear();
+        assertTrue(state.isEmpty());
+        assertTrue(state.shapes().isEmpty());
+    }
+
+    @Test
+    void shapeCapRejectsAndKeepsState() {
+        SelectionState state = new SelectionState();
+        for (int i = 0; i < SelectionState.MAX_SHAPES; i++) {
+            assertTrue(state.addShape(Selection.sphere(i * 10, 0, 0, 1)));
+        }
+        assertFalse(state.addShape(Selection.sphere(1000, 0, 0, 1)));
+        assertEquals(SelectionState.MAX_SHAPES, state.shapes().size());
+    }
+
+    @Test
     void valueSemanticsForAssertions() {
         SelectionState a = new SelectionState();
         SelectionState b = new SelectionState();

@@ -12,6 +12,7 @@ import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.OwnHistory;
 import com.aomarai.delta.client.ui.tool.ReplaceSettings;
 import com.aomarai.delta.client.ui.tool.SelectionState;
+import com.aomarai.delta.client.ui.tool.ShapeSettings;
 import com.aomarai.delta.client.ui.tool.ToolState;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.Patch;
@@ -302,6 +303,42 @@ class PanelRowsTest {
         assertEquals(PanelRows.KEY_MIRROR_NONE, PanelRows.MIRROR_OPTIONS.get(0));
         assertThrows(IllegalArgumentException.class, () -> PanelRows.mirrorAxis(-1));
         assertThrows(IllegalArgumentException.class, () -> PanelRows.mirrorAxis(4));
+    }
+
+    @Test
+    void shapeMappingRoundTripsInEnumOrder() {
+        for (ShapeSettings.Shape shape : ShapeSettings.Shape.values()) {
+            assertEquals(shape, PanelRows.shapeFromIndex(PanelRows.shapeIndex(shape)));
+        }
+        assertEquals(5, PanelRows.SHAPE_OPTIONS.size());
+        assertEquals(PanelRows.KEY_SHAPE_BOX, PanelRows.SHAPE_OPTIONS.get(0));
+        assertEquals(PanelRows.KEY_SHAPE_POLYGON_PRISM,
+                PanelRows.SHAPE_OPTIONS.get(PanelRows.SHAPE_OPTIONS.size() - 1));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.shapeFromIndex(-1));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.shapeFromIndex(5));
+    }
+
+    @Test
+    void radiusMappingSnapsToPresets() {
+        assertEquals(0, PanelRows.radiusIndex(1));
+        assertEquals(2, PanelRows.radiusIndex(3));
+        assertEquals(PanelRows.RADIUS_VALUES.size() - 1, PanelRows.radiusIndex(99));
+        assertEquals(3, PanelRows.radiusValue(PanelRows.radiusIndex(3)));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.radiusValue(-1));
+        assertThrows(IllegalArgumentException.class,
+                () -> PanelRows.radiusValue(PanelRows.RADIUS_VALUES.size()));
+    }
+
+    @Test
+    void heightMappingSnapsToPresetsWithAutoFirst() {
+        assertEquals(0, PanelRows.heightIndex(0));
+        assertEquals(1, PanelRows.heightIndex(1));
+        assertEquals(PanelRows.HEIGHT_VALUES.size() - 1, PanelRows.heightIndex(99));
+        assertEquals(0, PanelRows.heightValue(PanelRows.heightIndex(0)));
+        assertEquals(PanelRows.KEY_HEIGHT_AUTO, PanelRows.HEIGHT_OPTIONS.get(0));
+        assertThrows(IllegalArgumentException.class, () -> PanelRows.heightValue(-1));
+        assertThrows(IllegalArgumentException.class,
+                () -> PanelRows.heightValue(PanelRows.HEIGHT_VALUES.size()));
     }
 
     // --- palette row vocabulary ---

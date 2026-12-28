@@ -42,22 +42,56 @@ public final class SelectionState {
     /** UI-complexity cap on the box list (one C2S op per box; §26.1). */
     public static final int MAX_BOXES = 16;
 
+    /** UI-complexity cap on the shape list (one C2S op per shape; §26.1). */
+    public static final int MAX_SHAPES = 16;
+
     /** How a new two-corner selection composes with the existing region. */
     public enum Mode { ADD, SUBTRACT, INTERSECT }
 
     private final List<Selection> boxes = new ArrayList<>();
+    private final List<Selection> shapes = new ArrayList<>();
     private boolean hasFirstCorner;
     private long firstX;
     private long firstY;
     private long firstZ;
 
     public boolean isEmpty() {
-        return boxes.isEmpty();
+        return boxes.isEmpty() && shapes.isEmpty();
     }
 
     /** The region's boxes, oldest first; an immutable view. */
     public List<Selection> boxes() {
         return List.copyOf(boxes);
+    }
+
+    /** The region's shape selections (sphere/cylinder/ellipsoid/prism),
+     * oldest first; an immutable view. */
+    public List<Selection> shapes() {
+        return List.copyOf(shapes);
+    }
+
+    /** Every region entry — boxes then shapes, oldest first. */
+    public List<Selection> all() {
+        List<Selection> out = new ArrayList<>(boxes.size() + shapes.size());
+        out.addAll(boxes);
+        out.addAll(shapes);
+        return List.copyOf(out);
+    }
+
+    /**
+     * Append one shape selection (#216). Shapes compose append-only:
+     * the slab-frame subtract/intersect math is box-specific, so shape
+     * entries are never decomposed — only added or cleared wholesale.
+     *
+     * @return false when the shape cap is hit or a core cap rejects —
+     *     the state is unchanged
+     */
+    public boolean addShape(Selection shape) {
+        if (shapes.size() >= MAX_SHAPES) {
+            return false;
+        }
+        shapes.add(shape);
+        return true;
     }
 
     /** The sole box when the region is exactly one box (the common case). */
@@ -336,6 +370,7 @@ public final class SelectionState {
     /** Drop the region and any pending corner. */
     public void clear() {
         boxes.clear();
+        shapes.clear();
         clearCorner();
     }
 
@@ -344,7 +379,7 @@ public final class SelectionState {
      * placement); empty when the region is empty.
      */
     public Optional<Selection> boundingBox() {
-        if (boxes.isEmpty()) {
+        if (boxes.isEmpty() && shapes.isEmpty()) {
             return Optional.empty();
         }
         long minX = Long.MAX_VALUE;
@@ -353,7 +388,7 @@ public final class SelectionState {
         long maxX = Long.MIN_VALUE;
         long maxY = Long.MIN_VALUE;
         long maxZ = Long.MIN_VALUE;
-        for (Selection box : boxes) {
+        for (Selection box : all()) {
             minX = Math.min(minX, box.minX());
             minY = Math.min(minY, box.minY());
             minZ = Math.min(minZ, box.minZ());
@@ -364,11 +399,11 @@ public final class SelectionState {
         return Optional.of(Selection.box(minX, minY, minZ, maxX, maxY, maxZ));
     }
 
-    /** Sum of per-box volume upper bounds (§20.12; overlaps overcount). */
+    /** Sum of per-entry volume upper bounds (§20.12; overlaps overcount). */
     public long volume() {
         long total = 0;
-        for (Selection box : boxes) {
-            total += box.volumeUpperBound();
+        for (Selection entry : all()) {
+            total += entry.volumeUpperBound();
         }
         return total;
     }
