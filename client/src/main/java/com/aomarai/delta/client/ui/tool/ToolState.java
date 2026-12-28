@@ -22,6 +22,7 @@ public final class ToolState {
     private ReplaceSettings replace;
     private PasteSettings paste = new PasteSettings(0, null, false);
     private MoveSettings move = new MoveSettings(false);
+    private ShapeSettings shape = ShapeSettings.DEFAULT;
 
     public SelectionState selection() {
         return selection;
@@ -73,6 +74,15 @@ public final class ToolState {
 
     public void setMove(MoveSettings move) {
         this.move = Objects.requireNonNull(move, "move");
+    }
+
+    /** The select tool's shape settings (#216). */
+    public ShapeSettings shape() {
+        return shape;
+    }
+
+    public void setShape(ShapeSettings shape) {
+        this.shape = Objects.requireNonNull(shape, "shape");
     }
 
     /** Palette-pick convenience for the fill tool. */

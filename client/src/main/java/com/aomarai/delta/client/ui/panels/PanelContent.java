@@ -12,6 +12,7 @@ import com.aomarai.delta.client.ui.tokens.TokenTheme;
 import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.MoveSettings;
 import com.aomarai.delta.client.ui.tool.PasteSettings;
+import com.aomarai.delta.client.ui.tool.ShapeSettings;
 import com.aomarai.delta.client.ui.tool.ToolState;
 import com.aomarai.delta.client.ui.widgets.ButtonWidget;
 import com.aomarai.delta.client.ui.widgets.DropdownWidget;
@@ -92,6 +93,10 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     static final String ACT_PASTE_MIRROR = "panels.paste.mirror";
     static final String ACT_PASTE_INCLUDE_AIR = "panels.paste.include_air";
     static final String ACT_MOVE_SNAP = "panels.move.snap";
+    static final String ACT_SELECT_SHAPE = "panels.select.shape";
+    static final String ACT_SELECT_RADIUS = "panels.select.radius";
+    static final String ACT_SELECT_HEIGHT = "panels.select.height";
+    static final String ACT_SELECT_HOLLOW = "panels.select.hollow";
     static final String ACT_PALETTE_SEARCH = "panels.palette.search";
     static final String ACT_PALETTE_TAG = "panels.palette.tag";
     static final String ACT_PALETTE_PICK = "panels.palette.pick";
@@ -125,6 +130,10 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
     private final DropdownWidget mirrorDropdown;
     private final ToggleWidget includeAirToggle;
     private final ToggleWidget snapGridToggle;
+    private final DropdownWidget shapeDropdown;
+    private final DropdownWidget radiusDropdown;
+    private final DropdownWidget heightDropdown;
+    private final ToggleWidget hollowToggle;
 
     // --- block_palette widgets ---
     private final TextFieldWidget searchField;
@@ -193,6 +202,10 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         includeAirToggle = new ToggleWidget(
                 ACT_PASTE_INCLUDE_AIR, PanelRows.KEY_INCLUDE_AIR, false);
         snapGridToggle = new ToggleWidget(ACT_MOVE_SNAP, PanelRows.KEY_SNAP_TO_GRID, false);
+        shapeDropdown = new DropdownWidget(ACT_SELECT_SHAPE, PanelRows.SHAPE_OPTIONS);
+        radiusDropdown = new DropdownWidget(ACT_SELECT_RADIUS, PanelRows.RADIUS_OPTIONS);
+        heightDropdown = new DropdownWidget(ACT_SELECT_HEIGHT, PanelRows.HEIGHT_OPTIONS);
+        hollowToggle = new ToggleWidget(ACT_SELECT_HOLLOW, PanelRows.KEY_HOLLOW, false);
         searchField = new TextFieldWidget(ACT_PALETTE_SEARCH,
                 PanelRows.KEY_SEARCH_PLACEHOLDER, SEARCH_MAX_LENGTH, charWidthPx);
     }
@@ -335,8 +348,9 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             case "replace" -> cy = drawButtonRow(gui, cx, cy, innerW,
                     replaceResetButton, replacePickButton);
             case "paste" -> cy = drawPasteControls(gui, cx, cy, innerW, ts);
+            case "select" -> cy = drawSelectControls(gui, cx, cy, innerW, ts);
             default -> {
-                // select/brush/undo/redo/neutral: text rows only.
+                // brush/undo/redo/neutral: text rows only.
             }
         }
         toolContentH = Math.max(0, cy + scroll - top);
@@ -400,6 +414,36 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         cy = drawLabeledDropdown(gui, PanelRows.KEY_ROTATE, rotateDropdown, x, cy, innerW);
         cy = drawLabeledDropdown(gui, PanelRows.KEY_MIRROR, mirrorDropdown, x, cy, innerW);
         cy = drawToggle(gui, includeAirToggle, x, cy, innerW);
+        return cy;
+    }
+
+    /**
+     * The four select controls compose ONE {@link ShapeSettings} — every
+     * change rewrites the whole record (the settings are a value type,
+     * never per-field mutation). Model → widget sync is gated so
+     * keyboard navigation inside an open/focused dropdown is never
+     * stomped mid-interaction.
+     */
+    private int drawSelectControls(GuiGraphics gui, int x, int y, int innerW,
+            ToolState ts) {
+        ShapeSettings s = ts.shape();
+        if (!shapeDropdown.isFocused() && !shapeDropdown.isOpen()) {
+            shapeDropdown.setSelectedIndex(PanelRows.shapeIndex(s.shape()));
+        }
+        if (!radiusDropdown.isFocused() && !radiusDropdown.isOpen()) {
+            radiusDropdown.setSelectedIndex(PanelRows.radiusIndex(s.radius()));
+        }
+        if (!heightDropdown.isFocused() && !heightDropdown.isOpen()) {
+            heightDropdown.setSelectedIndex(PanelRows.heightIndex(s.height()));
+        }
+        if (hollowToggle.state() != ButtonWidget.State.PRESSED) {
+            hollowToggle.setValue(s.hollow());
+        }
+        int cy = y;
+        cy = drawLabeledDropdown(gui, PanelRows.KEY_SHAPE, shapeDropdown, x, cy, innerW);
+        cy = drawLabeledDropdown(gui, PanelRows.KEY_RADIUS, radiusDropdown, x, cy, innerW);
+        cy = drawLabeledDropdown(gui, PanelRows.KEY_HEIGHT, heightDropdown, x, cy, innerW);
+        cy = drawToggle(gui, hollowToggle, x, cy, innerW);
         return cy;
     }
 
@@ -1045,7 +1089,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             followPaletteSelection();
             return keyCode == KEY_ENTER || keyCode == KEY_UP || keyCode == KEY_DOWN;
         }
-        DropdownWidget[] dropdowns = {rotateDropdown, mirrorDropdown, tagDropdown};
+        DropdownWidget[] dropdowns = {rotateDropdown, mirrorDropdown, shapeDropdown,
+                radiusDropdown, heightDropdown, tagDropdown};
         for (DropdownWidget dd : dropdowns) {
             if (dd != null && dd.isFocused()) {
                 String action = dd.keyPressed(keyCode);
@@ -1067,7 +1112,7 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 return keyCode == KEY_ENTER || keyCode == KEY_SPACE;
             }
         }
-        ToggleWidget[] toggles = {includeAirToggle, snapGridToggle};
+        ToggleWidget[] toggles = {includeAirToggle, snapGridToggle, hollowToggle};
         for (ToggleWidget t : toggles) {
             if (t.isFocused()) {
                 String action = t.keyPressed(keyCode);
@@ -1152,6 +1197,18 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             mirrorDropdown.setOpen(false);
             consumed = true;
         }
+        if (shapeDropdown.isOpen()) {
+            shapeDropdown.setOpen(false);
+            consumed = true;
+        }
+        if (radiusDropdown.isOpen()) {
+            radiusDropdown.setOpen(false);
+            consumed = true;
+        }
+        if (heightDropdown.isOpen()) {
+            heightDropdown.setOpen(false);
+            consumed = true;
+        }
         if (tagDropdown != null && tagDropdown.isOpen()) {
             tagDropdown.setOpen(false);
             consumed = true;
@@ -1193,7 +1250,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
 
     /** The open dropdown whose popup box contains (x, y), or null. */
     private DropdownWidget dropdownAtPopup(double x, double y) {
-        DropdownWidget[] dropdowns = {rotateDropdown, mirrorDropdown, tagDropdown};
+        DropdownWidget[] dropdowns = {rotateDropdown, mirrorDropdown, shapeDropdown,
+                radiusDropdown, heightDropdown, tagDropdown};
         for (DropdownWidget dd : dropdowns) {
             if (dd == null || !dd.isOpen()) {
                 continue;
@@ -1229,6 +1287,17 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             pressToggle(includeAirToggle, x, y);
         } else if ("move".equals(toolId)) {
             pressToggle(snapGridToggle, x, y);
+        } else if ("select".equals(toolId)) {
+            if (pressDropdown(shapeDropdown, x, y)) {
+                return;
+            }
+            if (pressDropdown(radiusDropdown, x, y)) {
+                return;
+            }
+            if (pressDropdown(heightDropdown, x, y)) {
+                return;
+            }
+            pressToggle(hollowToggle, x, y);
         }
     }
 
@@ -1301,6 +1370,18 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         if (snapGridToggle != keep) {
             snapGridToggle.setFocused(false);
         }
+        if (shapeDropdown != keep) {
+            shapeDropdown.setFocused(false);
+        }
+        if (radiusDropdown != keep) {
+            radiusDropdown.setFocused(false);
+        }
+        if (heightDropdown != keep) {
+            heightDropdown.setFocused(false);
+        }
+        if (hollowToggle != keep) {
+            hollowToggle.setFocused(false);
+        }
         if (searchField != keep) {
             searchField.setFocused(false);
         }
@@ -1326,6 +1407,10 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
         mirrorDropdown.setBounds(null);
         includeAirToggle.setBounds(null);
         snapGridToggle.setBounds(null);
+        shapeDropdown.setBounds(null);
+        radiusDropdown.setBounds(null);
+        heightDropdown.setBounds(null);
+        hollowToggle.setBounds(null);
     }
 
     private void clearPaletteWidgetBounds() {
@@ -1350,6 +1435,8 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
             case ACT_REPLACE_PICK -> host.onEyedropper(PanelHost.SLOT_REPLACE);
             case ACT_PASTE_ROTATE, ACT_PASTE_MIRROR, ACT_PASTE_INCLUDE_AIR ->
                     applyPasteSettings();
+            case ACT_SELECT_SHAPE, ACT_SELECT_RADIUS, ACT_SELECT_HEIGHT, ACT_SELECT_HOLLOW ->
+                    applyShapeSettings();
             case ACT_MOVE_SNAP -> session.toolState()
                     .setMove(new MoveSettings(snapGridToggle.value()));
             case ACT_PALETTE_TAG -> applyTagFilter();
@@ -1375,6 +1462,16 @@ public final class PanelContent implements DockRenderer.PanelDecorator {
                 PanelRows.rotateQuarterTurns(rotateDropdown.selectedIndex()),
                 PanelRows.mirrorAxis(mirrorDropdown.selectedIndex()),
                 includeAirToggle.value()));
+    }
+
+    /** The four select controls compose ONE {@link ShapeSettings}. */
+    private void applyShapeSettings() {
+        ShapeSettings current = session.toolState().shape();
+        session.toolState().setShape(new ShapeSettings(
+                PanelRows.shapeFromIndex(shapeDropdown.selectedIndex()),
+                PanelRows.radiusValue(radiusDropdown.selectedIndex()),
+                PanelRows.heightValue(heightDropdown.selectedIndex()),
+                current.axis(), hollowToggle.value(), current.sides()));
     }
 
     private void applyTagFilter() {

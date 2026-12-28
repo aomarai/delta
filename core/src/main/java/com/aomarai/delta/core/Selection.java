@@ -37,6 +37,9 @@ public abstract class Selection {
 
     static final int TYPE_BOX = 0;
     static final int TYPE_SPHERE = 1;
+    static final int TYPE_CYLINDER = 2;
+    static final int TYPE_ELLIPSOID = 3;
+    static final int TYPE_POLYGON_PRISM = 4;
 
     /** Inclusive coordinate bounds: world coordinates are ints. */
     static final long MIN_COORDINATE = -(1L << 31);
@@ -105,6 +108,41 @@ public abstract class Selection {
     public static Selection sphere(long centerX, long centerY, long centerZ,
             int radius) {
         return new SphereSelection(centerX, centerY, centerZ, radius);
+    }
+
+    /**
+     * Cylinder selection (§3.3): {@code height} blocks along {@code axis}
+     * centered on the center block, radial distance at most {@code radius}
+     * — integer-exact, no floating point (§21.9). {@code hollow} selects
+     * the one-block shell (stroke-only).
+     */
+    public static Selection cylinder(long centerX, long centerY, long centerZ,
+            int radius, int height, SelectionAxis axis, boolean hollow) {
+        return new CylinderSelection(centerX, centerY, centerZ, radius, height,
+                axis, hollow);
+    }
+
+    /**
+     * Ellipsoid selection (§3.3): {@code radiusX}/{@code radiusY}/
+     * {@code radiusZ} about the center — integer-exact cross-multiplied
+     * predicate (§21.9). {@code hollow} selects the one-block shell.
+     */
+    public static Selection ellipsoid(long centerX, long centerY, long centerZ,
+            int radiusX, int radiusY, int radiusZ, boolean hollow) {
+        return new EllipsoidSelection(centerX, centerY, centerZ,
+                radiusX, radiusY, radiusZ, hollow);
+    }
+
+    /**
+     * Polygonal-prism selection (§3.3): {@code vertices} as radial-axis
+     * pairs (X-axis → (Y, Z); Y-axis → (X, Z); Z-axis → (X, Y)), extruded
+     * {@code height} blocks along {@code axis} centered on
+     * {@code axisCenter}. {@code hollow} selects the one-block shell.
+     */
+    public static Selection polygonPrism(long[][] vertices, SelectionAxis axis,
+            long axisCenter, int height, boolean hollow) {
+        return new PolygonPrismSelection(vertices, axis, axisCenter, height,
+                hollow);
     }
 
     // --- geometry accessors (inclusive block coordinates) ---
@@ -285,6 +323,12 @@ public abstract class Selection {
             selection = BoxSelection.readBody(c);
         } else if (type == TYPE_SPHERE) {
             selection = SphereSelection.readBody(c);
+        } else if (type == TYPE_CYLINDER) {
+            selection = CylinderSelection.readBody(c);
+        } else if (type == TYPE_ELLIPSOID) {
+            selection = EllipsoidSelection.readBody(c);
+        } else if (type == TYPE_POLYGON_PRISM) {
+            selection = PolygonPrismSelection.readBody(c);
         } else {
             throw new DeltaException(ErrorCode.E_MALFORMED,
                     "unknown selection type: " + type);

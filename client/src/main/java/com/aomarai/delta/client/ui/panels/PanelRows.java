@@ -5,6 +5,7 @@ import com.aomarai.delta.client.ui.shell.LayoutPresets;
 import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.OwnHistory;
 import com.aomarai.delta.client.ui.tool.SelectionState;
+import com.aomarai.delta.client.ui.tool.ShapeSettings;
 import com.aomarai.delta.client.ui.tool.ToolState;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.Patch;
@@ -88,6 +89,22 @@ public final class PanelRows {
     public static final String KEY_INCLUDE_AIR = "delta.ui.settings.include_air";
     /** "Snap to grid" — the move toggle label. */
     public static final String KEY_SNAP_TO_GRID = "delta.ui.settings.snap_to_grid";
+    /** "Shape" — the select shape dropdown's row label. */
+    public static final String KEY_SHAPE = "delta.ui.settings.shape";
+    /** "Radius" — the select radius dropdown's row label. */
+    public static final String KEY_RADIUS = "delta.ui.settings.radius";
+    /** "Height" — the select height dropdown's row label. */
+    public static final String KEY_HEIGHT = "delta.ui.settings.height";
+    /** "Hollow" — the select hollow toggle label. */
+    public static final String KEY_HOLLOW = "delta.ui.settings.hollow";
+    /** Shape option keys: one per {@link ShapeSettings.Shape}. */
+    public static final String KEY_SHAPE_BOX = "delta.ui.shape.box";
+    public static final String KEY_SHAPE_SPHERE = "delta.ui.shape.sphere";
+    public static final String KEY_SHAPE_CYLINDER = "delta.ui.shape.cylinder";
+    public static final String KEY_SHAPE_ELLIPSOID = "delta.ui.shape.ellipsoid";
+    public static final String KEY_SHAPE_POLYGON_PRISM = "delta.ui.shape.polygon_prism";
+    /** "Auto" — the height dropdown's auto option (2 * radius + 1). */
+    public static final String KEY_HEIGHT_AUTO = "delta.ui.settings.height.auto";
 
     // --- button keys ---
 
@@ -150,6 +167,32 @@ public final class PanelRows {
     /** The rotate dropdown's option keys, in quarter-turn order. */
     public static final List<String> ROTATE_OPTIONS = List.of(
             KEY_ROTATE_0, KEY_ROTATE_1, KEY_ROTATE_2, KEY_ROTATE_3);
+
+    /** The shape dropdown's option keys, in enum order. */
+    public static final List<String> SHAPE_OPTIONS = List.of(
+            KEY_SHAPE_BOX, KEY_SHAPE_SPHERE, KEY_SHAPE_CYLINDER,
+            KEY_SHAPE_ELLIPSOID, KEY_SHAPE_POLYGON_PRISM);
+
+    /** The radius dropdown's preset values. */
+    public static final List<Integer> RADIUS_VALUES = List.of(1, 2, 3, 4, 5, 8, 12, 16);
+
+    /** The radius dropdown's option keys (the values, locale-free). */
+    public static final List<String> RADIUS_OPTIONS = List.of(
+            "delta.ui.settings.radius.1", "delta.ui.settings.radius.2",
+            "delta.ui.settings.radius.3", "delta.ui.settings.radius.4",
+            "delta.ui.settings.radius.5", "delta.ui.settings.radius.8",
+            "delta.ui.settings.radius.12", "delta.ui.settings.radius.16");
+
+    /** The height dropdown's preset values, 0 = auto first. */
+    public static final List<Integer> HEIGHT_VALUES = List.of(0, 1, 2, 3, 4, 6, 8, 12, 16);
+
+    /** The height dropdown's option keys, auto first. */
+    public static final List<String> HEIGHT_OPTIONS = List.of(
+            KEY_HEIGHT_AUTO, "delta.ui.settings.height.1",
+            "delta.ui.settings.height.2", "delta.ui.settings.height.3",
+            "delta.ui.settings.height.4", "delta.ui.settings.height.6",
+            "delta.ui.settings.height.8", "delta.ui.settings.height.12",
+            "delta.ui.settings.height.16");
 
     /** The mirror dropdown's option keys: none first, then X/Y/Z. */
     public static final List<String> MIRROR_OPTIONS = List.of(
@@ -432,6 +475,59 @@ public final class PanelRows {
     /** The mirror axis ↔ dropdown index mapping: 0 = none, 1-3 = X/Y/Z. */
     public static int mirrorIndex(Patch.MirrorAxis axis) {
         return axis == null ? 0 : axis.ordinal() + 1;
+    }
+
+    /** The shape ↔ dropdown index mapping: the enum order. */
+    public static int shapeIndex(ShapeSettings.Shape shape) {
+        return shape.ordinal();
+    }
+
+    /** Inverse of {@link #shapeIndex}. */
+    public static ShapeSettings.Shape shapeFromIndex(int index) {
+        if (index < 0 || index >= ShapeSettings.Shape.values().length) {
+            throw new IllegalArgumentException("shape option index out of range: " + index);
+        }
+        return ShapeSettings.Shape.values()[index];
+    }
+
+    /** The nearest radius preset index for a value (exact, else closest). */
+    public static int radiusIndex(int radius) {
+        int best = 0;
+        for (int i = 0; i < RADIUS_VALUES.size(); i++) {
+            if (Math.abs(RADIUS_VALUES.get(i) - radius)
+                    < Math.abs(RADIUS_VALUES.get(best) - radius)) {
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /** Inverse of {@link #radiusIndex}: the preset value at the index. */
+    public static int radiusValue(int index) {
+        if (index < 0 || index >= RADIUS_VALUES.size()) {
+            throw new IllegalArgumentException("radius option index out of range: " + index);
+        }
+        return RADIUS_VALUES.get(index);
+    }
+
+    /** The nearest height preset index for a value (0 = auto first). */
+    public static int heightIndex(int height) {
+        int best = 0;
+        for (int i = 0; i < HEIGHT_VALUES.size(); i++) {
+            if (Math.abs(HEIGHT_VALUES.get(i) - height)
+                    < Math.abs(HEIGHT_VALUES.get(best) - height)) {
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /** Inverse of {@link #heightIndex}: the preset value at the index. */
+    public static int heightValue(int index) {
+        if (index < 0 || index >= HEIGHT_VALUES.size()) {
+            throw new IllegalArgumentException("height option index out of range: " + index);
+        }
+        return HEIGHT_VALUES.get(index);
     }
 
     /** Inverse of {@link #mirrorIndex}; index 0 yields null (no mirror). */

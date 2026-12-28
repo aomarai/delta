@@ -33,11 +33,13 @@ import com.aomarai.delta.client.ui.tool.JobBoard;
 import com.aomarai.delta.client.ui.tool.MoveSettings;
 import com.aomarai.delta.client.ui.tool.ReplaceSettings;
 import com.aomarai.delta.client.ui.tool.SelectionState;
+import com.aomarai.delta.client.ui.tool.ShapeSettings;
 import com.aomarai.delta.client.ui.tool.ToolState;
 import com.aomarai.delta.client.ui.widgets.TextFit;
 import com.aomarai.delta.core.BlockClass;
 import com.aomarai.delta.core.BlockDescriptor;
 import com.aomarai.delta.core.BlockPolicy;
+import com.aomarai.delta.core.DeltaException;
 import com.aomarai.delta.core.FillOperation;
 import com.aomarai.delta.core.FillParameters;
 import com.aomarai.delta.core.ReplaceOperation;
@@ -1150,7 +1152,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * the player. Returns {@code {x, y, z}}.
      */
     private double[] cameraPivot(Minecraft mc, double x, double y) {
-        List<Selection> boxes = session.toolState().selection().boxes();
+        List<Selection> boxes = session.toolState().selection().all();
         if (!boxes.isEmpty()) {
             long minX = Long.MAX_VALUE;
             long minY = Long.MAX_VALUE;
@@ -3611,7 +3613,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * refuse some (PR-body documented).
      */
     private void deleteSelection() {
-        List<Selection> boxes = session.toolState().selection().boxes();
+        List<Selection> boxes = session.toolState().selection().all();
         if (boxes.isEmpty()) {
             setStatus("delta.ui.status.no_selection");
             return;
@@ -3738,7 +3740,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      */
     private void syncSelectionVisuals() {
         PreviewOverlay.session().setDisplayOutlines(
-                session.toolState().selection().boxes());
+                session.toolState().selection().all());
         syncPreviewOp();
     }
 
@@ -3837,6 +3839,28 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     /** Complete the pair at a pick, with the event's modifier mode. */
     private void finishCornerPair(SelectionState selection, BlockPos pos,
             MouseButtonEvent event) {
+        ShapeSettings shapeSettings = session.toolState().shape();
+        if (shapeSettings.shape() != ShapeSettings.Shape.BOX) {
+            // #216: a shape drag centers on the first pick; the radius
+            // is the drag distance (a bare click uses the panel default).
+            int radius = dragRadius(selection, pos);
+            boolean ok;
+            try {
+                ok = selection.addShape(shapeSettings.toSelection(
+                        selection.firstCornerX(), selection.firstCornerY(),
+                        selection.firstCornerZ(), radius));
+            } catch (DeltaException rejected) {
+                ok = false;
+            }
+            session.setToolStatePending(false);
+            if (ok) {
+                syncSelectionVisuals();
+                session.hintSuccess();
+            } else {
+                setStatus("delta.ui.status.selection_cap");
+            }
+            return;
+        }
         boolean ok = selection.addCornerPair(selection.firstCornerX(),
                 selection.firstCornerY(), selection.firstCornerZ(),
                 pos.getX(), pos.getY(), pos.getZ(),
@@ -3850,6 +3874,15 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         } else {
             setStatus("delta.ui.status.selection_cap");
         }
+    }
+
+    /** The drag radius: integer-rounded Euclidean distance from the
+     * first pick to the release pick (#216). */
+    private static int dragRadius(SelectionState selection, BlockPos pos) {
+        long dx = pos.getX() - selection.firstCornerX();
+        long dy = pos.getY() - selection.firstCornerY();
+        long dz = pos.getZ() - selection.firstCornerZ();
+        return (int) Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz));
     }
 
     /**
@@ -3873,8 +3906,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * through the dialog first (§31.14).
      */
     private void commitToolOp(String tool) {
-        List<Selection> boxes = session.toolState().selection().boxes();
-        if (boxes.isEmpty()) {
+        List<Selection> regions = session.toolState().selection().all();
+        if (regions.isEmpty()) {
             setStatus("delta.ui.status.no_selection");
             return;
         }
@@ -3886,12 +3919,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 return;
             }
             FillParameters parameters = FillParameters.of(tools.fill().target());
-            gateConfirm("delta.ui.verb.fill", boxes, bbox,
+            gateConfirm("delta.ui.verb.fill", regions, bbox,
                     FillOperation.TYPE_ID, FillOperation.SCHEMA_VERSION,
                     parameters.toBytes(), () -> {
-                        for (Selection box : boxes) {
+                        for (Selection region : regions) {
                             OpSender.sendFill(tools, FEED, parameters.target(),
-                                    box, "delta.ui.verb.fill");
+                                    region, "delta.ui.verb.fill");
                         }
                         session.hintSuccess();
                     });
@@ -3902,12 +3935,12 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             }
             ReplaceParameters parameters = ReplaceParameters.of(
                     tools.replace().from(), tools.replace().to());
-            gateConfirm("delta.ui.verb.replace", boxes, bbox,
+            gateConfirm("delta.ui.verb.replace", regions, bbox,
                     ReplaceOperation.TYPE_ID, ReplaceOperation.SCHEMA_VERSION,
                     parameters.toBytes(), () -> {
-                        for (Selection box : boxes) {
+                        for (Selection region : regions) {
                             OpSender.sendReplace(tools, FEED, parameters.from(),
-                                    parameters.to(), box, "delta.ui.verb.replace");
+                                    parameters.to(), region, "delta.ui.verb.replace");
                         }
                         session.hintSuccess();
                     });
@@ -4178,6 +4211,8 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         long x2 = p.getX();
         long y2 = p.getY();
         long z2 = p.getZ();
+        ShapeSettings shapeSettings = session.toolState().shape();
+        boolean shapeMode = shapeSettings.shape() != ShapeSettings.Shape.BOX;
         if (x1 != livePreviewX1 || y1 != livePreviewY1 || z1 != livePreviewZ1
                 || x2 != livePreviewX2 || y2 != livePreviewY2 || z2 != livePreviewZ2) {
             livePreviewX1 = x1;
@@ -4186,15 +4221,32 @@ public final class EditorShellScreen extends Screen implements PanelHost {
             livePreviewX2 = x2;
             livePreviewY2 = y2;
             livePreviewZ2 = z2;
-            List<Selection> outlines = new ArrayList<>(selection.boxes());
-            outlines.add(Selection.box(
-                    Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2),
-                    Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2)));
+            List<Selection> outlines = new ArrayList<>(selection.all());
+            if (shapeMode) {
+                // The shape's bounding box is the live outline; the
+                // committed region is the exact shape (#216).
+                Selection liveSelection = shapeSettings.toSelection(x1, y1, z1,
+                        dragRadius(selection, p));
+                outlines.add(Selection.box(liveSelection.minX(),
+                        liveSelection.minY(), liveSelection.minZ(),
+                        liveSelection.maxX(), liveSelection.maxY(),
+                        liveSelection.maxZ()));
+            } else {
+                outlines.add(Selection.box(
+                        Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2),
+                        Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2)));
+            }
             PreviewOverlay.session().setDisplayOutlines(outlines);
         }
-        Component text = Component.translatable("delta.ui.status.selection_size",
-                formatCount(Math.abs(x2 - x1) + 1), formatCount(Math.abs(y2 - y1) + 1),
-                formatCount(Math.abs(z2 - z1) + 1));
+        Component text = shapeMode
+                ? Component.translatable("delta.ui.status.selection_shape",
+                        Component.translatable("delta.ui.shape."
+                                + shapeSettings.shape().name().toLowerCase()),
+                        formatCount(dragRadius(selection, p)))
+                : Component.translatable("delta.ui.status.selection_size",
+                        formatCount(Math.abs(x2 - x1) + 1),
+                        formatCount(Math.abs(y2 - y1) + 1),
+                        formatCount(Math.abs(z2 - z1) + 1));
         drawTextBackdrop(text, mouseX + 12,
                 mouseY - textLineH() - 4, theme.colors().textPrimary(),
                 theme.colors().surface0());
@@ -4205,7 +4257,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         if (livePreviewX1 != Long.MIN_VALUE) {
             livePreviewX1 = Long.MIN_VALUE;
             PreviewOverlay.session().setDisplayOutlines(
-                    session.toolState().selection().boxes());
+                    session.toolState().selection().all());
         }
     }
 

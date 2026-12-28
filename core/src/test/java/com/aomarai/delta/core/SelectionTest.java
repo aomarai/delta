@@ -197,6 +197,116 @@ class SelectionTest {
         assertTrue(sphere2 instanceof SphereSelection);
     }
 
+    @Test
+    void cylinderContainmentIsIntegerExact() {
+        Selection cyl = Selection.cylinder(0, 0, 0, 2, 5, SelectionAxis.Y, false);
+        assertEquals(-2, cyl.minY()); // height span -2..2
+        assertEquals(2, cyl.maxY());
+        assertEquals(-2, cyl.minX());
+        assertEquals(2, cyl.maxX());
+        assertTrue(cyl.contains(2, 0, 0)); // radial boundary
+        assertTrue(cyl.contains(1, 2, 1)); // top rim
+        assertTrue(cyl.contains(0, -2, 0)); // bottom center
+        assertFalse(cyl.contains(3, 0, 0)); // radial outside
+        assertFalse(cyl.contains(0, 3, 0)); // above the height span
+        assertFalse(cyl.contains(0, -3, 0));
+        // Hollow: the shell only, one block thick.
+        Selection shell = Selection.cylinder(0, 0, 0, 3, 3, SelectionAxis.Y, true);
+        assertTrue(shell.contains(3, 0, 0)); // on the shell
+        assertTrue(shell.contains(2, 1, 1)); // 4+1 = 5 > 4, <= 9
+        assertFalse(shell.contains(0, 0, 0)); // inside the inner radius
+        assertFalse(shell.contains(2, 0, 0)); // inner radius boundary: not hollow
+        assertFalse(shell.contains(4, 0, 0)); // outside the outer radius
+    }
+
+    @Test
+    void cylinderClassification() {
+        // Radius 14, height 17 around (8, 8, 8) on Y: section (0,0,0) is
+        // fully inside (farthest radial corner sqrt(128) ~ 11.3 < 14).
+        Selection cyl = Selection.cylinder(8, 8, 8, 14, 17, SelectionAxis.Y, false);
+        assertEquals(Selection.SectionClass.INSIDE, cyl.classifySection(0, 0, 0));
+        assertEquals(Selection.SectionClass.OUTSIDE, cyl.classifySection(10, 0, 0));
+        assertEquals(Selection.SectionClass.PARTIAL, cyl.classifySection(1, 0, 0));
+        // Hollow never bulk-handles, even for a fully-enclosing section.
+        Selection shell = Selection.cylinder(8, 8, 8, 14, 17, SelectionAxis.Y, true);
+        assertEquals(Selection.SectionClass.PARTIAL, shell.classifySection(0, 0, 0));
+    }
+
+    @Test
+    void ellipsoidContainmentIsIntegerExact() {
+        Selection ell = Selection.ellipsoid(0, 0, 0, 3, 1, 2, false);
+        assertTrue(ell.contains(3, 0, 0)); // boundary along x
+        assertTrue(ell.contains(0, 1, 0)); // boundary along y
+        assertTrue(ell.contains(0, 0, 2)); // boundary along z
+        assertTrue(ell.contains(1, 0, 1)); // 1/9 + 1/4 < 1
+        assertFalse(ell.contains(1, 1, 1)); // 1/9 + 1 + 1/4 > 1
+        assertFalse(ell.contains(4, 0, 0));
+        // Hollow: outer boundary only.
+        Selection shell = Selection.ellipsoid(0, 0, 0, 2, 2, 2, true);
+        assertTrue(shell.contains(2, 0, 0));
+        assertFalse(shell.contains(0, 0, 0));
+        assertFalse(shell.contains(1, 0, 0)); // inner radius 1 boundary
+    }
+
+    @Test
+    void polygonPrismContainment() {
+        // Square in (X, Z), extruded along Y: y in [9, 11].
+        long[][] square = {{0, 0}, {4, 0}, {4, 4}, {0, 4}};
+        Selection prism = Selection.polygonPrism(square, SelectionAxis.Y, 10, 3, false);
+        assertEquals(9, prism.minY());
+        assertEquals(11, prism.maxY());
+        assertTrue(prism.contains(2, 10, 2));
+        assertTrue(prism.contains(0, 9, 0)); // corner
+        assertFalse(prism.contains(5, 10, 2)); // outside the square
+        assertFalse(prism.contains(2, 12, 2)); // above the extrusion
+        // Hollow: only points more than one block from every edge.
+        Selection hollow = Selection.polygonPrism(square, SelectionAxis.Y, 10, 3, true);
+        assertTrue(hollow.contains(2, 10, 2));
+        assertFalse(hollow.contains(1, 10, 1)); // one block from the corner edges
+        assertFalse(hollow.contains(0, 10, 0)); // on the boundary
+    }
+
+    @Test
+    void newShapeCapsRejectOversizedGeometry() {
+        expectCode(ErrorCode.E_MALFORMED,
+                () -> Selection.cylinder(0, 0, 0, 2, 0, SelectionAxis.Y, false));
+        expectCode(ErrorCode.E_TOO_LARGE,
+                () -> Selection.cylinder(0, 0, 0, Selection.MAX_AXIS_SPAN + 1, 1,
+                        SelectionAxis.Y, false));
+        expectCode(ErrorCode.E_TOO_LARGE,
+                () -> Selection.ellipsoid(0, 0, 0, Selection.MAX_AXIS_SPAN + 1, 1, 1, false));
+        expectCode(ErrorCode.E_MALFORMED, () -> Selection.polygonPrism(
+                new long[][] {{0, 0}, {1, 1}}, SelectionAxis.Y, 0, 1, false));
+        expectCode(ErrorCode.E_MALFORMED, () -> Selection.polygonPrism(
+                new long[][] {{0, 0}, {4, 0}, {4, 0}, {0, 4}}, SelectionAxis.Y, 0, 1, false));
+    }
+
+    @Test
+    void serializationRoundTripsNewShapeTypes() {
+        Selection cyl = Selection.cylinder(-3, 7, -9, 5, 7, SelectionAxis.Z, true);
+        byte[] cylBytes = cyl.serialize();
+        Selection cyl2 = Selection.parse(cylBytes);
+        assertTrue(cyl2 instanceof CylinderSelection);
+        assertTrue(cyl2.contains(2, 7, -9)); // radial rim (dx = 5) along x
+        assertFalse(cyl2.contains(-3, 7, -9)); // center: hollow excludes
+        assertFalse(cyl2.contains(-3, 7, -5)); // above the height span (-12..-6)
+        assertArrayEqualsBytes(cylBytes, cyl2.serialize());
+
+        Selection ell = Selection.ellipsoid(2, -4, 6, 3, 2, 5, false);
+        Selection ell2 = Selection.parse(ell.serialize());
+        assertTrue(ell2 instanceof EllipsoidSelection);
+        assertTrue(ell2.contains(5, -4, 6));
+        assertFalse(ell2.contains(6, -4, 6));
+
+        long[][] square = {{0, 0}, {4, 0}, {4, 4}, {0, 4}};
+        Selection prism = Selection.polygonPrism(square, SelectionAxis.Y, 10, 3, true);
+        Selection prism2 = Selection.parse(prism.serialize());
+        assertTrue(prism2 instanceof PolygonPrismSelection);
+        assertTrue(prism2.contains(2, 10, 2));
+        assertFalse(prism2.contains(1, 10, 1));
+        assertArrayEqualsBytes(prism.serialize(), prism2.serialize());
+    }
+
     private static void assertArrayEqualsBytes(byte[] a, byte[] b) {
         org.junit.jupiter.api.Assertions.assertArrayEquals(a, b);
     }
