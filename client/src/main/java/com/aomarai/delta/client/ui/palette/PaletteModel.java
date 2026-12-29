@@ -48,15 +48,34 @@ public final class PaletteModel {
     public static final int RECENTS_CAP = 24;
 
     private final PaletteIndex index;
+    private final PaletteSettings settings;
 
     private String query = "";
     private String tag;
     private final List<String> favorites = new ArrayList<>();
     private final List<String> recents = new ArrayList<>();
     private List<String> cachedTags;
+    private String activeBlock;
 
     public PaletteModel(PaletteIndex index) {
+        this(index, PaletteSettings.DEFAULT);
+    }
+
+    public PaletteModel(PaletteIndex index, PaletteSettings settings) {
         this.index = Objects.requireNonNull(index, "index");
+        this.settings = Objects.requireNonNull(settings, "settings");
+    }
+
+    /** The active block id, or null until one is picked. */
+    public String activeBlock() {
+        return activeBlock;
+    }
+
+    /** Pick a block: makes it active and records the use. */
+    public void pickActiveBlock(String id) {
+        Objects.requireNonNull(id, "id");
+        activeBlock = id;
+        recordUse(id);
     }
 
     /**
@@ -125,7 +144,7 @@ public final class PaletteModel {
             return;
         }
         favorites.add(id);
-        while (favorites.size() > FAVORITES_CAP) {
+        while (favorites.size() > settings.favoritesCap()) {
             favorites.remove(0);
         }
     }
@@ -148,7 +167,7 @@ public final class PaletteModel {
         Objects.requireNonNull(id, "id");
         recents.remove(id);
         recents.add(0, id);
-        while (recents.size() > RECENTS_CAP) {
+        while (recents.size() > settings.recentsCap()) {
             recents.remove(recents.size() - 1);
         }
     }
@@ -163,7 +182,7 @@ public final class PaletteModel {
             final List<PaletteEntry> out = new ArrayList<>(RESULTS_LIMIT);
             final Set<String> seen = new HashSet<>();
             for (String id : favorites) {
-                if (out.size() >= RESULTS_LIMIT) {
+                if (out.size() >= settings.resultsLimit()) {
                     break;
                 }
                 final PaletteEntry e = entry(id).orElse(null);
@@ -172,7 +191,7 @@ public final class PaletteModel {
                 }
             }
             for (String id : recents) {
-                if (out.size() >= RESULTS_LIMIT) {
+                if (out.size() >= settings.resultsLimit()) {
                     break;
                 }
                 if (seen.contains(id)) {
@@ -185,7 +204,7 @@ public final class PaletteModel {
             }
             if (tag != null) {
                 for (PaletteEntry e : index.entries()) {
-                    if (out.size() >= RESULTS_LIMIT) {
+                    if (out.size() >= settings.resultsLimit()) {
                         break;
                     }
                     if (e.tags().contains(tag) && seen.add(e.id())) {
@@ -195,7 +214,7 @@ public final class PaletteModel {
             }
             return List.copyOf(out);
         }
-        final List<PaletteEntry> hits = index.search(query, RESULTS_LIMIT);
+        final List<PaletteEntry> hits = index.search(query, settings.resultsLimit());
         if (tag == null) {
             return List.copyOf(hits);
         }
