@@ -83,5 +83,12 @@ public enum ErrorCode {
      * code for a §19.4 permission revocation mid-flight. Appended at the
      * end per the wire-ordinal rule above.
      */
-    E_CANCELLED
+    E_CANCELLED,
+
+    /**
+     * Edit targets an LOD-only region (M15, #288): the chunk is rendered
+     * by a distance-rendering mod but is not a real chunk. Appended at
+     * the end per the wire-ordinal rule above.
+     */
+    E_LOD_REGION
 }
