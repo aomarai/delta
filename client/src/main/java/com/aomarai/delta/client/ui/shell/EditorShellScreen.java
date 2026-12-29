@@ -7,6 +7,9 @@ import com.aomarai.delta.client.edit.Commands;
 import com.aomarai.delta.client.edit.CursorPick;
 import com.aomarai.delta.client.edit.MoveGizmo;
 import com.aomarai.delta.client.edit.OpSender;
+import com.aomarai.delta.client.edit.dispatch.ActionResult;
+import com.aomarai.delta.client.edit.dispatch.EditDispatch;
+import com.aomarai.delta.client.edit.dispatch.EditEvent;
 import com.aomarai.delta.client.preview.FillPreviewOp;
 import com.aomarai.delta.client.preview.PreviewOverlay;
 import com.aomarai.delta.client.preview.ReplacePreviewOp;
@@ -168,6 +171,23 @@ public final class EditorShellScreen extends Screen implements PanelHost {
     // Non-final (#162): a captured bind REPLACES the old one by rebuilding
     // the router — KeybindRouter has no unregister.
     private KeybindRouter router = new KeybindRouter();
+
+    /**
+     * The priority input-dispatch chain (#221): viewport clicks enter
+     * here — bound-action dispatch first (placement stage), then the
+     * active tool (tool stage). Other stages register as their issues
+     * land.
+     */
+    private final EditDispatch editDispatch = new EditDispatch(
+            event -> {
+                Optional<String> bound = router.dispatch(0, event.modifiers());
+                if (bound.isPresent()) {
+                    handleAction(bound.get());
+                    return ActionResult.USED_STOP;
+                }
+                return ActionResult.NOT_HANDLED;
+            },
+            event -> handleViewportToolClick(event.x(), event.y(), event));
     private final FocusOrder focus = new FocusOrder();
     private List<MenuModel.Menu> menus;
     private TokenTheme theme;
@@ -3792,17 +3812,19 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * 1 arrives as btn 0 and a raw check would mis-cancel).
      */
     private boolean handleViewportClick(double x, double y, MouseButtonEvent event) {
-        // A left-button bind dispatches before the tool acts (capture
-        // records the perceived button; no default binds one). The
-        // secondary/middle buttons were consumed at the gate.
-        Optional<String> bound = router.dispatch(0, event.modifiers());
-        if (bound.isPresent()) {
-            handleAction(bound.get());
-            return true;
-        }
+        // Viewport input enters through the dispatch chain (#221):
+        // bound-action dispatch (placement stage) first, then the
+        // active tool (tool stage). No tool active → neutral, the
+        // viewport belongs to the world.
+        return editDispatch.dispatch(
+                EditEvent.click(event.button(), x, y, event.modifiers()));
+    }
+
+    /** The tool stage of the dispatch chain: the active tool acts. */
+    private ActionResult handleViewportToolClick(double x, double y, EditEvent event) {
         String tool = session.activeToolId();
         if (tool == null) {
-            return false; // neutral: the viewport belongs to the world
+            return ActionResult.NOT_HANDLED;
         }
         switch (tool) {
             case "fill" -> commitToolOp("fill");
@@ -3818,7 +3840,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 // behavior — MenuModel gates their rows until they land.
             }
         }
-        return true;
+        return ActionResult.USED_STOP;
     }
 
     /**
@@ -3827,7 +3849,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * pair in the modifier mode (Shift adds, Ctrl subtracts,
      * Shift+Ctrl intersects).
      */
-    private void selectionClick(BlockPos pos, MouseButtonEvent event) {
+    private void selectionClick(BlockPos pos, EditEvent event) {
         SelectionState selection = session.toolState().selection();
         if (!selection.hasFirstCorner()) {
             selection.beginCorner(pos.getX(), pos.getY(), pos.getZ());
@@ -3849,14 +3871,16 @@ public final class EditorShellScreen extends Screen implements PanelHost {
         Optional<BlockPos> hit = CursorPick.pickAtMouse(Minecraft.getInstance(),
                 event.x(), event.y(), width, height);
         if (hit.isPresent()) {
-            finishCornerPair(selection, hit.get(), event);
+            finishCornerPair(selection, hit.get(),
+                    EditEvent.release(event.button(), event.x(), event.y(),
+                            event.modifiers()));
         }
         // A release over the sky leaves the corner pending (click-click).
     }
 
     /** Complete the pair at a pick, with the event's modifier mode. */
     private void finishCornerPair(SelectionState selection, BlockPos pos,
-            MouseButtonEvent event) {
+            EditEvent event) {
         ShapeSettings shapeSettings = session.toolState().shape();
         if (shapeSettings.shape() != ShapeSettings.Shape.BOX) {
             // #216: a shape drag centers on the first pick; the radius
@@ -3971,7 +3995,7 @@ public final class EditorShellScreen extends Screen implements PanelHost {
      * axis, Shift+click nudges −1. A miss is a no-op (§32.11: never a
      * hidden gesture, never a guess).
      */
-    private void moveGizmoClick(double x, double y, MouseButtonEvent event) {
+    private void moveGizmoClick(double x, double y, EditEvent event) {
         Optional<Selection> bbox = session.toolState().selection().boundingBox();
         if (bbox.isEmpty()) {
             setStatus("delta.ui.status.no_selection");
