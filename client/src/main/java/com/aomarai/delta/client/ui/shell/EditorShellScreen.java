@@ -15,6 +15,7 @@ import com.aomarai.delta.client.edit.tool.FillTool;
 import com.aomarai.delta.client.edit.tool.MoveTool;
 import com.aomarai.delta.client.edit.tool.RedoTool;
 import com.aomarai.delta.client.edit.tool.ReplaceTool;
+import com.aomarai.delta.client.edit.tool.ShapeTool;
 import com.aomarai.delta.client.edit.tool.SelectionTool;
 import com.aomarai.delta.client.edit.tool.Tool;
 import com.aomarai.delta.client.edit.tool.ToolContext;
@@ -3893,6 +3894,7 @@ public final class EditorShellScreen extends Screen implements PanelHost, ToolCo
         registry.register(new ReplaceTool(this));
         registry.register(new MoveTool(this));
         registry.register(new BrushTool());
+        registry.register(new ShapeTool());
         registry.register(new UndoTool(this));
         registry.register(new RedoTool(this));
         return registry;
