@@ -8,6 +8,10 @@ Guidance for agents and contributors working in this repository.
 
 **Reference implementation — Axiom:** Delta is the NeoForge counterpart to [Axiom](https://axiom.moulberry.com/) (Fabric, by Moulberry; [docs](https://axiomdocs.moulberry.com/)), the all-in-one Minecraft world editor. Stay as close to Axiom as possible — heavily inspired by its tools, UX and behavior — wherever the design document leaves room. Axiom's client is closed-source, so ADR-13 applies to it: design inputs are its public documentation, observed behavior, and its MIT-licensed components ([AxiomClientAPI](https://github.com/Moulberry/AxiomClientAPI), [AxiomPaperPlugin](https://github.com/Moulberry/AxiomPaperPlugin)) — never its code.
 
+**Target platform:** NeoForge 1.21.11 (Java). All version-specific class, event and API names must be verified against the NeoForge mappings for 1.21.11 (javap), never assumed from other versions.
+
+**Re-architecture direction (M10–M14, #221–#249):** adopt the reference editor's architecture wholesale — a priority input-dispatch chain, forwards/backwards history buffers, a tree-structured permission model, chunked block/boolean regions, a voxel rasterization engine, a gizmo interaction primitive, and a Dear ImGui overlay editor (ADR-25, superseding ADR-22). Feature parity with the reference editor's behavior is the target, at performance at least on par (measure, do not guess — L78). These are behavioral/architectural design inputs from observed behavior only; ADR-13 clean-room still applies — never read, decompile, or adapt closed-source code.
+
 ## Source of truth
 
 Architecture and decisions come from the technical design document (`NeoForge Build Editor Technical Design.docx`). It is not yet committed to this repo; treat it as authoritative and keep the section references below in sync with it. Where implementation revealed ambiguities that caused real problems, the clarified contract is recorded in [docs/design-clarifications.md](docs/design-clarifications.md). Version-specific class, event and API names are intentionally not pinned here — verify them against the NeoForge docs and mappings for the Minecraft version you target.
@@ -120,7 +124,7 @@ A feature is done when:
 
 ## Milestones (§12) and ordering
 
-M0 repo/CI/skeleton → M1 core (palette, section deltas, selections, fill op, golden tests) → M2 server (network request, validation, naive apply) → M3 undo with inverse capture and history cap → M4 tick-budgeted scheduler and benchmark harness → M5 client preview → M6 block entity and modded-block policy → M7 copy/paste, transforms, clipboard upload, schematic import → M8 permissions and claim adapters → M9 layers and selective undo (stretch).
+M0 repo/CI/skeleton → M1 core (palette, section deltas, selections, fill op, golden tests) → M2 server (network request, validation, naive apply) → M3 undo with inverse capture and history cap → M4 tick-budgeted scheduler and benchmark harness → M5 client preview → M6 block entity and modded-block policy → M7 copy/paste, transforms, clipboard upload, schematic import → M8 permissions and claim adapters → M9 layers and selective undo (stretch) → **M10 foundations** (dispatch chain, history buffers, permission tree, chunked regions, rasterization, gizmo, tool contract) → **M11 ImGui editor shell** (backend, overlay, keybinds, palette, tool panels) → **M12 tools and operations** (selection, painters, shape, path/surface, operations, builder tools, capabilities) → **M13 network and server hardening** (tunnel framing, restrictions, light fast path, world properties/custom blocks) → **M14 advanced** (masks, blueprints, annotations, display entities/markers, cross-version data, shared utilities).
 
 **Do M4 early.** If the apply path is not fast and safe, nothing built on top of it matters. Do not start M5 polish before M4's numbers exist.
 
@@ -151,7 +155,8 @@ Record new decisions as short ADRs in the repository. Current register:
 | ADR-19 | Operating modes (smooth, fast, scheduled, maintenance) with automatic fallback to smooth | Proposed |
 | ADR-20 | **Region reservations** per job; overlapping jobs serialize by default | Proposed |
 | ADR-21 | Kernel **conformance suite** and pure-Java fallback as preconditions for any native kernel | Proposed (policy) |
-| ADR-22 | **Custom pure-Java retained-mode UI toolkit**, no native dependencies | **Accepted** — UI0 spike #148 evidence: 0.62 ms average UI frame cost vs the <1 ms budget, 158 headless tests, golden layout fixtures, CI contrast check ([ADR-22](docs/adr/ADR-22-ui-toolkit-choice.md), [spike D](docs/spikes/spike-d-ui0-toolkit.md)) |
+| ADR-22 | **Custom pure-Java retained-mode UI toolkit**, no native dependencies | **Superseded by ADR-25** — UI0 spike #148 evidence: 0.62 ms average UI frame cost vs the <1 ms budget, 158 headless tests, golden layout fixtures, CI contrast check ([ADR-22](docs/adr/ADR-22-ui-toolkit-choice.md), [spike D](docs/spikes/spike-d-ui0-toolkit.md)). The retained-mode shell (`LayoutEngine`, `EditorShellScreen`) remains in place until M11-E migrates panels to ImGui |
+| ADR-25 | **Dear ImGui overlay editor** supersedes ADR-22 — immediate-mode GUI over the live game, custom backend over vanilla render passes (no RenderPearl on 1.21.11), vanilla GLFW input | **Accepted** — user direction, M10–M14 roadmap (#221–#249); M11-A spike must prove the <1 ms UI frame budget before migration |
 | ADR-24 | **Editor camera moves the player** (creative-style flight); detached camera deferred, loaded-chunks-only | **Accepted** — recorded with the UI1 editor shell #149: flight grant/restore in the shell screen, movement stays server-subject ([ADR-24](docs/adr/ADR-24-editor-camera.md)) |
 
 ## Commits, branches and releases (§17.2, §17.10)
