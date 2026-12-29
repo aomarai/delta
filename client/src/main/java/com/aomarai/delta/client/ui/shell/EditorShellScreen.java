@@ -1005,6 +1005,10 @@ public final class EditorShellScreen extends Screen implements PanelHost, ToolCo
                     .shouldActivate(spectator, true, playerIsCamera, true)) {
                 overlay.activate();
                 overlay.draw(imguiBackend);
+                if (overlay.windows().isOpen(
+                        com.aomarai.delta.client.ui.overlay.WindowType.TOOLS)) {
+                    com.aomarai.delta.client.ui.panels.ToolPanels.draw(session.toolState());
+                }
             } else {
                 overlay.deactivate();
             }

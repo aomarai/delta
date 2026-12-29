@@ -23,6 +23,7 @@ public final class ToolState {
     private PasteSettings paste = new PasteSettings(0, null, false);
     private MoveSettings move = new MoveSettings(false);
     private ShapeSettings shape = ShapeSettings.DEFAULT;
+    private BrushSettings brush = BrushSettings.DEFAULT;
 
     public SelectionState selection() {
         return selection;
@@ -83,6 +84,15 @@ public final class ToolState {
 
     public void setShape(ShapeSettings shape) {
         this.shape = Objects.requireNonNull(shape, "shape");
+    }
+
+    /** The brush tool's settings (#232). */
+    public BrushSettings brush() {
+        return brush;
+    }
+
+    public void setBrush(BrushSettings brush) {
+        this.brush = Objects.requireNonNull(brush, "brush");
     }
 
     /** Palette-pick convenience for the fill tool. */
