@@ -2,6 +2,10 @@ package com.aomarai.delta.client.ui.dev;
 
 import com.aomarai.delta.DeltaMod;
 import com.aomarai.delta.client.ui.shell.DefaultKeybinds;
+import com.aomarai.delta.client.ui.shell.KeybindDef;
+import com.aomarai.delta.client.ui.shell.KeybindRegistry;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.KeyMapping.Category;
 import net.neoforged.api.distmarker.Dist;
@@ -30,15 +34,29 @@ import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 public final class EditorKeybinds {
 
     private static KeyMapping toggleEditor;
+    private static final Map<String, KeyMapping> mappings = new LinkedHashMap<>();
 
     private EditorKeybinds() {}
 
     @SubscribeEvent
     public static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
         // V — free in vanilla 1.21.11 and unused by the Delta router.
+        // The toggle keeps its own bind (the dev shell uses Right
+        // Shift); every other action registers from the registry.
         toggleEditor = new KeyMapping("key.delta.editor", DefaultKeybinds.KEY_V,
                 Category.MISC);
         event.register(toggleEditor);
+        mappings.put(DefaultKeybinds.TOGGLE_EDITOR, toggleEditor);
+        KeybindRegistry registry = new KeybindRegistry();
+        for (KeybindDef def : registry.defs()) {
+            if (def.id().equals(DefaultKeybinds.TOGGLE_EDITOR)) {
+                continue;
+            }
+            KeyMapping mapping = new KeyMapping("key.delta." + def.id(),
+                    def.defaultBind().keyCode(), Category.MISC);
+            event.register(mapping);
+            mappings.put(def.id(), mapping);
+        }
         DeltaMod.LOGGER.info(
                 "Delta editor toggle registered (V — remap in Options -> Controls)");
     }
@@ -46,5 +64,10 @@ public final class EditorKeybinds {
     /** The registered toggle bind, or null before registration. */
     public static KeyMapping toggleEditor() {
         return toggleEditor;
+    }
+
+    /** The registered mapping for {@code action}, or null. */
+    public static KeyMapping mapping(String action) {
+        return mappings.get(action);
     }
 }
