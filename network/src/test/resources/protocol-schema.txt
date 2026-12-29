@@ -125,3 +125,106 @@ payloads:
     field: long receivedBytes
     field: long costBlocks
     field: com.aomarai.delta.core.ErrorCode errorCode
+  - channel: delta:c2s_request_chunk_data
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SRequestChunkData
+    field: int protocolVersion
+    field: long requestId
+    field: long[] blockEntities
+    field: long[] chunkSections
+    field: boolean sendBlockEntitiesInChunks
+  - channel: delta:s2c_response_chunk_data
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CResponseChunkData
+    field: int protocolVersion
+    field: long requestId
+    field: boolean finished
+    field: byte[] data
+  - channel: delta:c2s_fix_area
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SFixArea
+    field: int protocolVersion
+    field: long requestId
+    field: long minX
+    field: long minY
+    field: long minZ
+    field: long maxX
+    field: long maxY
+    field: long maxZ
+  - channel: delta:c2s_tick_blocks
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2STickBlocks
+    field: int protocolVersion
+    field: long requestId
+    field: long minX
+    field: long minY
+    field: long minZ
+    field: long maxX
+    field: long maxY
+    field: long maxZ
+  - channel: delta:c2s_spawn_entity
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SSpawnEntity
+    field: int protocolVersion
+    field: long requestId
+    field: java.lang.String entityType
+    field: double x
+    field: double y
+    field: double z
+    field: byte[] nbt
+  - channel: delta:c2s_set_no_physical_trigger
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SSetNoPhysicalTrigger
+    field: int protocolVersion
+    field: long requestId
+    field: boolean enabled
+  - channel: delta:c2s_set_time
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SSetTime
+    field: int protocolVersion
+    field: long requestId
+    field: long gameTime
+  - channel: delta:c2s_teleport
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2STeleport
+    field: int protocolVersion
+    field: long requestId
+    field: double x
+    field: double y
+    field: double z
+    field: float yaw
+    field: float pitch
+  - channel: delta:c2s_set_fly_speed
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SSetFlySpeed
+    field: int protocolVersion
+    field: long requestId
+    field: double speed
+  - channel: delta:c2s_set_game_mode
+    direction: TO_SERVER
+    class: com.aomarai.delta.network.C2SSetGameMode
+    field: int protocolVersion
+    field: long requestId
+    field: int gameMode
+  - channel: delta:s2c_add_server_heightmap
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CAddServerHeightmap
+    field: int protocolVersion
+    field: long requestId
+    field: long minX
+    field: long minZ
+    field: long maxX
+    field: long maxZ
+    field: int[] heights
+  - channel: delta:s2c_editor_warning
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CEditorWarning
+    field: int protocolVersion
+    field: long requestId
+    field: java.lang.String warningKey
+  - channel: delta:s2c_custom_block_sync
+    direction: TO_CLIENT
+    class: com.aomarai.delta.network.S2CCustomBlockSync
+    field: int protocolVersion
+    field: long requestId
+    field: java.lang.String[] blockIds
