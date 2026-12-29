@@ -963,6 +963,33 @@ public final class EditorShellScreen extends Screen implements PanelHost, ToolCo
         drawHelpTooltip(gui, w, h);
         profiler.endPanel();
         profiler.endFrame(frameStart);
+        drawImguiProofWindow();
+    }
+
+    // M11 spike (#228): proof window over the live world, gated
+    // behind -Ddelta.imguiSpike=1. Default shell is untouched.
+    private final com.aomarai.delta.client.ui.imgui.ImguiBackend imguiBackend =
+            new com.aomarai.delta.client.ui.imgui.ImguiBackend();
+    private final com.aomarai.delta.client.ui.imgui.ImguiRenderer imguiRenderer =
+            new com.aomarai.delta.client.ui.imgui.ImguiRenderer();
+    private final com.aomarai.delta.client.ui.imgui.ImguiProofWindow imguiProof =
+            new com.aomarai.delta.client.ui.imgui.ImguiProofWindow();
+
+    private void drawImguiProofWindow() {
+        if (!com.aomarai.delta.client.ui.imgui.ImguiProofWindow.enabled()) {
+            return;
+        }
+        if (!imguiBackend.initialized()) {
+            imguiBackend.init(Minecraft.getInstance().getWindow().handle());
+            imgui.type.ImInt fontWidth = new imgui.type.ImInt();
+            imgui.type.ImInt fontHeight = new imgui.type.ImInt();
+            imguiRenderer.uploadFontAtlas(
+                    imguiBackend.fontAtlas().getTexDataAsRGBA32(fontWidth, fontHeight),
+                    fontWidth.get(), fontHeight.get());
+        }
+        imguiBackend.newFrame();
+        imguiProof.draw(imguiBackend);
+        imguiRenderer.draw(imguiBackend.render());
     }
 
     private void drawTopBar(GuiGraphics gui, int w) {
