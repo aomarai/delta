@@ -1,5 +1,7 @@
 package com.aomarai.delta.mixin;
 
+import com.aomarai.delta.DeltaExt;
+
 import net.minecraft.server.level.ServerPlayer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;

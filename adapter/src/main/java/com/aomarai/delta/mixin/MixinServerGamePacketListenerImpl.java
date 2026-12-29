@@ -1,5 +1,7 @@
 package com.aomarai.delta.mixin;
 
+import com.aomarai.delta.DeltaExt;
+
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import org.spongepowered.asm.mixin.Mixin;

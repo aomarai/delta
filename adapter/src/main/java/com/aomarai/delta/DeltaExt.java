@@ -1,4 +1,4 @@
-package com.aomarai.delta.mixin;
+package com.aomarai.delta;
 
 /**
  * Hook interface for the no-physical-trigger (PHANTOM) flag (M15, #286).
