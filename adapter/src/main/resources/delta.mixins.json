@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "package": "com.aomarai.delta.mixin",
+  "refmap": "delta.refmap.json",
+  "mixins": [
+    "MixinServerGamePacketListenerImpl",
+    "MixinThreadedLevelLightEngine",
+    "MixinStructureTemplate",
+    "MixinServerPlayer",
+    "MixinServerLevel"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "minVersion": "0.8"
+}

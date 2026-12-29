@@ -32,3 +32,7 @@ In-world creative editing toolkit - fast, server-safe edits.
     versionRange="${minecraft_version_range}"
     ordering="NONE"
     side="BOTH"
+
+# Mixin configuration (M15, #286): server-side hooks only.
+[[mixins]]
+    config = "delta.mixins.json"
