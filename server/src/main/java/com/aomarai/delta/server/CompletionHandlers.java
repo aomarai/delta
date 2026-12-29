@@ -25,7 +25,9 @@ public final class CompletionHandlers {
 
     /** Gate a serverbound packet; log the decision. */
     public static void gate(String packetType, IPayloadContext context) {
-        boolean isOp = context.player() != null && context.player().hasPermissions(2);
+        boolean isOp = context.player() instanceof net.minecraft.server.level.ServerPlayer player
+                && EditorNodes.levelOf(player.permissions())
+                        >= OpRequestHandler.permissionsFromConfig().operatorLevelId();
         var rejection = PacketPermissionGate.check(packetType, node -> isOp);
         if (rejection.isPresent()) {
             DeltaMod.LOGGER.warn("Delta packet {} rejected: {}", packetType, rejection.get().code());
