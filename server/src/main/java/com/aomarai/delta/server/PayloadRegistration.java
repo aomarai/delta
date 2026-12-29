@@ -1,6 +1,15 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaMod;
+import com.aomarai.delta.network.C2SFixArea;
+import com.aomarai.delta.network.C2SRequestChunkData;
+import com.aomarai.delta.network.C2SSetFlySpeed;
+import com.aomarai.delta.network.C2SSetGameMode;
+import com.aomarai.delta.network.C2SSetNoPhysicalTrigger;
+import com.aomarai.delta.network.C2SSetTime;
+import com.aomarai.delta.network.C2SSpawnEntity;
+import com.aomarai.delta.network.C2STeleport;
+import com.aomarai.delta.network.C2STickBlocks;
 import com.aomarai.delta.network.C2SHello;
 import com.aomarai.delta.network.C2SClipboardBegin;
 import com.aomarai.delta.network.C2SClipboardChunk;
@@ -23,6 +32,10 @@ import com.aomarai.delta.network.S2CPermissionSummary;
 import com.aomarai.delta.network.S2CClipboardStatus;
 import com.aomarai.delta.network.S2CEditEstimate;
 import com.aomarai.delta.network.S2CProgress;
+import com.aomarai.delta.network.S2CAddServerHeightmap;
+import com.aomarai.delta.network.S2CCustomBlockSync;
+import com.aomarai.delta.network.S2CEditorWarning;
+import com.aomarai.delta.network.S2CResponseChunkData;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -144,6 +157,41 @@ public final class PayloadRegistration {
         }
         if (payloadClass == S2CClipboardStatus.class) {
             return S2COpsLogger::log;
+        }
+        // Packet completion (#285): serverbound handlers gate through
+        // PacketPermissionGate; clientbound payloads are debug-logged.
+        if (payloadClass == C2SRequestChunkData.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2SRequestChunkData) payload, context);
+        }
+        if (payloadClass == C2SFixArea.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2SFixArea) payload, context);
+        }
+        if (payloadClass == C2STickBlocks.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2STickBlocks) payload, context);
+        }
+        if (payloadClass == C2SSpawnEntity.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2SSpawnEntity) payload, context);
+        }
+        if (payloadClass == C2SSetNoPhysicalTrigger.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2SSetNoPhysicalTrigger) payload, context);
+        }
+        if (payloadClass == C2SSetTime.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2SSetTime) payload, context);
+        }
+        if (payloadClass == C2STeleport.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2STeleport) payload, context);
+        }
+        if (payloadClass == C2SSetFlySpeed.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2SSetFlySpeed) payload, context);
+        }
+        if (payloadClass == C2SSetGameMode.class) {
+            return (payload, context) -> CompletionHandlers.handle((C2SSetGameMode) payload, context);
+        }
+        if (payloadClass == S2CResponseChunkData.class
+                || payloadClass == S2CAddServerHeightmap.class
+                || payloadClass == S2CEditorWarning.class
+                || payloadClass == S2CCustomBlockSync.class) {
+            return (payload, context) -> CompletionHandlers.logClientbound(payload.type().id().toString(), context);
         }
         throw new IllegalStateException(
                 "no server handler for payload class " + payloadClass.getName());

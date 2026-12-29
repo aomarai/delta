@@ -67,7 +67,34 @@ public final class DeltaPayloads {
             new PayloadSpec<>(C2SClipboardEnd.TYPE, C2SClipboardEnd.CODEC,
                     PayloadDirection.TO_SERVER, C2SClipboardEnd.class),
             new PayloadSpec<>(S2CClipboardStatus.TYPE, S2CClipboardStatus.CODEC,
-                    PayloadDirection.TO_CLIENT, S2CClipboardStatus.class));
+                    PayloadDirection.TO_CLIENT, S2CClipboardStatus.class),
+            // M15 #285 packet completion.
+            new PayloadSpec<>(C2SRequestChunkData.TYPE, C2SRequestChunkData.CODEC,
+                    PayloadDirection.TO_SERVER, C2SRequestChunkData.class),
+            new PayloadSpec<>(S2CResponseChunkData.TYPE, S2CResponseChunkData.CODEC,
+                    PayloadDirection.TO_CLIENT, S2CResponseChunkData.class),
+            new PayloadSpec<>(C2SFixArea.TYPE, C2SFixArea.CODEC, PayloadDirection.TO_SERVER,
+                    C2SFixArea.class),
+            new PayloadSpec<>(C2STickBlocks.TYPE, C2STickBlocks.CODEC, PayloadDirection.TO_SERVER,
+                    C2STickBlocks.class),
+            new PayloadSpec<>(C2SSpawnEntity.TYPE, C2SSpawnEntity.CODEC, PayloadDirection.TO_SERVER,
+                    C2SSpawnEntity.class),
+            new PayloadSpec<>(C2SSetNoPhysicalTrigger.TYPE, C2SSetNoPhysicalTrigger.CODEC,
+                    PayloadDirection.TO_SERVER, C2SSetNoPhysicalTrigger.class),
+            new PayloadSpec<>(C2SSetTime.TYPE, C2SSetTime.CODEC, PayloadDirection.TO_SERVER,
+                    C2SSetTime.class),
+            new PayloadSpec<>(C2STeleport.TYPE, C2STeleport.CODEC, PayloadDirection.TO_SERVER,
+                    C2STeleport.class),
+            new PayloadSpec<>(C2SSetFlySpeed.TYPE, C2SSetFlySpeed.CODEC, PayloadDirection.TO_SERVER,
+                    C2SSetFlySpeed.class),
+            new PayloadSpec<>(C2SSetGameMode.TYPE, C2SSetGameMode.CODEC, PayloadDirection.TO_SERVER,
+                    C2SSetGameMode.class),
+            new PayloadSpec<>(S2CAddServerHeightmap.TYPE, S2CAddServerHeightmap.CODEC,
+                    PayloadDirection.TO_CLIENT, S2CAddServerHeightmap.class),
+            new PayloadSpec<>(S2CEditorWarning.TYPE, S2CEditorWarning.CODEC,
+                    PayloadDirection.TO_CLIENT, S2CEditorWarning.class),
+            new PayloadSpec<>(S2CCustomBlockSync.TYPE, S2CCustomBlockSync.CODEC,
+                    PayloadDirection.TO_CLIENT, S2CCustomBlockSync.class));
 
     private DeltaPayloads() {}
 }
