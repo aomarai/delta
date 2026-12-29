@@ -51,6 +51,12 @@ public final class Expression {
                 case "-" -> l - r;
                 case "*" -> l * r;
                 case "/" -> l / r;
+                case ">" -> l > r ? 1.0 : 0.0;
+                case "<" -> l < r ? 1.0 : 0.0;
+                case ">=" -> l >= r ? 1.0 : 0.0;
+                case "<=" -> l <= r ? 1.0 : 0.0;
+                case "==" -> l == r ? 1.0 : 0.0;
+                case "!=" -> l != r ? 1.0 : 0.0;
                 default -> throw new IllegalArgumentException("unknown operator: " + op);
             };
         }
@@ -99,7 +105,7 @@ public final class Expression {
     /** Parse {@code source}; throws IllegalArgumentException on bad syntax. */
     public static Expression parse(String source) {
         Parser parser = new Parser(lex(source));
-        Node root = parser.parseExpr();
+        Node root = parser.parseComparison();
         if (parser.peek().kind() != Kind.END) {
             throw new IllegalArgumentException("trailing tokens in expression");
         }
@@ -139,6 +145,20 @@ public final class Expression {
             return left;
         }
 
+        Node parseComparison() {
+            Node left = parseExpr();
+            while (peek().kind() == Kind.OP && isComparison(peek().text())) {
+                String op = next().text();
+                left = new Bin(op, left, parseExpr());
+            }
+            return left;
+        }
+
+        private boolean isComparison(String text) {
+            return text.equals(">") || text.equals("<") || text.equals(">=")
+                    || text.equals("<=") || text.equals("==") || text.equals("!=");
+        }
+
         private Node parseTerm() {
             Node left = parseFactor();
             while (peek().kind() == Kind.OP && (peek().text().equals("*") || peek().text().equals("/"))) {
@@ -170,11 +190,11 @@ public final class Expression {
                     expect(Kind.RPAREN);
                     return new Call(t.text(), List.copyOf(args));
                 }
-                case LPAREN -> {
-                    Node inner = parseExpr();
-                    expect(Kind.RPAREN);
-                    return inner;
-                }
+            case LPAREN -> {
+                Node inner = parseComparison();
+                expect(Kind.RPAREN);
+                return inner;
+            }
                 case OP -> {
                     if (t.text().equals("-")) {
                         return new Neg(parseFactor());
@@ -227,6 +247,10 @@ public final class Expression {
             } else if (c == ',') {
                 out.add(new Token(Kind.COMMA, ","));
                 i++;
+            } else if ((c == '>' || c == '<' || c == '=' || c == '!')
+                    && i + 1 < source.length() && source.charAt(i + 1) == '=') {
+                out.add(new Token(Kind.OP, source.substring(i, i + 2)));
+                i += 2;
             } else {
                 out.add(new Token(Kind.OP, String.valueOf(c)));
                 i++;
