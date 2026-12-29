@@ -1,10 +1,9 @@
 package com.aomarai.delta.server;
 
 import com.aomarai.delta.DeltaConfig;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
+import com.aomarai.delta.core.HistoryBuffer;
+import com.aomarai.delta.core.HistoryEntryLike;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.LongSupplier;
@@ -63,12 +62,22 @@ final class HistoryStore {
      * world, not this one.
      */
     record Entry(UUID owner, InverseCapture capture, String dimension, long recordedNanos,
-            long sizeBytes) {}
+            long sizeBytes) implements HistoryEntryLike {
 
-    /** One player's stack plus its running byte total (no rescan per record). */
+        @Override
+        public long bytes() {
+            return sizeBytes;
+        }
+
+        @Override
+        public int modifiers() {
+            return 0; // server entries carry no undo-modifier gating (#222)
+        }
+    }
+
+    /** One player's stack: a {@link HistoryBuffer} with running byte total. */
     private static final class PlayerStack {
-        final ArrayDeque<Entry> entries = new ArrayDeque<>();
-        long totalBytes;
+        final HistoryBuffer<Entry> buffer = new HistoryBuffer<>();
     }
 
     private final HashMap<UUID, PlayerStack> byPlayer = new HashMap<>();
@@ -99,14 +108,13 @@ final class HistoryStore {
             return NOT_RECORDED;
         }
         PlayerStack stack = byPlayer.computeIfAbsent(owner, k -> new PlayerStack());
-        stack.entries.addLast(new Entry(owner, capture, dimension, System.nanoTime(), size));
-        stack.totalBytes += size;
+        stack.buffer.push(new Entry(owner, capture, dimension, System.nanoTime(), size));
         int evicted = 0;
-        while (stack.totalBytes > cap && !stack.entries.isEmpty()) {
-            stack.totalBytes -= stack.entries.removeFirst().sizeBytes();
+        while (stack.buffer.totalBytes() > cap && !stack.buffer.isEmpty()) {
+            stack.buffer.evictOldest();
             evicted++;
         }
-        if (stack.entries.isEmpty()) {
+        if (stack.buffer.isEmpty()) {
             byPlayer.remove(owner); // never retain an empty stack
         }
         return evicted;
@@ -115,7 +123,7 @@ final class HistoryStore {
     /** Oldest-first view of one player's history; empty when unknown. */
     List<Entry> entries(UUID owner) {
         PlayerStack stack = byPlayer.get(owner);
-        return stack == null ? List.of() : List.copyOf(stack.entries);
+        return stack == null ? List.of() : stack.buffer.entries();
     }
 
     /**
@@ -126,15 +134,7 @@ final class HistoryStore {
      */
     List<Entry> newest(UUID owner, int n) {
         PlayerStack stack = byPlayer.get(owner);
-        if (stack == null || n <= 0) {
-            return List.of();
-        }
-        List<Entry> newestFirst = new ArrayList<>(Math.min(n, stack.entries.size()));
-        for (Iterator<Entry> it = stack.entries.descendingIterator();
-                newestFirst.size() < n && it.hasNext(); ) {
-            newestFirst.add(it.next());
-        }
-        return newestFirst;
+        return stack == null ? List.of() : stack.buffer.newest(n);
     }
 
     /**
@@ -151,18 +151,12 @@ final class HistoryStore {
         if (stack == null) {
             return false;
         }
-        for (Iterator<Entry> it = stack.entries.iterator(); it.hasNext(); ) {
-            Entry entry = it.next();
-            if (entry.capture().requestId() == requestId) {
-                it.remove();
-                stack.totalBytes -= entry.sizeBytes();
-                if (stack.entries.isEmpty()) {
-                    byPlayer.remove(owner); // never retain an empty stack (#60)
-                }
-                return true;
-            }
+        boolean removed = stack.buffer.removeBy(
+                entry -> entry.capture().requestId() == requestId);
+        if (removed && stack.buffer.isEmpty()) {
+            byPlayer.remove(owner); // never retain an empty stack (#60)
         }
-        return false;
+        return removed;
     }
 
     /** Drops all history — called when a server session stops (#60). */
@@ -178,7 +172,7 @@ final class HistoryStore {
      */
     int removeAll(UUID owner) {
         PlayerStack stack = byPlayer.remove(owner);
-        return stack == null ? 0 : stack.entries.size();
+        return stack == null ? 0 : stack.buffer.size();
     }
 
     /**
