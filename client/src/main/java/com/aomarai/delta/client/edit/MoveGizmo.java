@@ -1,16 +1,9 @@
 package com.aomarai.delta.client.edit;
 
-import com.aomarai.delta.DeltaMod;
-import com.aomarai.delta.client.ui.shell.EditorShellScreen;
 import com.aomarai.delta.core.Selection;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
-import net.minecraft.gizmos.Gizmos;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
 /**
  * The move tool's axis gizmo (#151 P0, §32.6:4239-4242 "move gizmo
@@ -21,18 +14,16 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
  * toggle. Sub-block fine steps do not apply to integer selections
  * (documented deferral).
  *
- * <p>Drawn through the same {@link Gizmos} collection the preview
- * outline uses (world pass — the screen's GUI pass cannot reach world
- * gizmos), so the arrows depth-sort with world geometry for free.
- * Hit-testing projects each arrow tip to screen space
+ * <p>Hit-testing projects each arrow tip to screen space
  * ({@code GameRenderer.projectPointToScreen}) and compares the
  * distance against the click in GUI pixels; the projection's
  * coordinate space is verified by the nightly shell capture.
+ * Rendering lives in {@code com.aomarai.delta.client.edit.gizmo.GizmoRenderer}
+ * (#226).
  *
  * <p>CVD: the three arrows are geometrically distinct (three axes);
  * the colors are a redundant cue, never the sole one (§32.5).
  */
-@EventBusSubscriber(modid = DeltaMod.MODID, value = Dist.CLIENT)
 public final class MoveGizmo {
 
     /** The axis labels, in draw order. */
@@ -44,26 +35,10 @@ public final class MoveGizmo {
     /** Click tolerance around a projected arrow tip, GUI pixels. */
     static final int HANDLE_HIT_PX = 14;
 
-    // Axis colors — redundant with the axis direction itself.
-    private static final int COLOR_X = 0xFFFF5555;
-    private static final int COLOR_Y = 0xFF55FF55;
-    private static final int COLOR_Z = 0xFF5555FF;
-
     private MoveGizmo() {}
 
-    /** World pass: draw the arrows while the shell shows the move tool. */
-    @SubscribeEvent
-    static void onRenderLevel(RenderLevelStageEvent.AfterOpaqueBlocks event) {
-        EditorShellScreen screen = EditorShellScreen.openShell();
-        Selection selection = screen == null ? null : screen.moveGizmoSelection();
-        if (selection == null) {
-            return;
-        }
-        Vec3 center = centerOf(selection);
-        Gizmos.arrow(center, center.add(ARROW_LENGTH, 0, 0), COLOR_X);
-        Gizmos.arrow(center, center.add(0, ARROW_LENGTH, 0), COLOR_Y);
-        Gizmos.arrow(center, center.add(0, 0, ARROW_LENGTH), COLOR_Z);
-    }
+    // Rendering lives in com.aomarai.delta.client.edit.gizmo.GizmoRenderer
+    // (#226): this class keeps only the click hit-test.
 
     /**
      * Which axis arrow (if any) the click hit: "+X"/"-X"/"+Y"/"-Y"/
