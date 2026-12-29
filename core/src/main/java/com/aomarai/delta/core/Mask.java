@@ -13,7 +13,9 @@ import org.jspecify.annotations.Nullable;
  * constant-folds trees; {@link MaskState} holds the global mask.
  */
 @NullMarked
-public sealed interface Mask {
+public sealed interface Mask
+        permits Mask.Always, Mask.Never, Mask.And, Mask.Or, Mask.Not, Mask.Coordinate, Mask.Block,
+        Mask.World, Mask.Scripted, Mask.Offset, Mask.Angle, Mask.Near, Mask.BlockCondition {
 
     boolean test(int x, int y, int z, String blockId);
 
@@ -88,6 +90,36 @@ public sealed interface Mask {
         @Override public boolean test(int x, int y, int z, String blockId) {
             double v = expression.evaluate(new Expression.Context(x, y, z, 0, 0));
             return v > 0.5;
+        }
+    }
+
+    /** Offset: test the child at the position shifted by (dx, dy, dz). */
+    record Offset(Mask child, int dx, int dy, int dz) implements Mask {
+        @Override public boolean test(int x, int y, int z, String blockId) {
+            return child.test(x + dx, y + dy, z + dz, blockId);
+        }
+    }
+
+    /** Angle test: the position's angle around Y must equal {@code degrees}. */
+    record Angle(int degrees) implements Mask {
+        @Override public boolean test(int x, int y, int z, String blockId) {
+            double angle = Math.toDegrees(Math.atan2(z, x));
+            return Math.abs(angle - degrees) < 0.5;
+        }
+    }
+
+    /** Near test: the position must be within {@code radius} of the origin. */
+    record Near(int radius) implements Mask {
+        @Override public boolean test(int x, int y, int z, String blockId) {
+            return (long) x * x + (long) y * y + (long) z * z <= (long) radius * radius;
+        }
+    }
+
+    /** Block condition: the block id must be in {@code ids} (negate when {@code negated}). */
+    record BlockCondition(List<String> ids, boolean negated) implements Mask {
+        @Override public boolean test(int x, int y, int z, String blockId) {
+            boolean found = ids.contains(blockId);
+            return negated ? !found : found;
         }
     }
 
