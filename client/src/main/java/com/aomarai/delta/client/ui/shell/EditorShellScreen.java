@@ -975,8 +975,13 @@ public final class EditorShellScreen extends Screen implements PanelHost, ToolCo
     private final com.aomarai.delta.client.ui.imgui.ImguiProofWindow imguiProof =
             new com.aomarai.delta.client.ui.imgui.ImguiProofWindow();
 
+    private final com.aomarai.delta.client.ui.overlay.EditorOverlay overlay =
+            new com.aomarai.delta.client.ui.overlay.EditorOverlay();
+
     private void drawImguiProofWindow() {
-        if (!com.aomarai.delta.client.ui.imgui.ImguiProofWindow.enabled()) {
+        boolean overlayEnabled = Boolean.getBoolean("delta.overlay");
+        if (!overlayEnabled
+                && !com.aomarai.delta.client.ui.imgui.ImguiProofWindow.enabled()) {
             return;
         }
         if (!imguiBackend.initialized()) {
@@ -988,7 +993,24 @@ public final class EditorShellScreen extends Screen implements PanelHost, ToolCo
                     fontWidth.get(), fontHeight.get());
         }
         imguiBackend.newFrame();
-        imguiProof.draw(imguiBackend);
+        if (overlayEnabled) {
+            // Activation gate (#229): spectator + enabled + the
+            // player is the camera. editor.use is the shell-open
+            // signal client-side; the server enforces authoritatively.
+            net.minecraft.client.Minecraft minecraft = Minecraft.getInstance();
+            boolean spectator = minecraft.player != null
+                    && minecraft.gameMode.getPlayerMode() == net.minecraft.world.level.GameType.SPECTATOR;
+            boolean playerIsCamera = minecraft.getCameraEntity() == minecraft.player;
+            if (com.aomarai.delta.client.ui.overlay.EditorOverlay
+                    .shouldActivate(spectator, true, playerIsCamera, true)) {
+                overlay.activate();
+                overlay.draw(imguiBackend);
+            } else {
+                overlay.deactivate();
+            }
+        } else {
+            imguiProof.draw(imguiBackend);
+        }
         imguiRenderer.draw(imguiBackend.render());
     }
 
