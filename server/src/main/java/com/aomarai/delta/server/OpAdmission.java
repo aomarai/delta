@@ -2,8 +2,13 @@ package com.aomarai.delta.server;
 
 import com.aomarai.delta.core.ErrorCode;
 import com.aomarai.delta.core.LimitDefaults;
+import com.aomarai.delta.core.PermissionDecision;
+import com.aomarai.delta.core.PermissionNode;
+import com.aomarai.delta.core.PermissionSet;
 import com.aomarai.delta.core.Selection;
 import com.aomarai.delta.network.DeltaProtocol;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -222,6 +227,39 @@ public final class OpAdmission {
     }
 
     /**
+     * The permission tree for one actor (#223): the raw node grants
+     * become explicit allow decisions; everything else resolves
+     * through the tree's default levels against the configured
+     * operator/admin levels. All gate helpers below delegate here.
+     */
+    static PermissionSet permissionSet(PlayerFacts player, PermissionSettings policy) {
+        Map<PermissionNode, PermissionDecision> explicit = new HashMap<>();
+        if (player.hasEditorUseNode()) {
+            explicit.put(PermissionNode.EDITOR_USE, PermissionDecision.ALLOW);
+        }
+        if (player.hasEditorSurvivalNode()) {
+            explicit.put(PermissionNode.EDITOR_SURVIVAL, PermissionDecision.ALLOW);
+        }
+        if (player.hasEditorHistoryUndoNode()) {
+            explicit.put(PermissionNode.EDITOR_HISTORY_UNDO, PermissionDecision.ALLOW);
+        }
+        if (player.hasEditorHistoryOthersNode()) {
+            explicit.put(PermissionNode.EDITOR_HISTORY_OTHERS, PermissionDecision.ALLOW);
+        }
+        if (player.hasEditorToolNode()) {
+            explicit.put(PermissionNode.TOOL, PermissionDecision.ALLOW);
+        }
+        if (player.hasBypassLimitsNode()) {
+            explicit.put(PermissionNode.EDITOR_BYPASS_LIMITS, PermissionDecision.ALLOW);
+        }
+        if (player.hasBypassRegionsNode()) {
+            explicit.put(PermissionNode.EDITOR_BYPASS_REGIONS, PermissionDecision.ALLOW);
+        }
+        return new PermissionSet(explicit, player.permissionLevelId(),
+                policy.operatorLevelId(), policy.adminLevelId());
+    }
+
+    /**
      * Whether the facts grant the base editor permission — the {@code
      * delta:editor.use} node or an operator level at or above the
      * configured {@code operator_level} (§26.1, §19.4) — WITHOUT the
@@ -230,8 +268,7 @@ public final class OpAdmission {
      * #hasMutation} adds the per-tool and creative gates for mutations.
      */
     public static boolean hasEditorUse(PlayerFacts player, PermissionSettings policy) {
-        return player.hasEditorUseNode()
-                || player.permissionLevelId() >= policy.operatorLevelId();
+        return permissionSet(player, policy).isAllowed(PermissionNode.EDITOR_USE);
     }
 
     /**
@@ -244,7 +281,12 @@ public final class OpAdmission {
      */
     public static boolean toolGranted(boolean toolNode, int permissionLevelId,
             PermissionSettings policy) {
-        return toolNode || permissionLevelId >= policy.operatorLevelId();
+        Map<PermissionNode, PermissionDecision> explicit = toolNode
+                ? Map.of(PermissionNode.TOOL, PermissionDecision.ALLOW)
+                : Map.of();
+        return new PermissionSet(explicit, permissionLevelId,
+                policy.operatorLevelId(), policy.adminLevelId())
+                .isAllowed(PermissionNode.TOOL);
     }
 
     /**
@@ -285,8 +327,7 @@ public final class OpAdmission {
      * actors are the trusted-operator default.
      */
     public static boolean hasHistoryUndo(PlayerFacts player, PermissionSettings policy) {
-        return player.hasEditorHistoryUndoNode()
-                || player.permissionLevelId() >= policy.operatorLevelId();
+        return permissionSet(player, policy).isAllowed(PermissionNode.EDITOR_HISTORY_UNDO);
     }
 
     /**
@@ -297,8 +338,7 @@ public final class OpAdmission {
      * resolution so both channels share it.
      */
     public static boolean hasHistoryOthers(PlayerFacts player, PermissionSettings policy) {
-        return player.hasEditorHistoryOthersNode()
-                || player.permissionLevelId() >= policy.adminLevelId();
+        return permissionSet(player, policy).isAllowed(PermissionNode.EDITOR_HISTORY_OTHERS);
     }
 
     /**
@@ -320,8 +360,7 @@ public final class OpAdmission {
      * OR an admin level at or above the configured {@code admin_level}.
      */
     public static boolean bypassLimits(PlayerFacts player, PermissionSettings policy) {
-        return player.hasBypassLimitsNode()
-                || player.permissionLevelId() >= policy.adminLevelId();
+        return permissionSet(player, policy).isAllowed(PermissionNode.EDITOR_BYPASS_LIMITS);
     }
 
     /**
@@ -333,8 +372,7 @@ public final class OpAdmission {
      * other grant now (#144).
      */
     public static boolean bypassRegions(PlayerFacts player, PermissionSettings policy) {
-        return player.hasBypassRegionsNode()
-                || player.permissionLevelId() >= policy.adminLevelId();
+        return permissionSet(player, policy).isAllowed(PermissionNode.EDITOR_BYPASS_REGIONS);
     }
 
     private static Rejection reject(ErrorCode code) {
