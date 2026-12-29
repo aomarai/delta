@@ -10,6 +10,16 @@ import com.aomarai.delta.client.edit.OpSender;
 import com.aomarai.delta.client.edit.dispatch.ActionResult;
 import com.aomarai.delta.client.edit.dispatch.EditDispatch;
 import com.aomarai.delta.client.edit.dispatch.EditEvent;
+import com.aomarai.delta.client.edit.tool.BrushTool;
+import com.aomarai.delta.client.edit.tool.FillTool;
+import com.aomarai.delta.client.edit.tool.MoveTool;
+import com.aomarai.delta.client.edit.tool.RedoTool;
+import com.aomarai.delta.client.edit.tool.ReplaceTool;
+import com.aomarai.delta.client.edit.tool.SelectionTool;
+import com.aomarai.delta.client.edit.tool.Tool;
+import com.aomarai.delta.client.edit.tool.ToolContext;
+import com.aomarai.delta.client.edit.tool.ToolRegistry;
+import com.aomarai.delta.client.edit.tool.UndoTool;
 import com.aomarai.delta.client.preview.FillPreviewOp;
 import com.aomarai.delta.client.preview.PreviewOverlay;
 import com.aomarai.delta.client.preview.ReplacePreviewOp;
@@ -121,7 +131,7 @@ import net.neoforged.fml.loading.FMLPaths;
  * <p>Dev-gated: opened by {@link ShellKeybinds} (Right Shift) only when
  * {@code DELTA_DEV_UI_SHELL=1}, and by the snapshot harness lane.
  */
-public final class EditorShellScreen extends Screen implements PanelHost {
+public final class EditorShellScreen extends Screen implements PanelHost, ToolContext {
 
     /**
      * §32.3 "leaving editor mode preserves tool and settings state":
@@ -3820,27 +3830,66 @@ public final class EditorShellScreen extends Screen implements PanelHost {
                 EditEvent.click(event.button(), x, y, event.modifiers()));
     }
 
+    /** The fixed-order tool registry (#227). */
+    private final ToolRegistry toolRegistry = buildToolRegistry();
+
+    private ToolRegistry buildToolRegistry() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new SelectionTool(this));
+        registry.register(new FillTool(this));
+        registry.register(new ReplaceTool(this));
+        registry.register(new MoveTool(this));
+        registry.register(new BrushTool());
+        registry.register(new UndoTool(this));
+        registry.register(new RedoTool(this));
+        return registry;
+    }
+
     /** The tool stage of the dispatch chain: the active tool acts. */
     private ActionResult handleViewportToolClick(double x, double y, EditEvent event) {
-        String tool = session.activeToolId();
-        if (tool == null) {
+        String toolId = session.activeToolId();
+        if (toolId == null) {
             return ActionResult.NOT_HANDLED;
         }
-        switch (tool) {
-            case "fill" -> commitToolOp("fill");
-            case "replace" -> commitToolOp("replace");
-            case "move" -> moveGizmoClick(x, y, event);
-            case "select" -> {
-                Optional<BlockPos> hit = CursorPick.pickAtMouse(
-                        Minecraft.getInstance(), x, y, width, height);
-                hit.ifPresent(pos -> selectionClick(pos, event));
-            }
-            default -> {
-                // Unrouted tools (brush, ruler): consumed, no P0
-                // behavior — MenuModel gates their rows until they land.
-            }
+        Optional<Tool> tool = toolRegistry.byId(toolId);
+        if (tool.isEmpty()) {
+            return ActionResult.NOT_HANDLED;
         }
-        return ActionResult.USED_STOP;
+        return tool.get().handle(event);
+    }
+
+    // --- ToolContext (#227) -------------------------------------------
+
+    @Override
+    public ToolState toolState() {
+        return session.toolState();
+    }
+
+    @Override
+    public void commit(String op) {
+        commitToolOp(op);
+    }
+
+    @Override
+    public void moveClick(EditEvent event) {
+        moveGizmoClick(event.x(), event.y(), event);
+    }
+
+    @Override
+    public void selectClick(EditEvent event) {
+        Optional<BlockPos> hit = CursorPick.pickAtMouse(
+                Minecraft.getInstance(), event.x(), event.y(), width, height);
+        hit.ifPresent(pos -> selectionClick(pos, event));
+    }
+
+    @Override
+    public void triggerUndo() {
+        undoSelection();
+    }
+
+    @Override
+    public void triggerRedo() {
+        setStatus("delta.ui.status.redo_pending");
     }
 
     /**
