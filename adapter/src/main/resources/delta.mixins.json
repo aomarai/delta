@@ -6,8 +6,8 @@
     "MixinServerGamePacketListenerImpl",
     "MixinThreadedLevelLightEngine",
     "MixinStructureTemplate",
-    "no_physical_trigger.MixinServerPlayer",
-    "world_properties.MixinServerLevel"
+    "MixinServerPlayer",
+    "MixinServerLevel"
   ],
   "injectors": {
     "defaultRequire": 1
