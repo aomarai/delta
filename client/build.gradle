@@ -6,13 +6,58 @@ plugins {
     alias(libs.plugins.neoforged)
 }
 
+// Dear ImGui Java bindings (M11, #228): client-only dependency, fetched
+// from the GitHub release (no Maven Central / JitPack access) into
+// build/imgui/ — never committed. The binding jar carries the native
+// libraries; input goes through vanilla GLFW (imgui-lwjgl3), rendering
+// through a custom vanilla-pass backend (client/ui/imgui).
+def imguiVersion = '1.92.7.1'
+def imguiDir = project.layout.buildDirectory.dir('imgui')
+def imguiZip = project.layout.buildDirectory.file('imgui/java-libraries.zip')
+
+tasks.register('downloadImgui') {
+    description = 'Downloads the Dear ImGui Java bindings release (JDK only)'
+    group = 'delta ui'
+    outputs.file imguiZip
+    doLast {
+        def dest = imguiZip.get().asFile
+        dest.parentFile.mkdirs()
+        if (dest.exists() && dest.length() > 0) {
+            return // already fetched
+        }
+        def url = new URI(
+                "https://github.com/SpaiR/imgui-java/releases/download/v${imguiVersion}/java-libraries.zip").toURL()
+        def conn = url.openConnection()
+        conn.setRequestProperty('User-Agent', 'delta-build')
+        conn.inputStream.withStream { input ->
+            dest.withOutputStream { output -> input.transferTo(output) }
+        }
+    }
+}
+tasks.register('unpackImgui', Copy) {
+    description = 'Unpacks imgui-binding and imgui-lwjgl3 jars'
+    group = 'delta ui'
+    dependsOn 'downloadImgui'
+    from zipTree(imguiZip)
+    into imguiDir
+    include 'imgui-binding-*.jar', 'imgui-lwjgl3-*.jar'
+}
+
 dependencies {
     implementation project(':core')
     implementation project(':adapter')
     implementation libs.neoforge
     implementation project(':network')
+    implementation files(new File(project.layout.buildDirectory.asFile.get(),
+            "imgui/imgui-binding-${imguiVersion}.jar"))
+    implementation files(new File(project.layout.buildDirectory.asFile.get(),
+            "imgui/imgui-lwjgl3-${imguiVersion}.jar"))
     testImplementation libs.junit
     testRuntimeOnly libs.junitLauncher
+}
+
+tasks.named('compileJava') {
+    dependsOn 'unpackImgui'
 }
 
 // §32.5 icon atlas: build-time bake of the monoline vector sources in
