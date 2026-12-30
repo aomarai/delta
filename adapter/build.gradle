@@ -151,9 +151,11 @@ tasks.matching { it.name.startsWith('run') }.configureEach {
 // Deployable mod jar: aggregates adapter + sibling modules. The MOD_CLASSES
 // virtual-jar trick above only works in dev runs; a distribution jar needs
 // one real artifact with every module's classes and resources plus the
-// expanded META-INF/neoforge.mods.toml. Opt-in (./gradlew :adapter:modJar)
-// so plain builds don't pay for aggregation.
-tasks.register('modJar', Jar) {
+// expanded META-INF/neoforge.mods.toml. The standard `jar` task (and thus
+// `assemble`/`build`) must produce this aggregated artifact — a plain
+// adapter-only jar crashes on load with NoClassDefFoundError for core
+// classes (DeltaConfig.<clinit> -> BlockPolicy).
+tasks.named('jar') {
     dependsOn ':core:classes', ':core:processResources',
               ':network:classes', ':network:processResources',
               ':client:classes', ':client:processResources',
@@ -161,7 +163,6 @@ tasks.register('modJar', Jar) {
               'classes', 'processResources'
     archiveBaseName = mod_id
     archiveVersion = mod_version
-    from sourceSets.main.output
     ['core', 'network', 'client', 'server'].each { name ->
         from project(":$name").sourceSets.main.output
     }
